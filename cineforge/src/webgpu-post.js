@@ -17,6 +17,7 @@ struct Params {
 @group(0) @binding(1) var<storage,read> accum:array<vec4f>;
 @group(0) @binding(2) var<storage,read> guides:array<vec4f>;
 @group(0) @binding(3) var<storage,read> aux:array<vec4f>;
+@group(0) @binding(4) var<uniform> bloom:vec4f;
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
  let x=f32((i<<1u)&2u);let y=f32(i&2u);
  return vec4f(x*2.0-1.0,y*2.0-1.0,0,1);
@@ -201,6 +202,24 @@ fn spatialKernel(d2:f32,radius:f32)->f32{return exp(-d2/max(.6,radius*radius*.92
  if(detail>0.0){strength*=1.0-.78*confidence;}
  let edgeStrength=select(.52,1.0,count>=4u);
  var c=mix(centerSafe,filtered,strength*edgeStrength)*p.misc.y;
+ // Optional linear-HDR optical bloom PSF before display tone mapping; zero is exact legacy.
+ let bloomIntensity=bloom.x;
+ if(bloomIntensity>0.0){
+  let bloomThreshold=max(0.1,bloom.y);
+  var bloomSum=vec3f(0.0);var bloomW=0.0;
+  for(var by=-3;by<=3;by+=1){for(var bx=-3;bx<=3;bx+=1){
+   let off=vec2i(round(vec2f(f32(bx),f32(by))*4.5*clamp(bloom.z,0.25,3.0)));let bq=xy+off;
+   if(any(bq<vec2i(0))||any(bq>=dims)){continue;}
+   let bc=colorAt(pixelIndex(bq,dims))*p.misc.y;
+   let peak=max(bc.x,max(bc.y,bc.z));let knee=bloomThreshold*0.35;
+   let soft=clamp(peak-bloomThreshold+knee,0.0,2.0*knee);
+   let fraction=max(peak-bloomThreshold,soft*soft/max(4.0*knee,1e-5))/max(peak,1e-5);
+   let excess=max(bc*fraction,vec3f(0.0));
+   let d2=f32(bx*bx+by*by);let bw=exp(-d2*0.24);
+   bloomSum+=excess*bw;bloomW+=bw;
+  }}
+  c+=bloomSum/max(bloomW,1e-5)*bloomIntensity;
+ }
  let uv=(pos.xy/vec2f(p.settings.xy)-.5)*2.0;
  c*=1.0-.11*dot(uv,uv);
  let shadows=p.pointLights[0].color.w;let highlights=p.pointLights[1].color.w;

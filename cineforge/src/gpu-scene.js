@@ -10,14 +10,14 @@ export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
   default:0, sand:1, sandstone:2, stone:2, 'weathered-rock':3,
   copper:4, brass:5, steel:6, orb:7, emissive:8,
-  bark:9, moss:10, soil:11, leaf:12, foliage:12, 'leaf-surface-parity':12, 'leaf-thin-parity':12, 'leaf-reflect-parity':12, water:13, 'water-surface-parity':13, 'wet-rock':14, wood:15, masonry:16, 'aged-plaster':17, ice:18, 'glacial-ice':18, snow:19, 'shell-nacre':20, 'shell-nacre-interior':21, 'phase-pigment-worn':22, 'phase-laminate-worn':23, 'weathered-masonry':24, 'stained-masonry':24, 'rain-stained-masonry':25, 'sedimentary-rock':26, 'weathered-limestone':26, 'sedimentary-rock-grain':27, 'mineral-microfacet':28, 'mineral-microfacet-varied':29, 'glazed-ceramic':30, 'woven-linen':31, 'tactile-linen':36, 'planed-wood':32, 'speckled-glaze':33, 'planed-wood-varied':34, 'tactile-glaze':35, 'machined-metal':37, 'brushed-metal':38
+  bark:9, moss:10, soil:11, leaf:12, foliage:12, 'leaf-surface-parity':12, 'leaf-thin-parity':12, 'leaf-reflect-parity':12, water:13, 'water-surface-parity':13, 'wet-rock':14, wood:15, masonry:16, 'aged-plaster':17, ice:18, 'glacial-ice':18, snow:19, 'shell-nacre':20, 'shell-nacre-interior':21, 'phase-pigment-worn':22, 'phase-laminate-worn':23, 'weathered-masonry':24, 'stained-masonry':24, 'rain-stained-masonry':25, 'sedimentary-rock':26, 'weathered-limestone':26, 'sedimentary-rock-grain':27, 'mineral-microfacet':28, 'mineral-microfacet-varied':29, 'glazed-ceramic':30, 'woven-linen':31, 'tactile-linen':36, 'planed-wood':32, 'speckled-glaze':33, 'planed-wood-varied':34, 'tactile-glaze':35, 'machined-metal':37, 'brushed-metal':38, 'planetary-surface':39, 'orbital-clouds':40, 'atmosphere-shell':41
 });
 const MAX_TRIANGLES=1_000_000;
 const clamp=(x,a,b,d=a)=>Number.isFinite(x)?Math.max(a,Math.min(b,x)):d;
 const srgb=x=>x<=.04045?x/12.92:Math.pow((x+.055)/1.055,2.4);
 function materialKind(spec,c){
   const k=spec.kind??spec.materialName;
-  if(typeof k==='number' && k>=0 && k<=36)return Math.floor(k);
+  if(typeof k==='number' && k>=0 && k<=41)return Math.floor(k);
   if(k && MATERIAL_KIND[k]!==undefined)return MATERIAL_KIND[k];
   if((spec.emissive??0)>.35)return MATERIAL_KIND.emissive;
   if((spec.metallic??0)>.35){
@@ -32,7 +32,12 @@ function packMaterial(spec={}){
   if(typeof c==='string' && /^#[\da-f]{6}$/i.test(c))c=[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)/255);
   if(!c||c.length!==3||!Array.from(c).every(Number.isFinite))throw Error('GPU material requires finite RGB or #RRGGBB');
   c=Array.from(c,x=>clamp(x,0,1));
-  return [...c.map(srgb),clamp(spec.metallic,0,1,0),clamp(spec.roughness,.025,1,.65),clamp(spec.emissive,0,20,0),clamp(spec.grain,0,1,0),materialKind(spec,c)];
+  const kind=materialKind(spec,c);
+  const opacity=spec.opacity===undefined?1:clamp(spec.opacity,0,1,1);
+  // Preserve exact integer kind for all opaque materials; pack opt-in alpha
+  // into the fractional part so u32(props.w) still decodes kind identically.
+  const packedKind=opacity<0.999?kind+(1-clamp(opacity,0,0.999))*0.99:kind;
+  return [...c.map(srgb),clamp(spec.metallic,0,1,0),clamp(spec.roughness,.025,1,.65),clamp(spec.emissive,0,20,0),clamp(spec.grain,0,1,0),packedKind];
 }
 function worldGeometry(mesh,model,scale){
   const p=mesh.positions,n=mesh.normals;

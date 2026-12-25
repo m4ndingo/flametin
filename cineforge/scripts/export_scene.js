@@ -2,6 +2,7 @@ import {createProjectCatalog} from '../src/project-catalog.js';
 import {rasterPointLights} from '../src/renderer.js';
 import {cloudUniforms} from '../src/clouds.js';
 import {vacuumUniforms} from '../src/vacuum.js';
+import {bloomUniforms} from '../src/bloom.js';
 import {toneMapUniforms} from '../src/tone-map.js';
 import {readFileSync} from 'node:fs';
 import {importProjectParameters,parameterizedFilm} from '../src/project-parameters.js';
@@ -49,6 +50,6 @@ for(let n=0;n<+count;n++){
  rad=f.shadowRadius??Math.min(150,rad*1.04);
  const lightEye=add(center,mul(light,rad*2.5)),lightUp=Math.abs(light[1])>.98?[0,0,1]:[0,1,0];
  const lightVP=mat4Multiply(mat4Ortho(-rad,rad,-rad,rad,.1,rad*5),mat4LookAt(lightEye,center,lightUp));
- frames.push({objects,camera,sun:f.sun,shadowRadius:rad,lights:rasterPointLights(f.lights),environment:f.environment,cloudUniforms:cloudUniforms(f.environment,f.time),vacuumUniforms:vacuumUniforms(f.environment,f.sun),toneMapUniforms:toneMapUniforms(f.environment),time:f.time,forward,right,up,light,fov,aspect:+aspect,vp:Array.from(vp),lightVP:Array.from(lightVP),shadowMVP:objects.map(o=>Array.from(mat4Multiply(lightVP,o.model)))});
+ frames.push({objects,camera,sun:f.sun,shadowRadius:rad,lights:rasterPointLights(f.lights),environment:f.environment,cloudUniforms:cloudUniforms(f.environment,f.time),vacuumUniforms:vacuumUniforms(f.environment,f.sun),toneMapUniforms:toneMapUniforms(f.environment),bloomUniforms:bloomUniforms(f.environment),time:f.time,forward,right,up,light,fov,aspect:+aspect,vp:Array.from(vp),lightVP:Array.from(lightVP),shadowMVP:objects.map(o=>Array.from(mat4Multiply(lightVP,o.model)))});
 }
 process.stdout.write(JSON.stringify({id,meshes,frames}));

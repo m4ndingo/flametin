@@ -97,7 +97,7 @@ test('WebGPU keyed geometry reuse: identical explicit pose key keeps buffers and
   const newFrame={...pose(2),camera:{eye:[4,2,7],target:[0,0,0]},sun:{direction:[1,1,1],intensity:3}};
   await r.setFrame(newFrame,options);
   assert.equal(created.length,allocated);
-  assert.equal(writes.length,initialWrites+3,'Only prior sample uniform writes; no geometry writes on reuse');
+  assert.equal(writes.length,initialWrites+4,'Only prior sample and post uniform writes; no geometry writes on reuse');
   assert.equal(r.info.geometryReused,true);
   assert.equal(r.info.buildMs,0);
   assert.equal(r.samples,0);
@@ -359,4 +359,21 @@ test('diagnostic opt-in host: exact six layers, one same-pose sample, verified r
 test('diagnostic allocation limit checks six-layer memory before allocation',async()=>{
  const {r,created}=mockGpu('auto','auto','rgba8unorm',true);
  await assert.rejects(r.setFrame(pose(2),{width:1536,height:1536}),/storage exceeds/);assert.equal(created.length,0);r.dispose();
+});
+
+test('opt-in HDR bloom remains in separate buffer across mobile tiles and unchanged geometry reuse',async()=>{
+ const mock=mockGpu('compat','safe'),{r,created}=mock;
+ const frame={...pose(2),environment:{bloom:{intensity:.3,threshold:1.25,radius:1.5}}};
+ await r.setFrame(frame,{width:260,height:130,reuseKey:'orbital'});
+ await r.sample(1,{present:false});
+ const trace=created.find(x=>x.label==='frame parameters'),post=created.find(x=>x.label==='optical bloom post parameters');
+ assert.equal(trace.size,448);assert.equal(post.size,16);
+ const unpack=()=>Array.from(new Float32Array(post.bytes.buffer));
+ assert.ok(Math.abs(unpack()[0]-.3)<1e-6);assert.deepEqual(unpack().slice(1),[1.25,1.5,0]);
+ assert.deepEqual(mock.tileDispatches.map(t=>t.origin),[[0,0],[128,0],[256,0],[0,128],[128,128],[256,128]]);
+ assert.deepEqual(Array.from(new Float32Array(trace.bytes.buffer).slice(42,44)),[0,0]);
+ await r.setFrame({...frame,environment:{bloom:0}},{width:260,height:130,reuseKey:'orbital'});
+ await r.sample(1,{present:false});
+ assert.equal(unpack()[0],0);
+ r.dispose();assert.equal(post.destroyed,true);
 });
