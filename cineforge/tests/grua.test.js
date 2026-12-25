@@ -34,7 +34,7 @@ test('GRÚA active sky preset keeps shared scene and exact photo capture poses',
  const {researchStillCandidates}=await import('../src/research-still.js');
  for(const [t,w,h] of [[4,480,640],[9,640,480],[14,640,480]]){
   const a=active.frame(t),b=original.frame(t);assert.equal(a.camera,b.camera);assert.deepEqual(a.sun,b.sun);assert.equal(a.environment.exposure,b.environment.exposure);assert.ok(a.objects.every((o,i)=>o===b.objects[i]));
-  const [cap]=researchStillCandidates(researchEntries,'grua',{time:t,resolution:[w,h]});assert.equal(cap.time,t);assert.equal(cap.width,w);assert.equal(cap.height,h);
+  assert.deepEqual(researchStillCandidates(researchEntries,'grua',{time:t,resolution:[w,h]}),[]); // public code-only catalogue excludes photos and historic stills
  }
- assert.equal(researchStillCandidates(researchEntries,'grua',{time:13,resolution:[640,480]})[0].time,14);
+ assert.deepEqual(researchStillCandidates(researchEntries,'grua',{time:13,resolution:[640,480]}),[]);
 });

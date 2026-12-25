@@ -13,7 +13,7 @@ test('real published schedule separates registered/approved and Madrid scheduled
  assert.equal(before.countsText,'2/100 publicados · 0/100 aprobados');
  assert.match(before.nextText,/15:00.*Nueva escena/);assert.match(before.lastText,/14:00.*14:15:59.*NOCTIS.*no se publicó una escena nueva/);
  assert.equal(formatRemaining(3601000),'01:00:01');
- const actualCounts=localResearchCounts();assert.ok(actualCounts.published>=2);assert.ok(actualCounts.approved<=actualCounts.published);
+ const actualCounts=localResearchCounts();assert.equal(actualCounts.published,0); // code-only public gallery, no reference pairsassert.ok(actualCounts.approved<=actualCounts.published);
 });
 test('elapsed deadline is pending publication, not evidence that a new scene exists',()=>{
  for(const t of ['2026-12-24T14:00:00Z','2026-12-24T15:15:00Z']){

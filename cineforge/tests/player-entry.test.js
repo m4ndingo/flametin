@@ -34,7 +34,7 @@ assert.equal(el('film-select').children.length,projectCount);
 assert.ok(el('film-select').children.some(e=>e.value==='noctis'));assert.equal(p.films.some(f=>f.id==='noctis'),false);
 assert.deepEqual(el('project-study-list').children.map(e=>new URL(e.href,'https://e.test/').searchParams.get('film')).sort(),researchEntries.map(e=>e.id).sort());
 p.select('alta');assert.equal(p.state.film.id,'alta');await p.select('noctis');assert.equal(p.state.film.id,'noctis');assert.ok(p.films.some(f=>f.id==='noctis'));assert.equal(el('film-select').children.length,projectCount);
-await p.select('cryos');p.setTime(4);assert.equal(p.state.film.id,'cryos');assert.match(el('project-study-link').textContent,/Ver render físico y referencia · 4.00 s/);assert.equal(el('project-study-link').attrs.href,'./research.html?film=cryos');
+await p.select('cryos');p.setTime(4);assert.equal(p.state.film.id,'cryos');assert.match(el('project-study-link').textContent,/Ver estudio comparativo y referencia/);assert.equal(el('project-study-link').attrs.href,'./research.html?film=cryos');
 p.select('alta');assert.equal(p.state.film.id,'alta');p.select('silvae');p.setTime(t);
 assert.equal(el('project-study-link').attrs.href,'./research.html?film=silvae');
 const experiment=researchEntries.flatMap(study=>(study.experiments??[]).map(ex=>({study,ex})))[0];

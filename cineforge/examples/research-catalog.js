@@ -17,7 +17,10 @@ export const researchEntries = [
     "fps": 24,
     "time": 4,
     "width": 640,
-    "height": 360
+    "height": 360,
+    "previousModules": [
+      "research-noctis.js"
+    ]
   },
   {
     "id": "cryos",
@@ -57,7 +60,10 @@ export const researchEntries = [
     "fps": 24,
     "time": 4,
     "width": 480,
-    "height": 640
+    "height": 640,
+    "previousModules": [
+      "research-grua-range-active.js"
+    ]
   },
   {
     "id": "lithos",
@@ -67,7 +73,11 @@ export const researchEntries = [
     "fps": 24,
     "time": 4,
     "width": 640,
-    "height": 360
+    "height": 360,
+    "previousModules": [
+      "research-lithos-active.js",
+      "research-lithos-v2-active.js"
+    ]
   },
   {
     "id": "ceramica",
@@ -77,7 +87,10 @@ export const researchEntries = [
     "fps": 24,
     "time": 4,
     "width": 640,
-    "height": 360
+    "height": 360,
+    "previousModules": [
+      "research-ceramica-active.js"
+    ]
   },
   {
     "id": "lumen",
@@ -87,7 +100,10 @@ export const researchEntries = [
     "fps": 24,
     "time": 4,
     "width": 640,
-    "height": 360
+    "height": 360,
+    "previousModules": [
+      "research-lumen-active.js"
+    ]
   },
   {
     "id": "horologium",
@@ -97,7 +113,10 @@ export const researchEntries = [
     "fps": 24,
     "time": 4,
     "width": 640,
-    "height": 360
+    "height": 360,
+    "previousModules": [
+      "research-horologium-active.js"
+    ]
   },
   {
     "id": "papilio",

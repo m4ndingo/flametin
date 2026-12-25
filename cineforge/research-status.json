@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "timeZone": "Europe/Madrid",
+  "target": 100,
+  "updatedAt": "2026-12-25T09:00:00Z",
+  "manifestPublishedCount": 0,
+  "manifestApprovedCount": 0,
+  "lastCycle": {
+    "scheduledTime": "2026-12-25T09:00:00Z",
+    "completedTime": "2026-12-25T09:00:00Z",
+    "kind": "completed",
+    "outcome": "Repositorio local: doce ejemplos de código, sin archivo privado ni calendario automático."
+  },
+  "nextCycle": null,
+  "stopped": true
+}

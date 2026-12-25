@@ -7,6 +7,21 @@ description: Create or revise silent procedural 3D short films with the Cineforg
 
 Turn the requested film into editable, time-driven scene code using the existing Cineforge motor. Do not write a separate renderer for each film. The engine is a WebGL2 renderer, not a text-to-video model; your code is responsible for translating the creative brief to the scene and motion.
 
+## Default contract — the user does not need to repeat it
+
+The creative brief is sufficient: **the user describes what they want to see**, optionally the duration, aspect or style. In a CineForge project this skill applies automatically to requests for a scene, cinematic still, animation or short film. Do not make the user restate the rules below or ask them for an implementation plan.
+
+On every such request, automatically:
+
+1. Use the existing CineForge API and renderer; read the actual types and relevant examples. Never create a separate one-off renderer. Prefer the reusable component library and author new mathematical components where required. No imported models, external textures, or diffusion-generated final frames. Keep the scene editable in a separate `examples/<id>.js` module, deterministic and seeded.
+2. Infer camera, lighting, materials, scene staging, composition and shot design within the brief. If duration/FPS/aspect are unspecified, default to a 10-second short, 24 fps, 16:9; for a still, one meaningful frame. Respect explicitly requested duration and aspect. Ask only if a missing creative constraint materially changes the result.
+3. Start or reuse the local CineForge server automatically, before giving the viewer link. Run `python scripts/serve_local.py` (Windows: `py scripts/serve_local.py`) from the project root. It checks `/src/engine.js` against the local bytes, reuses the correct existing server or starts a loopback-only Python HTTP server on port 8000, falling back to an unused nearby port without terminating unrelated processes. Verify its JSON URL and use the actual returned port for preview, GPU and new project links. If Python is missing or policy prevents start, report the concrete blocker. Produce an early real preview, not just code or a promise. Verify the requested objects, relations, events and timing; inspect actual frames in the renderer and movement when requested. Generate a physical R and a matching raster P with the same pose, camera and resolution. When a reference F is available, compare P/R/F; if generating an independent visual reference is available and appropriate, use it for evaluation only, never as a scene asset. Label missing evidence honestly.
+4. Improve visually one causal family per iteration (geometry, materials, lighting, composition, physical plausibility, cleanliness). Test individual objects/materials at neutral same-camera conditions, then the full scene. Keep references and previous evidence unchanged, and do not promote changes failing visual comparison or regressions. Aim for ≥7/10 on each of six visual criteria; never claim this score merely because tests pass. Use the agreed time budget; if not specified, do up to three meaningful review passes before reporting honest remaining gaps.
+5. Keep controls editable and meaningful: the preview and A/B changes should apply without rebuild, with parameters, presets and explicit renderer differences. Reuse shared components, never hard-code scene-specific hacks into the engine. Preserve previous projects and check regressions.
+6. Deliver runnable local source plus a still or preview, and an export only if requested. No music, paid APIs, or external publishing unless explicitly asked. Report actual hardware, resolution, samples, measured times and verification limits. Do not promise arbitrary cinematic quality or speed. A beautiful still does not verify a moving film.
+
+Example brief: “Un corto de 12 segundos de una estación científica durante una tormenta de arena.” No additional technical instructions are needed.
+
 ## Locate the engine and make a plan
 
 - From the project containing this skill, read its `README.md`, `src/types.d.ts`, `src/engine.js`, and `examples/films.js`. If installed outside the project, find the actual Cineforge checkout first; do not generate against invented APIs or install an unrelated engine.
@@ -44,7 +59,7 @@ Model light, materials, atmosphere and framing together. Use Cine for critical f
 
 ## Run and inspect the real viewer
 
-Serve the project root (not the HTML alone) using its documented workflow, for example `python -m http.server 8000`. Open the viewer, choose the new film, pause on representative times and visually check the canvas output. For automated fixed-time capture, use the actual viewer API `window.cineforge.select(id)`, `setTime(t)` or `renderFrame(t)` per current implementation. A passing Node test or successful shader compilation does not establish a correct image.
+Automatically ensure the project root is served (not the HTML alone) with `python scripts/serve_local.py` or `py scripts/serve_local.py` on Windows. Do not ask the user to start it if the agent has command access. Use the actual returned URL; if the port is occupied by a different service, the helper selects another. Open the viewer, choose the new film, pause on representative times and visually check the canvas output. For automated fixed-time capture, use the actual viewer API `window.cineforge.select(id)`, `setTime(t)` or `renderFrame(t)` per current implementation. A passing Node test or successful shader compilation does not establish a correct image.
 
 Inspect one frame near the beginning, one near each important event/shot transition and one near the end. Observe a short moving segment for sliding, flicker, discontinuous camera motion and unjustified penetration. If possible test landscape/portrait, formula/mesh overlays and orientation controls. Mark device checks separately from emulated viewport checks.
 

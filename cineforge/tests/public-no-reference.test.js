@@ -1,0 +1,2 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {tripleReference} from '../src/triple-analysis-panel.js';import {researchEntries} from '../examples/research-catalog.js';
+test('no private reference gallery: physical GPU control remains usable without reference',()=>{for(const e of researchEntries)assert.equal(tripleReference(researchEntries,{filmId:e.id,time:e.time,width:e.width,height:e.height,moduleName:e.moduleName}),null)});

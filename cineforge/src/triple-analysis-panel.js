@@ -6,7 +6,8 @@ const closeAspect=(a,b)=>Math.abs(a/b-1)<.005;
 export function tripleReference(studies,{filmId,time,width,height,moduleName,cameraModified=false}={}){
  const {study,experiment}=researchProjectContext(studies,filmId);
  if(!study)return null;
- const views=[{...study,filmId:study.id},...validAdditionalViews(study).map(v=>({...v,filmId:v.filmId??study.id,moduleName:v.moduleName??study.moduleName}))];
+ const views=[{...study,filmId:study.id},...validAdditionalViews(study).map(v=>({...v,filmId:v.filmId??study.id,moduleName:v.moduleName??study.moduleName}))].filter(v=>typeof v.referenceImage==='string'&&v.referenceImage.trim());
+ if(!views.length)return null;
  const sameFilm=v=>v.filmId===filmId&&(!v.moduleName||v.moduleName===moduleName);
  const matches=v=>sameFilm(v)&&Math.abs(v.time-time)<.001&&closeAspect(width/height,v.width/v.height);
  const view=views.find(matches)??views.find(v=>sameFilm(v)&&Math.abs(v.time-time)<.001)??views.find(v=>sameFilm(v)&&closeAspect(width/height,v.width/v.height))??views[0];

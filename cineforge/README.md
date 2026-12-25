@@ -1,5 +1,9 @@
 # CineForge · Procedural Cinema
 
+![Flametín, personaje 3D procedural renderizado con CineForge](./media/flametin-avatar.jpg)
+
+Portada: modelo original procedural de Flametín, 118.920 triángulos, render físico WebGPU offline 960×540 / 24 muestras (adaptador CPU software). [Código editable](./examples/flametin-avatar.js) y [reporte](./media/flametin-avatar-render.json).
+
 Motor de cine procedural para agentes de código. Convierte una descripción en una escena 3D editable: el agente escribe geometría matemática, materiales, iluminación, cámara y animación sobre una API común. El motor lo renderiza en WebGL2 o WebGPU en tu dispositivo. No requiere modelos 3D descargados, difusión como resultado ni una API de pago para ejecutar los ejemplos.
 
 ## Probarlo en dos minutos
@@ -9,18 +13,20 @@ Motor de cine procedural para agentes de código. Convierte una descripción en 
 3. Sirve los ficheros localmente:
 
 ```bash
-python -m http.server 8000
+python scripts/serve_local.py
 ```
 
-En Windows: `py -m http.server 8000`. Abre [el visor](http://localhost:8000/) y [Mi GPU](http://localhost:8000/gpu.html). Prueba [ARCUS](http://localhost:8000/?film=arcus&module=research-arcus-active.js&t=4). No abras el HTML mediante `file://`. Empieza con 480p/1 spp en el trazador para ajustar iluminación, después sube resolución y muestras.
+En Windows: `py scripts/serve_local.py`. El agente lo ejecuta automáticamente, reutiliza un servidor CineForge existente o inicia uno local, e indica el puerto real. Abre [el visor](http://localhost:8000/) y [Mi GPU](http://localhost:8000/gpu.html). Prueba [ARCUS](http://localhost:8000/?film=arcus&module=research-arcus-active.js&t=4). No abras el HTML mediante `file://`. Empieza con 480p/1 spp en el trazador para ajustar iluminación, después sube resolución y muestras.
 
 ## Usar la skill con un agente
 
 Abre la carpeta del proyecto en tu agente de código. `AGENTS.md` le indica que lea `skills/procedural-cinema/SKILL.md`, el contrato `src/types.d.ts`, `src/engine.js` y los ejemplos. Si tu cliente admite skills de proyecto, puedes copiar `skills/procedural-cinema/` a `.agents/skills/procedural-cinema/`.
 
-Ejemplo de prompt:
+Ejemplo de prompt (solo el resultado creativo):
 
-> Usa la skill procedural-cinema. Crea un corto de 12 segundos a 24 fps, con una estación científica rodeada de una tormenta de arena y tres planos cinematográficos. Usa el motor existente, no modelos ni texturas externas. Crea un módulo editable independiente en examples/. Genera un fotograma pronto, mejora por partes y comprueba el movimiento antes de exportar.
+> Crea un corto de 12 segundos de una estación científica durante una tormenta de arena.
+
+Eso es todo. La skill arranca o reutiliza el servidor local y te entrega la URL. Impone automáticamente el contrato técnico: motor existente, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones.
 
 El agente produce el código y comprueba las imágenes; no tiene que reescribir el renderer. Cada proyecto nuevo exporta `film` o `films[]`, con `frame(t)`, cámara, luz, materiales y objetos. Abre `/?module=mi-escena.js&film=mi-escena`.
 
