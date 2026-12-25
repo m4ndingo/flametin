@@ -6,3 +6,5 @@ __pycache__/
 outputs/
 render-output/
 .DS_Store
+
+.cineforge-server-id

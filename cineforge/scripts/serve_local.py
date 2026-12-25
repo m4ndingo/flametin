@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ensure the correct CineForge tree is served on loopback; never stop another server."""
 from __future__ import annotations
-import argparse, hashlib, json, os, pathlib, socket, subprocess, sys, time
+import argparse, hashlib, json, os, pathlib, socket, subprocess, sys, time, uuid
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import URLError, HTTPError
 
@@ -12,10 +12,21 @@ class NoRedirect(HTTPRedirectHandler):
 OPENER=build_opener(ProxyHandler({}), NoRedirect())
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
-def same_engine(port, root):
+def checkout_id(root):
+    marker=root/'.cineforge-server-id'
+    try:
+        with marker.open('x',encoding='ascii') as f:f.write(uuid.uuid4().hex+'\n')
+    except FileExistsError:pass
+    value=marker.read_bytes()
+    if len(value)!=33:raise RuntimeError('Identificador de servidor local no válido.')
+    return value
+
+def same_engine(port, root, identity):
     endpoint=f'http://127.0.0.1:{port}/src/engine.js'
     expected=(root/'src/engine.js').read_bytes()
     try:
+        with OPENER.open(f'http://127.0.0.1:{port}/.cineforge-server-id',timeout=.6) as marker:
+            if marker.status!=200 or marker.read(len(identity)+1)!=identity:return False
         with OPENER.open(endpoint,timeout=.6) as response:
             if response.status != 200: return False
             actual=response.read(len(expected)+1)
@@ -31,16 +42,17 @@ def available(port):
 def ensure(root,preferred):
     root=root.resolve()
     if not (root/'index.html').is_file() or not (root/'src/engine.js').is_file(): raise RuntimeError('No se encuentra el motor CineForge en esta carpeta.')
+    identity=checkout_id(root)
     ports=list(range(preferred,min(preferred+20,65536)))
     # Reuse an existing correct CineForge installation, even on a fallback port.
     for port in ports:
-        if same_engine(port,root): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':True,'pid':None}
+        if same_engine(port,root,identity): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':True,'pid':None}
     for port in ports:
         if not available(port): continue
         kw={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.DETACHED_PROCESS} if os.name=='nt' else {'start_new_session':True}
         p=subprocess.Popen([sys.executable,'-m','http.server',str(port),'--bind','127.0.0.1','--directory',str(root)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**kw)
         for _ in range(25):
-            if same_engine(port,root): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':False,'pid':p.pid}
+            if same_engine(port,root,identity): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':False,'pid':p.pid}
             if p.poll() is not None: break
             time.sleep(.12)
         if p.poll() is None: p.terminate() # only the child we just launched
