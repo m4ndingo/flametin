@@ -36,7 +36,7 @@ function packMaterial(spec={}){
   const opacity=spec.opacity===undefined?1:clamp(spec.opacity,0,1,1);
   // Preserve exact integer kind for all opaque materials; pack opt-in alpha
   // into the fractional part so u32(props.w) still decodes kind identically.
-  const packedKind=opacity<0.999?kind+(1-clamp(opacity,0.001,0.999))*0.99:kind;
+  const packedKind=opacity<0.999?kind+(1-clamp(opacity,0,0.999))*0.99:kind;
   return [...c.map(srgb),clamp(spec.metallic,0,1,0),clamp(spec.roughness,.025,1,.65),clamp(spec.emissive,0,20,0),clamp(spec.grain,0,1,0),packedKind];
 }
 function worldGeometry(mesh,model,scale){

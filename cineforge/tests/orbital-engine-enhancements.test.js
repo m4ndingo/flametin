@@ -19,7 +19,7 @@ test('bloomUniforms defaults to exact legacy zero and validates opt-in options',
   assert.throws(() => bloomUniforms({ bloom: [] }), /bloom/);
 });
 
-test('bloom packs into free misc.zw slots without changing 448-byte GPU ABI or vacuum/light data', () => {
+test('bloom packs in distinct post-only buffer without changing 448-byte GPU ABI or vacuum/light data', () => {
   const base = vacuumFilms[1].frame(0);
   const legacy = packGpuParams(base, 640, 360, 7);
   assert.equal(legacy.f32.byteLength, 448);
@@ -30,11 +30,11 @@ test('bloom packs into free misc.zw slots without changing 448-byte GPU ABI or v
     lights: Array.from({ length: 8 }, (_, i) => ({ position: [i, 1, 2], color: [0.8, 0.9, 1], intensity: 2 }))
   }, 640, 360, 7);
   assert.equal(withBloom.f32.byteLength, 448);
-  assert.ok(Math.abs(withBloom.f32[42] - 0.3) < 1e-6);
-  assert.ok(Math.abs(withBloom.f32[43] - 1.25) < 1e-6);
-  assert.equal(withBloom.u32[44], 8);
+  assert.ok(Math.abs(withBloom.postF32[0] - 0.3) < 1e-6);
+  assert.ok(Math.abs(withBloom.postF32[1] - 1.25) < 1e-6);
+  assert.equal(withBloom.f32[42], 0);assert.equal(withBloom.f32[43], 0);assert.equal(withBloom.postF32.byteLength,16);assert.equal(withBloom.u32[44], 8);
   assert.equal(withBloom.f32[87], 1);
-  assert.ok(presentWGSL.includes('let bloomIntensity=p.misc.z;'));
+  assert.ok(presentWGSL.includes('let bloomIntensity=bloom.x;'));
 });
 
 test('new orbital material kinds and opt-in opacity preserve GPU material & triangle ABI', () => {
@@ -43,9 +43,9 @@ test('new orbital material kinds and opt-in opacity preserve GPU material & tria
   assert.equal(MATERIAL_KIND['planetary-surface'], 39);
   assert.equal(MATERIAL_KIND['orbital-clouds'], 40);
   assert.equal(MATERIAL_KIND['atmosphere-shell'], 41);
-  assert.equal(rasterMaterialKind('planetary-surface'), 43);
-  assert.equal(rasterMaterialKind('orbital-clouds'), 44);
-  assert.equal(rasterMaterialKind('atmosphere-shell'), 45);
+  assert.equal(rasterMaterialKind('planetary-surface'), 47);
+  assert.equal(rasterMaterialKind('orbital-clouds'), 48);
+  assert.equal(rasterMaterialKind('atmosphere-shell'), 49);
 
   const s = sphere(1, 16, 8);
   const frame = {

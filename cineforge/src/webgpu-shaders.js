@@ -76,6 +76,7 @@ fn intersect(o: vec3f, d: vec3f, maxDist: f32, shadow: bool, ignore:u32) -> Hit 
         if (v<0.0 || u+v>1.0) { continue; }
         let t = dot(tr.e2.xyz,r)*di;
         if (t>0.00001 && t<hit.t) {
+          if(shadow){let packed=mats[u32(tr.v.w)].props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}
           hit=Hit(t,u,v,ti);
           if (shadow) { return hit; }
         }
@@ -846,7 +847,7 @@ fn planetarySurface(m:Material,n:vec3f,gn:vec3f,v:vec3f,l:vec3f,phase:f32)->Plan
  let haze=pow(1.0-ndv,3.0)*(0.12+0.88*day)*mix(0.35,1.0,grain);
  let rayleigh=mix(vec3f(0.12,0.32,0.66),vec3f(0.36,0.68,0.96),pow(1.0-ndv,1.6));
  albedo=mix(albedo,rayleigh*0.46,haze*0.58);
- let night=smoothstep(0.02,-0.22,dot(n,l))*landMask*(1.0-smoothstep(0.05,0.13,elev));
+ let night=(1.0-smoothstep(-0.22,0.02,dot(n,l)))*landMask*(1.0-smoothstep(0.05,0.13,elev));
  let cityCluster=smoothstep(0.56,0.72,pFbm3(sp*12.0+vec3f(4.2,1.9,6.7)))*smoothstep(0.62,0.80,noise(sp*54.0));
  let extra=rayleigh*pow(1.0-ndv,3.8)*day*0.26*mix(0.35,1.0,grain)+vec3f(1.0,0.72,0.34)*night*cityCluster*0.85;
  return PlanetEval(max(vec3f(0.0005),albedo),n,rough,extra);
@@ -1081,13 +1082,14 @@ fn pointLights(q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,metal:f32,a:f32,kind:
 }
 fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
  var o=o0; var d=d0; var radiance=vec3f(0);var throughput=vec3f(1);var source=MISS;var inWater=false;var absorption=vec3f(0);var scatter=vec3f(0);
- var passCount=0u;var captureFirst=first;var atmoAccum=vec3f(0);
+ var passCount=0u;var captureFirst=first;var captureGuide=first;var atmoAccum=vec3f(0);
  for(var step=0u;step<12u;step+=1u){
   let bounce=step-passCount;
   if(bounce>=4u){break;}
   let hit=intersect(o,d,1e5,false,source);
   if(hit.index==MISS){
-   if(bounce==0u&&captureFirst){guides[pixel]=vec4f(0,0,0,-1);aux[pixel]=vec4f(0);}
+   if(bounce==0u&&captureGuide){guides[pixel]=vec4f(0,0,0,-1);}
+   if(bounce==0u&&captureFirst){aux[pixel]=vec4f(0);}
    radiance+=limitIndirect(throughput*sky(d,bounce==0u)+atmoAccum,bounce);break;
   }
   if(inWater){
@@ -1106,7 +1108,9 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   // pointing away from the view. Avoid discontinuous normal flips.
   let mixGeom=1.0-smoothstep(0.05,0.32,min(dot(n,gn),dot(n,-d)));
   n=normalize(mix(n,gn,mixGeom));
+  if(bounce==0u&&captureGuide){guides[pixel]=vec4f(n,hit.t);captureGuide=false;aux[pixel]=vec4f(0);}
   let phase=tr.n0.w*(1.0-hit.u-hit.v)+tr.n1.w*hit.u+tr.n2.w*hit.v;
+  if((kind==40u||kind==41u)&&!front&&passCount<7u){o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;}
   // Opt-in atmosphere shell: analytic noise-free Rayleigh/Mie transmission along the ray.
   if(kind==41u){
    let atmo=atmosphereShellEval(n,-d,p.sun.xyz,m.base.xyz,m.props.y,matOpacity);
@@ -1115,7 +1119,7 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
    if(passCount<7u&&max(throughput.x,max(throughput.y,throughput.z))>0.005){
     o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;
    }
-   break;
+   radiance+=limitIndirect(atmoAccum,bounce);break;
   }
   // Opt-in orbital clouds or generic semi-transparent surface: unbiased stochastic passthrough.
   var cloudCol=vec3f(0.0);
@@ -1128,7 +1132,6 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   }else if(matOpacity<0.995&&passCount<7u&&rand(s)>=matOpacity){
    o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;
   }
-  if(bounce==0u && captureFirst){guides[pixel]=vec4f(n,hit.t);}
   if(bounce==0u){
    let fog=1.0-exp(-max(0.0,p.fog.w)*hit.t*0.30);
    radiance+=throughput*p.fog.xyz*fog;throughput*=1.0-fog;
@@ -1312,7 +1315,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    let r=cross(tvec,tr.e1.xyz);let v=dot(d,r)*di;
    if(v<0.0||u+v>1.0){continue;}
    let t=dot(tr.e2.xyz,r)*di;
-   if(t>0.00001&&t<hit.t){hit=Hit(t,u,v,ti);if(shadow){return hit;}}
+   if(t>0.00001&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
   }
   index=escapeLinks[index];
  }
@@ -1386,7 +1389,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
     let r=cross(tvec,tr.e1.xyz);let v=dot(d,r)*di;
     if(v<0.0||u+v>1.0){continue;}
     let t=dot(tr.e2.xyz,r)*di;
-    if(t>0.00001&&t<hit.t){hit=Hit(t,u,v,ti);if(shadow){return hit;}}
+    if(t>0.00001&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
    }
   }
   previous=index;index=parent;
@@ -1423,7 +1426,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    let r=cross(tvec,tr.e1.xyz);let v=dot(d,r)*di;
    if(v<0.0||u+v>1.0){continue;}
    let t=dot(tr.e2.xyz,r)*di;
-   if(t>0.00001&&t<hit.t){hit=Hit(t,u,v,ti);if(shadow){return hit;}}
+   if(t>0.00001&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
   }
   index=escape;
  }

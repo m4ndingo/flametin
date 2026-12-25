@@ -62,7 +62,7 @@ export function instrumentDiagnosticTrace(production){
  let body=s.slice(a,b),terms=0;
  body=body.replace(/radiance\+=([^;]+);/g,(_match,expr)=>{
   terms++;
-  const other=expr.includes('sky(')||expr.includes('scatter*')||expr.includes('p.fog.xyz*fog')||expr.includes('m.props.y');
+  const other=expr.includes('sky(')||expr.includes('scatter*')||expr.includes('p.fog.xyz*fog')||expr.includes('m.props.y')||expr.includes('atmoAccum');
   const point=expr.includes('pointLights('),water=expr.includes('brdf(n,v,l,vec3f(.0204)');
   const sun=expr.includes('brushedMaterialBrdf(n,v,l,base,metal,a,kind,brush)*nl*')&&expr.includes('leafReflect');
   const direct=point||water||sun||expr.includes('leafTransmit(base)')||expr.includes('brushedMaterialBrdf(n,v,insideDir');
@@ -74,7 +74,7 @@ export function instrumentDiagnosticTrace(production){
   else if(sun)capture='diagSpecular+=throughput*diagLastSpec*nl*p.sunColor.xyz*p.sun.w*leafReflect;';
   return `{${point?'diagPointSpec=vec3f(0);':''}let diagPart=${expr};radiance+=diagPart;if(bounce==0u){${primary}+=diagPart;${capture}}else{diagIndirect+=diagPart;}}`;
  });
- if(terms!==9)throw Error('Expected nine diagnostic path contributions, got '+terms);
+ if(terms!==10)throw Error('Expected ten diagnostic path contributions, got '+terms);
  body=one(body,'let metal=select(clamp(m.base.w,0.0,1.0),0.0,kind==18u||kind==39u||kind==40u);let a=pow(clamp(surface.roughness,0.11,1.0),2.0);',m=>m+'\n if(bounce==0u&&first){diagNormal=vec4f(n,clamp(surface.roughness,0.11,1.0));diagMaterial=vec2f(metal,f32(kind));}');
  // Lit is final radiance clamped to 18 in production. Scale diagnostic
  // components by identical per-channel clamp, preserving their sum to

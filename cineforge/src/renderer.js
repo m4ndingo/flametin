@@ -321,7 +321,8 @@ void main(){
   float m=clamp(uMetal,0.,1.);
   float outAlpha=clamp(1.-uTransparency,0.,1.);
   vec3 planetExtra=vec3(0.);
-  if(uMaterialKind==45){
+  if(uMaterialKind==49){
+    if(!gl_FrontFacing)discard;
     float mu=abs(dot(geomN,v)),sunCos=dot(geomN,l);
     float edgeFade=smoothstep(0.,.17,mu);
     float limbPeak=exp(-pow(max(0.,mu-.18)/.12,1.5))*edgeFade;
@@ -336,7 +337,8 @@ void main(){
     fragColor=uHdrOutput==1?vec4(max(rad*uExposure,vec3(0.)),alpha):vec4(grade(rad),alpha);
     return;
   }
-  if(uMaterialKind==44){
+  if(uMaterialKind==48){
+    if(!gl_FrontFacing)discard;
     vec3 sp=planetCoord(geomN,vGrowth);float grain=clamp(uGrain,0.,1.);
     float sw=pFbm3(sp*vec3(3.2,3.2,5.8)+vec3(3.1,7.4,1.8))-.5;
     vec3 cq=sp+vec3(sw*.30,sw*.14,-sw*.24);
@@ -354,7 +356,7 @@ void main(){
     float twilight=exp(-pow((dot(geomN,l)+.02)*6.,2.));
     base=mix(base*(.82+.18*smoothstep(.58,.82,density)),base*vec3(1.05,.68,.42),twilight*.42);
     rough=.92;m=0.;
-  }else if(uMaterialKind==43){
+  }else if(uMaterialKind==47){
     vec3 sp=planetCoord(geomN,vGrowth);float grain=clamp(uGrain,0.,1.);
     vec3 w=vec3(pFbm3(sp*3.2+vec3(1.7,9.2,3.4)),pFbm3(sp*3.2+vec3(8.3,2.8,5.1)),pFbm3(sp*3.2+vec3(4.1,6.5,1.9)))-vec3(.5);
     float macroH=pFbm4(sp*3.6+w*.76);
@@ -379,7 +381,7 @@ void main(){
     float pHaze=pow(1.-pNdv,3.0)*(.12+.88*pDay)*mix(.35,1.,grain);
     vec3 rayleigh=mix(vec3(.12,.32,.66),vec3(.36,.68,.96),pow(1.-pNdv,1.6));
     base=mix(base,rayleigh*.46,pHaze*.58);
-    float night=smoothstep(.02,-.22,dot(geomN,l))*landMask*(1.-smoothstep(.05,.13,elev));
+    float night=(1.-smoothstep(-.22,.02,dot(geomN,l)))*landMask*(1.-smoothstep(.05,.13,elev));
     float cityCluster=smoothstep(.56,.72,pFbm3(sp*12.+vec3(4.2,1.9,6.7)))*smoothstep(.62,.80,phaseNoise(sp*54.));
     planetExtra=rayleigh*pow(1.-pNdv,3.8)*pDay*.26*mix(.35,1.,grain)+vec3(1.,.72,.34)*night*cityCluster*.85;
   }else
@@ -759,7 +761,7 @@ void main(){
     base=mix(base,base*vec3(.92,.97,1.05),grain*.35);
     rough=clamp(rough+.12*grain*(1.-drift),.65,1.);
     n=bumpNormal(geomN,grain*(.018*drift+.006*granule*gb+.002*fine*fb));
-  }else if(uGrain>0.){
+  }else if(uGrain>0.&&uMaterialKind!=47&&uMaterialKind!=48){
     vec3 wp=vWorld*.8;
     float broad=noise3(wp*1.6),ridge=noise3(vec3(wp.x*.5,wp.y*6.,wp.z*.5)+broad*.45);
     float micro=noise3(wp*17.),fine=uPCF==2?noise3(wp*47.):micro;
@@ -1095,7 +1097,7 @@ export function rasterPointLights(lights){
 }
 const finite=(v,def)=>Number.isFinite(v)?v:def;
 const radians=x=>x*Math.PI/180;
-export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='planetary-surface'?43:kind==='orbital-clouds'?44:kind==='atmosphere-shell'?45:0;
+export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='planetary-surface'?47:kind==='orbital-clouds'?48:kind==='atmosphere-shell'?49:0;
 const GL_ERROR_NAMES={0x0500:'GL_INVALID_ENUM',0x0501:'GL_INVALID_VALUE',0x0502:'GL_INVALID_OPERATION',0x0505:'GL_OUT_OF_MEMORY',0x0506:'GL_INVALID_FRAMEBUFFER_OPERATION',0x9242:'CONTEXT_LOST_WEBGL'};
 
 
@@ -1191,7 +1193,8 @@ export class Renderer {
   if(this.bloom&&this.bloom.w===w&&this.bloom.h===h)return this.bloom;
   this._disposeBloom();
   const hasFloat=Boolean(g.getExtension('EXT_color_buffer_float'));
-  const ifmt=hasFloat?g.RGBA16F:g.RGBA8,type=hasFloat?g.HALF_FLOAT:g.UNSIGNED_BYTE;
+  if(!hasFloat)return null;
+  const ifmt=g.RGBA16F,type=g.HALF_FLOAT;
   const makeTarget=(tw,th,withDepth=false)=>{
    const tex=g.createTexture(),fbo=g.createFramebuffer(),rb=withDepth?g.createRenderbuffer():null;
    g.bindTexture(g.TEXTURE_2D,tex);
@@ -1263,14 +1266,14 @@ export class Renderer {
    const gpu=this._mesh(o.mesh),pos=vec(o.position,zero),rot=vec(o.rotation,zero),scale=typeof o.scale==='number'?[o.scale,o.scale,o.scale]:vec(o.scale,identityScale);
    const model=mat4TRS(pos,rot,scale);
    const opacity=o.material?.opacity===undefined?1:Math.max(0,Math.min(1,finite(o.material.opacity,1)));
-   const isTransparent=opacity<0.999||materialKind===44||materialKind===45;
+   const isTransparent=opacity<0.999||materialKind===48||materialKind===49;
    const half=Math.hypot(...gpu.min.map((x,i)=>Math.max(Math.abs(x),Math.abs(gpu.max[i]))*Math.abs(scale[i])));
-   const entry={o,gpu,model,materialKind,opacity,sortDepth:Math.hypot(...sub(pos,eye))-half};
+   const entry={o,gpu,model,materialKind,opacity,sortDepth:Math.hypot(...sub(pos,eye))-half,centerDepth:Math.hypot(...sub(pos,eye))};
    if(isTransparent)transparentDraws.push(entry);else opaqueDraws.push(entry);
    if(!isTransparent&&o.castShadow!==false){rad=Math.max(rad,Math.hypot(...sub(pos,center))+half);}
   }
   const draws=[...opaqueDraws,...transparentDraws];
-  if(transparentDraws.length>1)transparentDraws.sort((a,b)=>b.sortDepth-a.sortDepth);
+  if(transparentDraws.length>1)transparentDraws.sort((a,b)=>Math.abs(a.centerDepth-b.centerDepth)<1e-4&&a.materialKind>=48&&b.materialKind>=48?a.materialKind-b.materialKind:b.sortDepth-a.sortDepth);
   this.stats.visibleObjects=draws.length;this.stats.sceneObjects=objects.length;
   if(firstFrame||(checkDue&&this.stats.uploadedMeshes>0))this._checkGl('subida de mallas y preparación de sombras');
   rad=finite(frame.shadowRadius,Math.min(150,rad*1.04));
@@ -1284,8 +1287,8 @@ export class Renderer {
    for(const {o,gpu,model} of opaqueDraws){if(o.castShadow!==false){this._u(this.depth,'uMVP','m',mat4Multiply(lightVP,model));this._meshDraw(gpu);}}
    g.disable(g.POLYGON_OFFSET_FILL);g.colorMask(true,true,true,true);
   }
-  const bloomState=bloom.intensity>0?this._ensureBloom(this.canvas.width,this.canvas.height):null;
-  const hdrPass=bloomState?1:0;
+  const bloomState=(bloom.intensity>0||transparentDraws.length>0)?this._ensureBloom(this.canvas.width,this.canvas.height):null;
+  const hdrPass=bloomState?1:0;this.stats.hdrEnabled=!!bloomState;this.stats.bloomEnabled=!!bloomState&&bloom.intensity>0;this.stats.bloomRequested=bloom.intensity>0;
   // Procedural sky pass, then opaque meshes, then sorted opt-in transparent meshes.
   g.bindFramebuffer(g.FRAMEBUFFER,bloomState?bloomState.scene.fbo:null);g.viewport(0,0,this.canvas.width,this.canvas.height);
   g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.disable(g.DEPTH_TEST);g.depthMask(false);g.disable(g.CULL_FACE);g.disable(g.BLEND);g.useProgram(this.sky.p);
@@ -1330,6 +1333,7 @@ export class Renderer {
   }
   if(bloomState){
    g.disable(g.DEPTH_TEST);g.depthMask(false);g.disable(g.BLEND);g.bindVertexArray(this.skyVAO);
+   if(bloom.intensity>0){
    // 1. Bright-pass extract into half-res ping FBO
    g.bindFramebuffer(g.FRAMEBUFFER,bloomState.ping.fbo);g.viewport(0,0,bloomState.bw,bloomState.bh);
    g.useProgram(bloomState.bright.p);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,bloomState.scene.tex);
@@ -1344,11 +1348,12 @@ export class Renderer {
     g.bindFramebuffer(g.FRAMEBUFFER,bloomState.ping.fbo);g.bindTexture(g.TEXTURE_2D,bloomState.pong.tex);
     this._u(bloomState.blur,'uStep','v2',[0,scaleStep/bloomState.bh]);g.drawArrays(g.TRIANGLES,0,3);this.stats.drawCalls++;
    }
+   }
    // 3. Linear HDR composite + ACES/dynamicTone + vignette + gamma to screen
    g.bindFramebuffer(g.FRAMEBUFFER,null);g.viewport(0,0,this.canvas.width,this.canvas.height);
    g.useProgram(bloomState.composite.p);
    g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,bloomState.scene.tex);this._u(bloomState.composite,'uScene','i',0);
-   g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,bloomState.ping.tex);this._u(bloomState.composite,'uBloom','i',1);
+   g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,bloom.intensity>0?bloomState.ping.tex:bloomState.scene.tex);this._u(bloomState.composite,'uBloom','i',1);
    this._u(bloomState.composite,'uBloomIntensity','f',bloom.intensity);
    this._u(bloomState.composite,'uToneShadows','f',tone.shadows);this._u(bloomState.composite,'uToneHighlights','f',tone.highlights);
    g.drawArrays(g.TRIANGLES,0,3);this.stats.drawCalls++;

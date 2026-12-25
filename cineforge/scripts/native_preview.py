@@ -45,6 +45,7 @@ def uniform(p,n,value,kind='f'):
  if loc<0:return
  if kind=='m':G('UniformMatrix4fv',None,I,I,C.c_ubyte,C.POINTER(F))(loc,1,0,(F*16)(*value))
  elif kind=='v':G('Uniform3f',None,I,F,F,F)(loc,*value)
+ elif kind=='v2':G('Uniform2f',None,I,F,F)(loc,*value)
  elif kind=='v4':G('Uniform4f',None,I,F,F,F,F)(loc,*value)
  elif kind=='i':G('Uniform1i',None,I,I)(loc,value)
  else:G('Uniform1f',None,I,F)(loc,value)
@@ -69,8 +70,40 @@ def depth_target(size):
 def color(c,default):
  if isinstance(c,str):return [int(c[i:i+2],16)/255 for i in [1,3,5]]
  return c if c is not None else default
+def hdr_target(w,h,depth=False):
+ tex,fbo=gen('Textures'),gen('Framebuffers');rb=gen('Renderbuffers') if depth else 0
+ G('BindTexture',None,U,U)(0xde1,tex);G('TexImage2D',None,U,I,I,I,I,I,U,U,P)(0xde1,0,0x881a,w,h,0,0x1908,0x140b,None)
+ for k,v in [(0x2801,0x2601),(0x2800,0x2601),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,k,v)
+ G('BindFramebuffer',None,U,U)(0x8d40,fbo);G('FramebufferTexture2D',None,U,U,U,U,I)(0x8d40,0x8ce0,0xde1,tex,0)
+ if rb:
+  G('BindRenderbuffer',None,U,U)(0x8d41,rb);G('RenderbufferStorage',None,U,U,I,I)(0x8d41,0x81a6,w,h);G('FramebufferRenderbuffer',None,U,U,U,U)(0x8d40,0x8d00,0x8d41,rb)
+ assert G('CheckFramebufferStatus',U,U)(0x8d40)==0x8cd5,'HDR bloom framebuffer incomplete'
+ return tex,fbo,rb
+def delete_hdr(targets):
+ for tex,fbo,rb in targets:
+  G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(tex)));G('DeleteFramebuffers',None,I,C.POINTER(U))(1,C.byref(U(fbo)))
+  if rb:G('DeleteRenderbuffers',None,I,C.POINTER(U))(1,C.byref(U(rb)))
+def bloom_composite(targets,programs,bloom,tone,skyvao,width,height):
+ scene,ping,pong=targets;bright,blur,composite=programs;bw,bh=max(1,width//2),max(1,height//2)
+ G('Disable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(0);G('Disable',None,U)(0x0be2);G('BindVertexArray',None,U)(skyvao)
+ def dest(t,w,h):
+  G('BindFramebuffer',None,U,U)(0x8d40,t[1]);G('Viewport',None,I,I,I,I)(0,0,w,h)
+ def source(t,unit=0):
+  G('ActiveTexture',None,U)(0x84c0+unit);G('BindTexture',None,U,U)(0xde1,t[0])
+ def screen_draw():G('DrawArrays',None,U,I,I)(4,0,3)
+ if bloom['intensity']>0:
+  dest(ping,bw,bh);G('UseProgram',None,U)(bright);source(scene);uniform(bright,'uScene',0,'i');uniform(bright,'uThreshold',bloom['threshold']);screen_draw()
+  G('UseProgram',None,U)(blur);uniform(blur,'uSource',0,'i')
+  for k in (1,2):
+   step=bloom['radius']*k
+   dest(pong,bw,bh);source(ping);uniform(blur,'uStep',[step/bw,0.],'v2');screen_draw()
+   dest(ping,bw,bh);source(pong);uniform(blur,'uStep',[0.,step/bh],'v2');screen_draw()
+ dest((0,0,0),width,height);G('UseProgram',None,U)(composite);source(scene);uniform(composite,'uScene',0,'i');source(ping if bloom['intensity']>0 else scene,1);uniform(composite,'uBloom',1,'i')
+ uniform(composite,'uBloomIntensity',bloom['intensity']);uniform(composite,'uToneShadows',tone['shadows']);uniform(composite,'uToneHighlights',tone['highlights']);screen_draw()
+ G('ActiveTexture',None,U)(0x84c0);G('BindTexture',None,U,U)(0xde1,0);G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71)
+ delete_hdr(targets)
 def render(frame,meshes,programs,target,width,height,size,pcf=2):
- p,depth,sky,skyvao=programs;tex,fbo=target;camera=frame['camera'];env=frame['environment'];sun=frame['sun']
+ p,depth,sky,skyvao,*bloom_programs=programs;tex,fbo=target;camera=frame['camera'];env=frame['environment'];sun=frame['sun']
  eye=camera['eye'];light=frame['light'];suncolor=color(sun.get('color'),[1,.86,.67]);top=color(env.get('skyTop'),[.14,.28,.46]);horizon=color(env.get('skyHorizon'),[.64,.7,.77])
  intensity=sun.get('intensity',3);exposure=env.get('exposure',1.05);vacuum=frame.get('vacuumUniforms',{'rgba':[0,0,0,0],'angularRadius':0,'cosRadius':1})
  # Shadow pass.
@@ -78,20 +111,22 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
  G('Enable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0b44);G('ColorMask',None,*([C.c_ubyte]*4))(0,0,0,0);G('Clear',None,U)(0x100)
  G('UseProgram',None,U)(depth);G('Enable',None,U)(0x8037);G('PolygonOffset',None,F,F)(1,1)
  for o,mvp in zip(frame['objects'],frame['shadowMVP']):
-  if o['castShadow']:uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
+  if o['castShadow'] and o['material'].get('kind') not in ('orbital-clouds','atmosphere-shell') and o['material'].get('opacity',1)>=.999:uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
  G('Disable',None,U)(0x8037);G('ColorMask',None,*([C.c_ubyte]*4))(1,1,1,1)
- # Sky + main pass.
- G('BindFramebuffer',None,U,U)(0x8d40,0);G('Viewport',None,I,I,I,I)(0,0,width,height);G('Clear',None,U)(0x4100)
+ # Opt-in linear HDR + same bloom shader as browser.
+ bloom=frame.get('bloomUniforms',{'intensity':0});hdr=bool((bloom['intensity']>0 or any(o['material'].get('opacity',1)<.999 or o['material'].get('kind') in ('orbital-clouds','atmosphere-shell') for o in frame['objects'])))
+ targets=[hdr_target(width,height,True),hdr_target(max(1,width//2),max(1,height//2)),hdr_target(max(1,width//2),max(1,height//2))] if hdr else None
+ G('BindFramebuffer',None,U,U)(0x8d40,targets[0][1] if hdr else 0);G('Viewport',None,I,I,I,I)(0,0,width,height);G('Clear',None,U)(0x4100)
  G('Disable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(0)
  G('UseProgram',None,U)(sky)
- uniform(sky,'uVacuum',vacuum['rgba'],'v4');uniform(sky,'uVacuumSunCos',vacuum['cosRadius'])
+ uniform(sky,'uHdrOutput',int(hdr),'i');uniform(sky,'uVacuum',vacuum['rgba'],'v4');uniform(sky,'uVacuumSunCos',vacuum['cosRadius'])
  for k,v in dict(uForward=frame['forward'],uRight=frame['right'],uUp=frame['up'],uSun=light,uSunColor=suncolor,uSkyTop=top,uHorizon=horizon).items():uniform(sky,k,v,'v')
  import math
  for k,v in dict(uAspect=frame['aspect'],uTanHalf=math.tan(frame['fov']/2),uExposure=exposure,uIntensity=intensity).items():uniform(sky,k,v)
  clouds=frame.get('cloudUniforms',{'a':[0,0,0,0],'b':[0,0,0,0]});uniform(sky,'uCloudA',clouds['a'],'v4');uniform(sky,'uCloudB',clouds['b'],'v4');tone=frame.get('toneMapUniforms',{'shadows':0,'highlights':0});uniform(sky,'uToneShadows',tone['shadows']);uniform(sky,'uToneHighlights',tone['highlights']);uniform(sky,'uSkyParity',int(env.get('rasterSkyMode')=='physical-approx'),'i');uniform(sky,'uAmbient',env.get('ambient',.7))
  G('BindVertexArray',None,U)(skyvao);G('DrawArrays',None,U,I,I)(4,0,3)
  G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71);G('UseProgram',None,U)(p)
- uniform(p,'uVacuum',vacuum['rgba'],'v4');uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
+ uniform(p,'uHdrOutput',int(hdr),'i');uniform(p,'uVacuum',vacuum['rgba'],'v4');uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
  for k,v in dict(uEye=eye,uLight=light,uSunColor=suncolor,uFogColor=color(env.get('fogColor'),horizon),uHorizon=horizon,uSkyTop=top,uResolution=[width,height,0]).items():uniform(p,k,v,'v')
  for k,v in dict(uShadowTexel=1/size,uSunIntensity=intensity,uAmbient=env.get('ambient',.7),uFogDensity=0 if vacuum['rgba'][3] else env.get('fogDensity',.014),uExposure=exposure).items():uniform(p,k,v)
  uniform(p,'uLightingParity',int(env.get('rasterLightingMode')=='physical-approx'),'i')
@@ -103,20 +138,22 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
  G('ActiveTexture',None,U)(0x84c0);G('BindTexture',None,U,U)(0xde1,tex)
  for k,v in dict(uShadow=0,uShadowEnabled=1,uPCF=pcf,uWire=0).items():uniform(p,k,v,'i')
  def kind_id(kind):
-  return 18 if kind in ('ice','glacial-ice') else 19 if kind=='snow' else 20 if kind=='shell-nacre' else 21 if kind=='shell-nacre-interior' else 22 if kind=='phase-pigment-worn' else 23 if kind=='phase-laminate-worn' else 24 if kind in ('weathered-masonry','stained-masonry') else 25 if kind=='rain-stained-masonry' else 26 if kind in ('sedimentary-rock','weathered-limestone') else 27 if kind=='sedimentary-rock-grain' else 28 if kind=='mineral-microfacet' else 29 if kind=='mineral-microfacet-varied' else 30 if kind=='leaf-surface-parity' else 31 if kind=='leaf-thin-parity' else 32 if kind=='leaf-reflect-parity' else 33 if kind=='glazed-ceramic' else 34 if kind=='woven-linen' else 39 if kind=='tactile-linen' else 35 if kind=='planed-wood' else 36 if kind=='speckled-glaze' else 37 if kind=='planed-wood-varied' else 38 if kind=='tactile-glaze' else 40 if kind=='water-surface-parity' else 41 if kind=='machined-metal' else 42 if kind=='brushed-metal' else 43 if kind=='planetary-surface' else 44 if kind=='orbital-clouds' else 45 if kind=='atmosphere-shell' else 0
+  return 18 if kind in ('ice','glacial-ice') else 19 if kind=='snow' else 20 if kind=='shell-nacre' else 21 if kind=='shell-nacre-interior' else 22 if kind=='phase-pigment-worn' else 23 if kind=='phase-laminate-worn' else 24 if kind in ('weathered-masonry','stained-masonry') else 25 if kind=='rain-stained-masonry' else 26 if kind in ('sedimentary-rock','weathered-limestone') else 27 if kind=='sedimentary-rock-grain' else 28 if kind=='mineral-microfacet' else 29 if kind=='mineral-microfacet-varied' else 30 if kind=='leaf-surface-parity' else 31 if kind=='leaf-thin-parity' else 32 if kind=='leaf-reflect-parity' else 33 if kind=='glazed-ceramic' else 34 if kind=='woven-linen' else 39 if kind=='tactile-linen' else 35 if kind=='planed-wood' else 36 if kind=='speckled-glaze' else 37 if kind=='planed-wood-varied' else 38 if kind=='tactile-glaze' else 40 if kind=='water-surface-parity' else 41 if kind=='machined-metal' else 42 if kind=='brushed-metal' else 47 if kind=='planetary-surface' else 48 if kind=='orbital-clouds' else 49 if kind=='atmosphere-shell' else 0
  opaque,transparent=[],[]
  for o in frame['objects']:
   m=o['material'];kid=kind_id(m.get('kind'));op=float(m.get('opacity',1))
-  (transparent if (op<.999 or kid in (44,45)) else opaque).append((o,kid,max(0.0,min(1.0,op))))
+  (transparent if (op<.999 or kid in (48,49)) else opaque).append((o,kid,max(0.0,min(1.0,op))))
  def draw_obj(o,kid,op):
   m=o['material'];uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.5]*3),'v');uniform(p,'uMaterialKind',kid,'i')
   for k,v in dict(uRough=m.get('roughness',.6),uMetal=m.get('metallic',0),uEmissive=m.get('emissive',0),uGrain=m.get('grain',0),uTransparency=1.0-op).items():uniform(p,k,v)
   draw(meshes[o['idx']])
  for item in opaque:draw_obj(*item)
  if transparent:
+  transparent.sort(key=lambda t:(-round(math.dist(eye,t[0]['model'][12:15]),4),t[1]))
   G('Enable',None,U)(0x0be2);G('BlendFunc',None,U,U)(0x0302,0x0303);G('DepthMask',None,C.c_ubyte)(0)
   for item in transparent:draw_obj(*item)
   G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0be2)
+ if hdr:bloom_composite(targets,bloom_programs,bloom,tone,skyvao,width,height)
  raw=C.create_string_buffer(width*height*4);G('ReadPixels',None,I,I,I,I,U,U,P)(0,0,width,height,0x1908,0x1401,raw)
  err=G('GetError',U)();assert not err,hex(err)
  return Image.frombytes('RGBA',(width,height),raw.raw).transpose(Image.Transpose.FLIP_TOP_BOTTOM).convert('RGB')
@@ -132,7 +169,7 @@ def main():
  print(f'geometry/frame data {time.monotonic()-t:.2f}s: {len(data["meshes"])} unique meshes',flush=True)
  init(args.width,args.height)
  src=(root/'src/renderer.js').read_text();s=dict(re.findall(r'const (\w+) = `(#version 300 es.*?)`;',src,re.S))
- programs=(*[program(s[a],s[b]) for a,b in [('VERTEX','FRAGMENT'),('SHADOW_VERT','SHADOW_FRAG'),('SKY_VERT','SKY_FRAG')]],gen('VertexArrays'))
+ programs=(*[program(s[a],s[b]) for a,b in [('VERTEX','FRAGMENT'),('SHADOW_VERT','SHADOW_FRAG'),('SKY_VERT','SKY_FRAG')]],gen('VertexArrays'),*[program(s['SKY_VERT'],s[b]) for b in ('BLOOM_BRIGHT_FRAG','BLOOM_BLUR_FRAG','BLOOM_COMPOSITE_FRAG')])
  target=depth_target(args.shadow);meshes=[mesh_upload(m) for m in data['meshes']]
  G('ClearDepthf',None,F)(1);G('ClearColor',None,F,F,F,F)(0,0,0,1);G('DepthFunc',None,U)(0x0203)
  folder=pathlib.Path(args.output);folder.mkdir(parents=True,exist_ok=True)

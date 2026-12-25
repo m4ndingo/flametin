@@ -64,12 +64,12 @@ export function packGpuParams(frame,width,height,nodeCount){
     p[71]=Math.min(1,Math.max(0,finite(env.reconstructionDetail,0)));
     // Directional disk tangent, 0 retains old .013; -1 is explicit zero radius.
     if(Number.isFinite(sun.angularRadius))p[79]=sun.angularRadius<=0?-1:Math.tan(Math.min(.6,sun.angularRadius));
-    // Post-only optional HDR optical bloom packed into free misc.zw slots (448-byte ABI preserved).
-    const bloom=bloomUniforms(env);p[42]=bloom.intensity;p[43]=bloom.threshold;
+    // Bloom belongs to a separate post-only 16-byte buffer. misc.zw are trace tile origins.
+    const bloom=bloomUniforms(env),postF32=new Float32Array([bloom.intensity,bloom.threshold,bloom.radius,0]);
     // Vacuum consumes only remaining color.w padding of light slots 4..7.
     const vacuum=vacuumUniforms(env,sun);
     if(vacuum.rgba[3]){p[87]=1;p[95]=vacuum.rgba[0];p[103]=vacuum.rgba[1];p[111]=vacuum.rgba[2];p[35]=0;p[40]=Math.max(0,Math.min(1,finite(env.ambient,.38)))*1.45;p[79]=vacuum.angularRadius>0?Math.tan(vacuum.angularRadius):-1;}
-    return {f32:p,u32:u};
+    return {f32:p,u32:u,postF32};
   }
 
 /** Prefer a high-performance adapter, but allow the browser's regular hardware
@@ -178,7 +178,7 @@ export class WebGpuRenderer {
     this.traceGroup=null;this.presentGroup=null;
     this._output?.destroy();
     this._output=null;this._outputSamples=0;
-    this.uniform?.destroy();
+    this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;
     this.uniform=null;
   }
   async #uploadScene(frame,scene,width,height,start,notify=true){
@@ -208,6 +208,7 @@ export class WebGpuRenderer {
       try{
         this.context.configure({device:this.device,format:this.format,alphaMode:'opaque',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
         this.uniform=this.device.createBuffer({label:'frame parameters',size:params.f32.byteLength,usage:flags.UNIFORM|flags.COPY_DST});
+        this.postUniform=this.device.createBuffer({label:'optical bloom post parameters',size:params.postF32.byteLength,usage:flags.UNIFORM|flags.COPY_DST});
         const tri=this.#buffer('triangles',scene.triangles),nodes=this.#buffer('BVH',scene.nodes),materials=this.#buffer('materials',scene.materials);
         this._sceneBuffers={triangles:tri,nodes,materials};
         const acc=this.#buffer('accumulation',null,width*height*16),guide=this.#buffer('normal/depth guides',null,width*height*16+compactProbeBytes,flags.COPY_SRC??0),aux=this.#buffer(this.diagnostics?'diagnostic aux layers':'linear albedo and luminance squared moment',null,auxBytes,this.diagnostics?(flags.COPY_SRC??0):0);
@@ -217,7 +218,7 @@ export class WebGpuRenderer {
         const items=[this.uniform,tri,nodes,materials,acc,guide,aux];
         if(escapes)items.push(this.#buffer(this.traversalDetail==='directional-xz-ropes'?'threaded BVH directional ropes':'threaded BVH escapes',escapes));
         this.traceGroup=this.device.createBindGroup({layout:this.tracePipeline.getBindGroupLayout(0),entries:items.map((buffer,binding)=>({binding,resource:{buffer}}))});
-        this.presentGroup=this.device.createBindGroup({layout:this.presentPipeline.getBindGroupLayout(0),entries:[this.uniform,acc,guide,aux].map((buffer,binding)=>({binding,resource:{buffer}}))});
+        this.presentGroup=this.device.createBindGroup({layout:this.presentPipeline.getBindGroupLayout(0),entries:[this.uniform,acc,guide,aux,this.postUniform].map((buffer,binding)=>({binding,resource:{buffer}}))});
       }catch(error){uploadError=error;}
       const gpuError=await this.#popGpuScopes();
       if(uploadError||gpuError){this.#release();this.samples=0;throw uploadError??new Error('WebGPU allocation/configuration: '+gpuError.message);}
@@ -377,6 +378,7 @@ export class WebGpuRenderer {
       this.#pushGpuScopes();
       let sampleError;
       try{
+        this.device.queue.writeBuffer(this.postUniform,0,this._params.postF32);
         if(this.traversal==='threaded-compat'){await this.#sampleCompatibility(count,baseSamples,present,filter);}
         else for(let i=0;i<count;i++){
           this.#check();
@@ -420,7 +422,7 @@ export class WebGpuRenderer {
       if(this._outputSamples===this.samples&&!present)return this;
       this.#pushGpuScopes();let error;
       try{
-        this._params.u32[38]=this.samples-1;
+        this._params.u32[38]=this.samples-1;this.device.queue.writeBuffer(this.postUniform,0,this._params.postF32);
         if(this.traversal==='threaded-compat')await this.#filterCompatibility(present);
         else{
           this.device.queue.writeBuffer(this.uniform,0,this._params.f32);
