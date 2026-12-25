@@ -1,0 +1,726 @@
+{
+  "status": "reviewed_partial",
+  "pose_note": "Same geometry, camera and pose, 960x540 native P and R24; lighting/exposure changes only, independent F omitted from public test",
+  "reference_geometry_truth": false,
+  "sources": {
+    "P0": {
+      "file": "flametin-avatar-v2-preview.png",
+      "sha256": "2a39d99020d3c3f90585c4d7bf1873a3dd1e2e66784d53f05637ef3229edc7e7",
+      "size": [
+        960,
+        540
+      ]
+    },
+    "R0": {
+      "file": "flametin-avatar-v2.png",
+      "sha256": "ca59e5c2a34f3e0ef55ba72302177cca490a1f2252b813fb10f250208c5c4d7d",
+      "size": [
+        960,
+        540
+      ]
+    },
+    "P": {
+      "file": "flametin-avatar-v3.png",
+      "sha256": "853e8eff535d5f917667f136a22dc8e6a1ff87fc614e524852fc6de9223d4744",
+      "size": [
+        960,
+        540
+      ]
+    },
+    "R": {
+      "file": "frame.png",
+      "sha256": "77833cf2cbf60b0ef2f8bb42d3f5e0b783142b68f08062161c2fafd1c50f4969",
+      "size": [
+        960,
+        540
+      ]
+    }
+  },
+  "regions": [
+    {
+      "label": "Full image",
+      "box": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            960,
+            540
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.08204,
+            0.1182,
+            0.12604,
+            0.8368,
+            0.86989
+          ],
+          "contrast_p95_p5": 0.7186,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.13692,
+          "median_saturation": 0.0625
+        },
+        "R0": {
+          "size": [
+            960,
+            540
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.06246,
+            0.11035,
+            0.13472,
+            0.85277,
+            0.87073
+          ],
+          "contrast_p95_p5": 0.74241,
+          "dark_fraction": 9e-05,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.13021,
+          "median_saturation": 0.07895
+        },
+        "P": {
+          "size": [
+            960,
+            540
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.05882,
+            0.05966,
+            0.07031,
+            0.60421,
+            0.67193
+          ],
+          "contrast_p95_p5": 0.54455,
+          "dark_fraction": 0.0001,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.15801,
+          "median_saturation": 0.0625
+        },
+        "R": {
+          "size": [
+            960,
+            540
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.02745,
+            0.0633,
+            0.07142,
+            0.63696,
+            0.67642
+          ],
+          "contrast_p95_p5": 0.57367,
+          "dark_fraction": 0.00164,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.14118,
+          "median_saturation": 0.05556
+        }
+      }
+    },
+    {
+      "label": "Face",
+      "box": [
+        0.421,
+        0.46,
+        0.602,
+        0.64
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            174,
+            98
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.07577,
+            0.20465,
+            0.8668,
+            0.87073,
+            0.89881
+          ],
+          "contrast_p95_p5": 0.66608,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.1956,
+          "median_saturation": 0.14224
+        },
+        "R0": {
+          "size": [
+            174,
+            98
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.21024,
+            0.24386,
+            0.86709,
+            0.87101,
+            0.89179
+          ],
+          "contrast_p95_p5": 0.62715,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.18899,
+          "median_saturation": 0.14224
+        },
+        "P": {
+          "size": [
+            174,
+            98
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.04477,
+            0.05036,
+            0.65828,
+            0.6622,
+            0.73394
+          ],
+          "contrast_p95_p5": 0.61184,
+          "dark_fraction": 0.00217,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.36014,
+          "median_saturation": 0.31053
+        },
+        "R": {
+          "size": [
+            174,
+            98
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.06212,
+            0.06885,
+            0.65911,
+            0.67142,
+            0.73986
+          ],
+          "contrast_p95_p5": 0.60258,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.35455,
+          "median_saturation": 0.31414
+        }
+      }
+    },
+    {
+      "label": "Flame",
+      "box": [
+        0.441,
+        0.21,
+        0.581,
+        0.382
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            135,
+            94
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.12324,
+            0.12324,
+            0.57983,
+            0.9015,
+            0.90179
+          ],
+          "contrast_p95_p5": 0.77827,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.52779,
+          "median_saturation": 0.62979
+        },
+        "R0": {
+          "size": [
+            135,
+            94
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.12503,
+            0.13864,
+            0.58768,
+            0.9015,
+            0.90177
+          ],
+          "contrast_p95_p5": 0.76286,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.52708,
+          "median_saturation": 0.61081
+        },
+        "P": {
+          "size": [
+            135,
+            94
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.06246,
+            0.06275,
+            0.31403,
+            0.76582,
+            0.76582
+          ],
+          "contrast_p95_p5": 0.70307,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.68733,
+          "median_saturation": 0.84236
+        },
+        "R": {
+          "size": [
+            135,
+            94
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.05928,
+            0.07031,
+            0.34033,
+            0.76553,
+            0.77029
+          ],
+          "contrast_p95_p5": 0.69523,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.70139,
+          "median_saturation": 0.83099
+        }
+      }
+    },
+    {
+      "label": "Hood",
+      "box": [
+        0.378,
+        0.48,
+        0.411,
+        0.63
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            33,
+            82
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.26736,
+            0.29624,
+            0.41663,
+            0.43599,
+            0.44918
+          ],
+          "contrast_p95_p5": 0.13976,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.73349,
+          "median_saturation": 0.72197
+        },
+        "R0": {
+          "size": [
+            33,
+            82
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.29288,
+            0.34938,
+            0.43312,
+            0.45253,
+            0.50179
+          ],
+          "contrast_p95_p5": 0.10315,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.7183,
+          "median_saturation": 0.70852
+        },
+        "P": {
+          "size": [
+            33,
+            82
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.10034,
+            0.10843,
+            0.22309,
+            0.31625,
+            0.37081
+          ],
+          "contrast_p95_p5": 0.20782,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.87696,
+          "median_saturation": 0.89655
+        },
+        "R": {
+          "size": [
+            33,
+            82
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.13276,
+            0.14782,
+            0.23682,
+            0.34007,
+            0.39035
+          ],
+          "contrast_p95_p5": 0.19225,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.86758,
+          "median_saturation": 0.88398
+        }
+      }
+    },
+    {
+      "label": "Suit",
+      "box": [
+        0.441,
+        0.704,
+        0.568,
+        0.775
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            123,
+            39
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.11796,
+            0.2067,
+            0.84493,
+            0.86343,
+            0.86343
+          ],
+          "contrast_p95_p5": 0.65673,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.31247,
+          "median_saturation": 0.17031
+        },
+        "R0": {
+          "size": [
+            123,
+            39
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.18935,
+            0.26895,
+            0.86006,
+            0.86482,
+            0.87154
+          ],
+          "contrast_p95_p5": 0.59587,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.29911,
+          "median_saturation": 0.16017
+        },
+        "P": {
+          "size": [
+            123,
+            39
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.05289,
+            0.07273,
+            0.61819,
+            0.65182,
+            0.67451
+          ],
+          "contrast_p95_p5": 0.57908,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.45031,
+          "median_saturation": 0.34807
+        },
+        "R": {
+          "size": [
+            123,
+            39
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0632,
+            0.09009,
+            0.64452,
+            0.66385,
+            0.7262
+          ],
+          "contrast_p95_p5": 0.57376,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.4539,
+          "median_saturation": 0.34211
+        }
+      }
+    }
+  ],
+  "review": {
+    "exposure_highlight_rolloff": {
+      "status": "pass",
+      "observation": "Reduced washed-out cream and orange; highlights on face and flame no longer flatten the color blocks.",
+      "action": ""
+    },
+    "shadow_legibility": {
+      "status": "partial",
+      "observation": "Dark side of hood and upper flame now has strong shading; a little fill may be warranted if the face is intended to be brighter.",
+      "action": ""
+    },
+    "local_contrast_volume": {
+      "status": "partial",
+      "observation": "Hood region contrast R p95-p5 0.103 to 0.192, beveled edges more pronounced; whole scene contrast decreases, not universally better.",
+      "action": ""
+    },
+    "color_identity": {
+      "status": "partial",
+      "observation": "Flame R mean saturation 0.527 to 0.701; no geometry changed. The face is warmer and darker; fidelity review remains separate.",
+      "action": ""
+    },
+    "material_response": {
+      "status": "partial",
+      "observation": "Volume and specular response distinguish bevels better, still stylized planar color regions.",
+      "action": ""
+    },
+    "microdetail_edges_noise": {
+      "status": "partial",
+      "observation": "Same 24 spp and unchanged geometry; slight noise on the facial plane, not a photorealism certification.",
+      "action": ""
+    },
+    "P_R_consistency": {
+      "status": "pass",
+      "observation": "Actual 960x540 native raster and physical matched positions; face medians 0.658 and 0.659 in revision, good qualitative correspondence.",
+      "action": ""
+    }
+  },
+  "note": "Display RGB measurements only: not a quality score, physical ground truth or F pixel correspondence. Intentional blacks/highlights are not automatic failures. Inspect actual sources and complete review before approval.",
+  "reviewer": "Visual review of the actual rendered contact sheet and 960x540 physical frame.",
+  "status_note": "Lighting experiment only; not a final quality certification. No reference photo or private image distributed.",
+  "aov": {
+    "native_resolution": [
+      960,
+      540
+    ],
+    "samples": 1,
+    "geometry_guides_equal": true,
+    "normals_equal": true,
+    "note": "Real one-sample GPU readbacks, same rays and source geometry; radiance before exposure/tone mapping. Not the 24-spp final image. Albedo RGB is byte-exact; fourth channel is not albedo and changes with light. Normal/roughness layer is exact.",
+    "source_hashes": {
+      "before": {
+        "guides": "e7228c164e8afc3e5f91b325173056644ac1c4e485d01d2026254b70891fdbd8",
+        "aux": "022b318f3fe8cf9b814014db8a21a38dccf1d7145ab802cb4e4d7711b6e9e9b8",
+        "lit": "13f7ffa2ec3ecc7b5e6f20ae027c518f9ccfcfc279ed710c808d203f588635b5"
+      },
+      "after": {
+        "guides": "e7228c164e8afc3e5f91b325173056644ac1c4e485d01d2026254b70891fdbd8",
+        "aux": "29c12801ee1d9e8f933225fedf6263bc5a09d0d1eae4a76c3029d1f6d6d292b8",
+        "lit": "96f7ec5af77af5d5555086ce7f11ef3ab02050b69070cd4d8b682d0f2cd54a28"
+      }
+    },
+    "region_radiance": {
+      "Face": {
+        "before": {
+          "lit": {
+            "median": 0.72247,
+            "p95": 0.84525,
+            "mean": 0.61952
+          },
+          "direct": {
+            "median": 0.67305,
+            "p95": 0.73987,
+            "mean": 0.56842
+          },
+          "indirect": {
+            "median": 0.0391,
+            "p95": 0.14497,
+            "mean": 0.0509
+          },
+          "remaining": {
+            "median": 0.0,
+            "p95": 0.0,
+            "mean": 0.0002
+          }
+        },
+        "after": {
+          "lit": {
+            "median": 0.30758,
+            "p95": 0.40487,
+            "mean": 0.26578
+          },
+          "direct": {
+            "median": 0.2773,
+            "p95": 0.35755,
+            "mean": 0.2376
+          },
+          "indirect": {
+            "median": 0.02137,
+            "p95": 0.07786,
+            "mean": 0.02798
+          },
+          "remaining": {
+            "median": 0.0,
+            "p95": 0.0,
+            "mean": 0.0002
+          }
+        }
+      },
+      "Flame": {
+        "before": {
+          "lit": {
+            "median": 0.39503,
+            "p95": 1.06917,
+            "mean": 0.43861
+          },
+          "direct": {
+            "median": 0.32958,
+            "p95": 0.86382,
+            "mean": 0.35145
+          },
+          "indirect": {
+            "median": 0.02561,
+            "p95": 0.23319,
+            "mean": 0.05772
+          },
+          "remaining": {
+            "median": 0.0142,
+            "p95": 0.11247,
+            "mean": 0.02944
+          }
+        },
+        "after": {
+          "lit": {
+            "median": 0.15229,
+            "p95": 0.54808,
+            "mean": 0.19718
+          },
+          "direct": {
+            "median": 0.1132,
+            "p95": 0.37419,
+            "mean": 0.13173
+          },
+          "indirect": {
+            "median": 0.01455,
+            "p95": 0.16147,
+            "mean": 0.03601
+          },
+          "remaining": {
+            "median": 0.0142,
+            "p95": 0.11247,
+            "mean": 0.02944
+          }
+        }
+      },
+      "Hood": {
+        "before": {
+          "lit": {
+            "median": 0.21021,
+            "p95": 0.25971,
+            "mean": 0.20535
+          },
+          "direct": {
+            "median": 0.19295,
+            "p95": 0.23069,
+            "mean": 0.18669
+          },
+          "indirect": {
+            "median": 0.01659,
+            "p95": 0.04911,
+            "mean": 0.01867
+          },
+          "remaining": {
+            "median": 0.0,
+            "p95": 0.0,
+            "mean": 0.0
+          }
+        },
+        "after": {
+          "lit": {
+            "median": 0.08725,
+            "p95": 0.16558,
+            "mean": 0.09318
+          },
+          "direct": {
+            "median": 0.07749,
+            "p95": 0.14095,
+            "mean": 0.08074
+          },
+          "indirect": {
+            "median": 0.00994,
+            "p95": 0.03014,
+            "mean": 0.01244
+          },
+          "remaining": {
+            "median": 0.0,
+            "p95": 0.0,
+            "mean": 0.0
+          }
+        }
+      },
+      "Suit": {
+        "before": {
+          "lit": {
+            "median": 0.67757,
+            "p95": 0.82256,
+            "mean": 0.51068
+          },
+          "direct": {
+            "median": 0.63336,
+            "p95": 0.70967,
+            "mean": 0.45737
+          },
+          "indirect": {
+            "median": 0.02378,
+            "p95": 0.16318,
+            "mean": 0.0525
+          },
+          "remaining": {
+            "median": 0.0,
+            "p95": 0.0,
+            "mean": 0.00081
+          }
+        },
+        "after": {
+          "lit": {
+            "median": 0.27694,
+            "p95": 0.38853,
+            "mean": 0.21791
+          },
+          "direct": {
+            "median": 0.24842,
+            "p95": 0.34519,
+            "mean": 0.19083
+          },
+          "indirect": {
+            "median": 0.01113,
+            "p95": 0.07729,
+            "mean": 0.02628
+          },
+          "remaining": {
+            "median": 0.0,
+            "p95": 0.0,
+            "mean": 0.00081
+          }
+        }
+      }
+    },
+    "albedo_RGB_equal": true,
+    "aux_layer0_alpha_equal": false
+  }
+}

@@ -34,7 +34,7 @@ El agente produce el código y comprueba las imágenes; no tiene que reescribir 
 node scripts/register_project.mjs --module estacion-orbital.js --port 8000
 ```
 
-Sustituye el módulo/puerto si corresponde. Recarga el navegador. El control de calidad de imagen también es obligatorio: compara P y R, conserva contraste, color y detalle, y diagnostica antes de cambiar luces o exposición.
+Sustituye el módulo/puerto si corresponde. Recarga el navegador. El control de calidad de imagen también es obligatorio: compara P y R, conserva contraste, color y detalle, y diagnostica antes de cambiar luces o exposición. `scripts/image_quality_review.py` genera una hoja y un informe regional auditable, con o sin referencia, sin asignar puntuaciones de calidad falsas.
 
 ## Qué incluye
 
