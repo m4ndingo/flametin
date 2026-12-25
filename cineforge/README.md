@@ -1,8 +1,8 @@
 # CineForge · Procedural Cinema
 
-![Flametín, personaje 3D procedural renderizado con CineForge](./media/flametin-avatar.jpg)
+![Flametín, personaje 3D procedural renderizado con CineForge](./media/flametin-avatar-v2.jpg)
 
-Portada: modelo original procedural de Flametín, 118.920 triángulos, render físico WebGPU offline 960×540 / 24 muestras (adaptador CPU software). [Código editable](./examples/flametin-avatar.js) y [reporte](./media/flametin-avatar-render.json).
+Portada: reconstrucción V2 procedural de Flametín, proporciones y silueta ajustadas a la identidad del avatar, 7.160 triángulos, render físico WebGPU offline 960×540 / 24 muestras (adaptador CPU software). [Código editable](./examples/flametin-avatar-v2.js) y [reporte](./media/flametin-avatar-v2-render.json).
 
 Motor de cine procedural para agentes de código. Convierte una descripción en una escena 3D editable: el agente escribe geometría matemática, materiales, iluminación, cámara y animación sobre una API común. El motor lo renderiza en WebGL2 o WebGPU en tu dispositivo. No requiere modelos 3D descargados, difusión como resultado ni una API de pago para ejecutar los ejemplos.
 

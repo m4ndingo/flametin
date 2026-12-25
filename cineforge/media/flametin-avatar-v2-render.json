@@ -1,0 +1,171 @@
+{
+  "traversal": "stack-bvh",
+  "traversalDetail": "stack-near-first",
+  "tileSize": null,
+  "tilesPerSample": 1,
+  "tileBatch": 1,
+  "postTileBatch": 1,
+  "computeWaits": 24,
+  "postPasses": 3,
+  "geometryProbe": {
+    "pixelCount": 144,
+    "expectedHitPixels": 144,
+    "gpuHitPixels": 144,
+    "matches": 144
+  },
+  "backend": "wgpu-native (not web browser)",
+  "adapter": {
+    "vendor": "",
+    "architecture": "",
+    "device": "llvmpipe (LLVM 19.1.7, 256 bits)",
+    "description": "4.5 (Core Profile) Mesa 25.0.7-2+deb13u1",
+    "stackgroup_min_size": 4,
+    "stackgroup_max_size": 128,
+    "vendor_id": 65541,
+    "device_id": 0,
+    "adapter_type": "CPU",
+    "backend_type": "OpenGL"
+  },
+  "film": "flametin-avatar-v2",
+  "time": 0.0,
+  "resolution": [
+    960,
+    540
+  ],
+  "samples": 24,
+  "scene": {
+    "triangleCount": 7160,
+    "nodeCount": 3127,
+    "materialCount": 24,
+    "buildMs": 118.89042800000061,
+    "animation": false,
+    "updateMs": null,
+    "parameterMode": "A",
+    "parameterKey": "[]"
+  },
+  "pack_seconds": 4.823848130000442,
+  "sample_seconds": [
+    48.30915864200051,
+    0.8685395299999072,
+    0.8793175070004509,
+    0.8734802050003054,
+    0.8316812589991969,
+    0.9096803969996472,
+    0.8441219389997059,
+    3.8733231659998637,
+    1.0859758959995816,
+    1.0197739790000924,
+    1.0889981899999839,
+    0.9031844629998886,
+    1.0206542229998377,
+    0.8880013090001739,
+    1.029618049000419,
+    1.3832660399993983,
+    0.8788076800001363,
+    1.1118435380003575,
+    0.9243240919995515,
+    0.8383447109999906,
+    1.765302150000025,
+    1.3187251059998744,
+    1.2721685719998277,
+    0.9434009669994339
+  ],
+  "presentation_batch": 8,
+  "finite_accum": true,
+  "accum_sha256": "55b326ec1b2f37b427723034a26619f543533681010986622eb3f6d498946d0e",
+  "exact_sample_count": true,
+  "hit_fraction": 0.9999961419753086,
+  "image_std": 51.82686369943876,
+  "image": "media/flametin-avatar-v2.png",
+  "physical_gpu_user_verified": false,
+  "physicalWallSeconds": 86.31700000000001,
+  "previewWallSeconds": 3.962,
+  "sceneModule": "examples/flametin-avatar-v2.js",
+  "sceneModuleSha256": "7649189dd97b2fe68b5d635070aab5575d952ad3659d9429ea4bbdb7680bb896",
+  "imageSha256": "ca59e5c2a34f3e0ef55ba72302177cca490a1f2252b813fb10f250208c5c4d7d",
+  "preview": "media/flametin-avatar-v2-preview.png",
+  "previewSha256": "2a39d99020d3c3f90585c4d7bf1873a3dd1e2e66784d53f05637ef3229edc7e7",
+  "previewBackend": "native Mesa EGL/GLES on llvmpipe CPU software (not browser/GPU)",
+  "previewShadow": 1024,
+  "previewPCF": 2,
+  "proceduralOriginal": true,
+  "externalAssets": false,
+  "objects": 38,
+  "silhouetteEvaluation": {
+    "reference": {
+      "aspect": 0.5714285714285714,
+      "regions": [
+        [
+          "flame",
+          0.8125,
+          0.3929,
+          26,
+          22
+        ],
+        [
+          "hood",
+          1.0,
+          0.3393,
+          32,
+          19
+        ],
+        [
+          "body",
+          0.7812,
+          0.2679,
+          25,
+          15
+        ]
+      ],
+      "pixels": 1210,
+      "bboxWH": [
+        32,
+        56
+      ]
+    },
+    "renderR24": {
+      "aspect": 0.581447963800905,
+      "regions": [
+        [
+          "flame",
+          0.8016,
+          0.3937,
+          206,
+          174
+        ],
+        [
+          "hood",
+          1.0,
+          0.3394,
+          257,
+          150
+        ],
+        [
+          "body",
+          0.7588,
+          0.267,
+          195,
+          118
+        ]
+      ],
+      "pixels": 73744,
+      "bboxWH": [
+        257,
+        442
+      ]
+    },
+    "thresholds": {
+      "sourceNonblackMaxChannel": 12,
+      "renderForegroundMaxChannel": 65
+    },
+    "normalizedBinarySilhouetteIoU": 0.9686209744013212,
+    "note": "Approximate measured image mask only, not a perfect registration or aesthetic grade. Source image used only privately for evaluating landmarks and contrast; no bytes in public source, render, or image assets. Region bands fixed from original y7\u201328 flame, y29\u201347 hood, y48\u201362 body."
+  },
+  "note": "Editable bezelled solid contours manually authored to match original avatar landmarks, front view. No reference pixels/textures or attachment copied to this repo. Actual R24/path-traced render and software raster preview, not user hardware benchmark.",
+  "publishedCover": {
+    "path": "media/flametin-avatar-v2.jpg",
+    "sha256": "2df317cade29793c96ece0df5a6e1fc821baf4b93ebd68fac881e618688c2526",
+    "sourcePNGsha256": "ca59e5c2a34f3e0ef55ba72302177cca490a1f2252b813fb10f250208c5c4d7d",
+    "encoding": "JPEG quality96 from the original R24 render, no generative edit"
+  }
+}

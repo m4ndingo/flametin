@@ -1,10 +1,10 @@
 # Flametin · proyectos públicos
 
-![Flametín 3D, personaje procedural renderizado con CineForge](./cineforge/media/flametin-avatar.jpg)
+![Flametín V2, reconstrucción 3D procedural fiel al avatar](./cineforge/media/flametin-avatar-v2.jpg)
 
 ## CineForge · Motor procedural de cine
 
-Un motor 3D diseñado para agentes que crean escenas y cortos por código. La skill se ocupa del proceso técnico: usa el motor existente, inicia automáticamente el servidor local si hace falta, genera geometría procedural, revisa el resultado y conserva el código editable. Tú solo describes lo que quieres ver.
+Un motor 3D diseñado para agentes que crean escenas y cortos por código. La skill se ocupa del proceso técnico: usa el motor existente, inicia automáticamente el servidor local si hace falta, genera geometría procedural, revisa el resultado y conserva el código editable. Tú solo describes lo que quieres ver. Si entregas una referencia para reproducirla, la fidelidad de proporciones, silueta, rasgos, pose y color precede a la estética.
 
 Para probarlo, clona este repositorio y abre `cineforge/` con un agente de código:
 
@@ -15,6 +15,6 @@ cd flametin/cineforge
 
 > Crea un corto de 12 segundos de una estación científica durante una tormenta de arena.
 
-[Guía de uso y código del motor](./cineforge/README.md) · [Skill](./cineforge/skills/procedural-cinema/SKILL.md) · [Modelo 3D de Flametín](./cineforge/examples/flametin-avatar.js)
+[Guía de uso y código del motor](./cineforge/README.md) · [Skill](./cineforge/skills/procedural-cinema/SKILL.md) · [Modelo 3D de Flametín V2](./cineforge/examples/flametin-avatar-v2.js)
 
-La portada fue generada con CineForge a partir de geometría matemática editable, render físico de 960×540 y 24 muestras (CPU software), sin modelos ni texturas externas. [Reporte](./cineforge/media/flametin-avatar-render.json).
+Portada reconstruida en CineForge con proporciones medidas del avatar y sólidos 3D biselados. Render físico 960×540 / 24 muestras, CPU software, sin modelos ni texturas externas. [Reporte](./cineforge/media/flametin-avatar-v2-render.json). La versión estilizada anterior se conserva como ejemplo independiente.
