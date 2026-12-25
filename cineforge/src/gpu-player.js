@@ -476,7 +476,7 @@ function refreshProjectBackLinks() {
   const href=catalog.link('./index.html',state.film,state.time,state.resolutionMode?[state.width,state.height]:null);
   const {study,experiment}=researchProjectContext(catalog.studies,state.film?.id);
   $('gpu-study-link').setAttribute('href',releasePageUrl('./research.html',state.film?{film:study?.id??state.film.id}:null));
-  $('gpu-study-link').textContent=experiment?'Experimento · volver a la comparación del estudio '+study.title+' ↗':'Ver estudio comparativo de este proyecto ↗';
+  $('gpu-study-link').textContent=catalog.isLocal(state.film?.id)?'Ver borrador local en el catálogo ↗':experiment?'Experimento · volver a la comparación del estudio '+study.title+' ↗':'Ver estudio comparativo de este proyecto ↗';
   for(const id of ['gpu-back-link','gpu-brand-link']){
     const link=$(id);
     if(href)link.setAttribute('href',href);
@@ -485,7 +485,7 @@ function refreshProjectBackLinks() {
     else link.removeAttribute('target');
   }
   for(const id of ['gpu-research-nav','gpu-study-link']){const link=$(id);if(downloadUrl&&persistedProjectId!==state.film.id){link.setAttribute('target','_blank');link.setAttribute('rel','noopener');}else link.removeAttribute('target');}
-  $('gpu-catalog-info').textContent='Catálogo compartido con la página principal: '+catalog.projects.length+' proyectos disponibles ('+catalog.studies.length+' estudios registrados). '+(experiment?'El seleccionado es un experimento, no un estudio nuevo.':'Los nuevos proyectos se incorporan como módulos de escena.');
+  $('gpu-catalog-info').textContent='Catálogo compartido con la página principal: '+catalog.projects.length+' proyectos disponibles ('+catalog.studies.length+' estudios registrados; '+catalog.locals.length+' borradores locales). '+(experiment?'El seleccionado es un experimento, no un estudio nuevo.':'Los nuevos proyectos se incorporan como módulos de escena.');
 }
 function applyResolution(r,mode='study'){
   r=normalizeProjectResolution(r?.[0],r?.[1],4096);if(!r)return false;
@@ -1091,7 +1091,7 @@ window.addEventListener('pagehide',()=>{
 const projectOptions=new Set();
 function addOption(film){
   if(projectOptions.has(film.id))return;projectOptions.add(film.id);
-  const option=document.createElement('option');option.value=film.id;option.textContent=film.title+(catalog.isStudy(film.id)?' · Estudio':researchProjectContext(catalog.studies,film.id).experiment?' · Experimento':'');$('gpu-film').append(option);
+  const option=document.createElement('option');option.value=film.id;option.textContent=film.title+(catalog.isLocal(film.id)?' · Borrador local':catalog.isStudy(film.id)?' · Estudio':researchProjectContext(catalog.studies,film.id).experiment?' · Experimento':'');$('gpu-film').append(option);
 }
 async function registerProjectModule(name){
   const before=new Set(films.map(f=>f.id));

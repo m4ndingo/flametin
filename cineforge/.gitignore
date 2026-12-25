@@ -8,3 +8,7 @@ render-output/
 .DS_Store
 
 .cineforge-server-id
+
+# Local-only generated image proofs and concurrent registration lock
+media/local-projects/
+examples/local-projects.js.lock

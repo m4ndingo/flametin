@@ -115,6 +115,18 @@ function showStill(physical=false) {
     $('static-title').textContent='Fotograma no disponible';$('static-details').textContent=(state.liveFailure?'Vista 3D no disponible: '+state.liveFailure+'. ':'')+'Prueba otra escena o reintenta la vista 3D.';
     error('No está disponible el fotograma de prueba para esta escena.');
   };
+  if(catalog.isLocal(film.id)){
+    const preview=catalog.localProject(film.id)?.preview;
+    if(!preview){failed();$('static-title').textContent='Borrador local sin imagen guardada';return;}
+    const asset=new Image();asset.onload=()=>{
+      if(!valid())return;if(!(asset.naturalWidth>0&&asset.naturalHeight>0)){failed();return;}
+      state.still={src:asset.src,width:asset.naturalWidth,height:asset.naturalHeight,physical:false,local:true};
+      image.src=asset.src;image.alt='Imagen local aportada de '+film.title;image.hidden=false;$('offline-label').hidden=false;
+      $('offline-label').textContent='IMAGEN LOCAL APORTADA · NO VERIFICADA';$('engine-status').textContent='BORRADOR LOCAL · IMAGEN FIJA';$('quality-badge').textContent='IMAGEN LOCAL';
+      $('static-title').textContent='Imagen local aportada';$('static-details').textContent=asset.naturalWidth+' × '+asset.naturalHeight+' píxeles · No se ha comprobado su origen ni instante de escena; no es un render nuevo.';
+      $('stats').textContent='Imagen local fija · '+asset.naturalWidth+' × '+asset.naturalHeight;$('open-still').href=asset.src;$('open-still').hidden=false;error('');
+    };asset.onerror=failed;asset.src=preview.path;return;
+  }
   const proofs=researchStillCandidates(catalog.studies,film.id,{time:state.projectCursor,resolution:state.fixedResolution});
   const candidates=physical&&film.id==='alta' ? [
     ['./proof/alta-physical-fixed.png',true,true],
@@ -245,14 +257,14 @@ function updateProjectLinks() {
   studyLink.setAttribute('href',releasePageUrl('./research.html',{film:study?.id??film.id}));
   const physical=!!(experiment??study)&&/WGSL|Cycles|físico|path.trac/i.test((experiment??study).backend||'');
   studyLink.dataset.physical=String(physical);
-  studyLink.textContent=experiment?'Experimento · volver a la comparación del estudio '+study.title+' ↗':physical?'Ver render físico y referencia · '+study.time.toFixed(2)+' s ↗':study?'Ver estudio comparativo y referencia ↗':'Buscar comparaciones del proyecto ↗';
+  studyLink.textContent=catalog.isLocal(film.id)?'Ver borrador local en el catálogo ↗':experiment?'Experimento · volver a la comparación del estudio '+study.title+' ↗':physical?'Ver render físico y referencia · '+study.time.toFixed(2)+' s ↗':study?'Ver estudio comparativo y referencia ↗':'Buscar comparaciones del proyecto ↗';
   for(const id of ['gpu-nav','project-gpu-link']){
     const link=$(id);
     if(href){link.setAttribute('href',href);link.setAttribute('aria-disabled','false');}
     else{link.removeAttribute('href');link.setAttribute('aria-disabled','true');}
   }
   $('project-link-info').textContent=href
-    ? (experiment?'Experimento no registrado como estudio · ':'Proyecto ')+film.title+' · cursor '+state.projectCursor.toFixed(2)+' s. Esta vista 3D es rasterizada; el render físico GPU empieza al iniciarlo.'
+    ? (catalog.isLocal(film.id)?'Borrador local no registrado como estudio · ':experiment?'Experimento no registrado como estudio · ':'Proyecto ')+film.title+' · cursor '+state.projectCursor.toFixed(2)+' s. Esta vista 3D es rasterizada; el render físico GPU empieza al iniciarlo.'
     : 'Guarda y registra este proyecto como módulo en examples/ para abrirlo en el renderizador GPU.';
 }
 function updateLabels() {
@@ -419,16 +431,17 @@ function selectLoaded(id) {
 const projectOptions=new Set();
 function addOption(film){
   if(projectOptions.has(film.id))return;projectOptions.add(film.id);
-  const option=document.createElement('option');option.value=film.id;option.textContent=film.title+(catalog.isStudy(film.id)?' · Estudio':researchProjectContext(catalog.studies,film.id).experiment?' · Experimento':'');$('film-select').append(option);
+  const option=document.createElement('option');option.value=film.id;option.textContent=film.title+(catalog.isLocal(film.id)?' · Borrador local':catalog.isStudy(film.id)?' · Estudio':researchProjectContext(catalog.studies,film.id).experiment?' · Experimento':'');$('film-select').append(option);
 }
 function refreshStudyStrip(){
   const strip=$('project-study-strip'),list=$('project-study-list');
-  strip.hidden=!catalog.studies.length;
-  $('project-study-count').textContent=catalog.studies.length+' estudios registrados';
+  const entries=[...catalog.studies,...catalog.locals];
+  strip.hidden=!entries.length;
+  $('project-study-count').textContent=catalog.studies.length+' estudios registrados'+(catalog.locals.length?' · '+catalog.locals.length+' borradores locales':'');
   if(typeof list.replaceChildren!=='function')return;
-  list.replaceChildren(...catalog.studies.map(entry=>{
+  list.replaceChildren(...entries.map(entry=>{
     const project=catalog.project(entry.id),link=document.createElement('a');
-    link.textContent=entry.title;link.href=catalog.link('./index.html',project,entry.time,catalog.preferredResolution(entry.id))||releasePageUrl('./research.html',{film:entry.id});
+    link.textContent=entry.title+(catalog.isLocal(entry.id)?' · Borrador local':'');link.href=catalog.link('./index.html',project,entry.time,catalog.preferredResolution(entry.id))||releasePageUrl('./research.html',{film:entry.id});
     if(state.film?.id===entry.id)link.setAttribute('aria-current','page');
     return link;
   }));
@@ -603,7 +616,7 @@ async function initialize() {
   makeRenderer();
   if (!library.length) {error('No hay escenas cargadas');return;}
   select(selected.film.id);
-  if(params.has('t'))setTime(selected.time);
+  if(params.has('t')||catalog.isLocal(selected.film.id))setTime(selected.time);
   if(selected.warning)console.warn(selected.warning);
   if (params.get('mode')==='physical'&&state.film.id==='alta') setMode('physical');
   if (params.get('play')==='1') play();

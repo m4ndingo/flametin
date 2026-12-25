@@ -28,7 +28,13 @@ Ejemplo de prompt (solo el resultado creativo):
 
 Eso es todo. La skill arranca o reutiliza el servidor local y te entrega la URL. Impone automáticamente el contrato técnico: motor existente, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones. Si aportas una referencia para reproducirla, la skill exige medir y comparar proporciones, silueta, rasgos, pose y color antes de aceptar el modelo; la fidelidad precede a la estética.
 
-El agente produce el código y comprueba las imágenes; no tiene que reescribir el renderer. Cada proyecto nuevo exporta `film` o `films[]`, con `frame(t)`, cámara, luz, materiales y objetos. Abre `/?module=mi-escena.js&film=mi-escena`.
+El agente produce el código y comprueba las imágenes; no tiene que reescribir el renderer. Cada proyecto nuevo exporta `film` o `films[]`, con `frame(t)`, cámara, luz, materiales y objetos. El agente registra automáticamente el borrador local al generar el primer fotograma válido: aparece en la página principal, Mi GPU y Estudios, sin cambiar los doce estudios oficiales. La página principal abre el último proyecto local por defecto. Además, entrega enlaces directos. Si ya tenías una escena creada antes de esta actualización, desde `cineforge/` ejecuta:
+
+```bash
+node scripts/register_project.mjs --module estacion-orbital.js --port 8000
+```
+
+Sustituye el módulo/puerto si corresponde. Recarga el navegador. El control de calidad de imagen también es obligatorio: compara P y R, conserva contraste, color y detalle, y diagnostica antes de cambiar luces o exposición.
 
 ## Qué incluye
 

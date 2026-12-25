@@ -4,9 +4,11 @@
  */
 import { films as builtinFilms } from '../examples/films.js';
 import { researchEntries } from '../examples/research-catalog.js';
+import { localProjects } from '../examples/local-projects.js';
+import { validLocalProject } from './local-projects.js';
 import {releasePageUrl} from './release.js';
 
-export const validModuleName = name => typeof name==='string' && /^[A-Za-z0-9_-]+\.js$/.test(name) && name!=='films.js';
+export const validModuleName = name => typeof name==='string' && /^[A-Za-z0-9_-]+\.js$/.test(name) && !['films.js','research-catalog.js','local-projects.js'].includes(name);
 export function validateFilm(film) {
   if(!film || typeof film.id!=='string' || !film.id.trim() || typeof film.title!=='string' ||
     !Number.isFinite(film.duration)||film.duration<=0 || !Number.isFinite(film.fps)||film.fps<=0 || typeof film.frame!=='function')
@@ -38,6 +40,15 @@ export function createProjectCatalog() {
   }
   const studies=researchEntries.filter(e=>e&&sources.has(e.id));
   const studyIds=new Set(studies.map(e=>e.id));
+  const reservedModules=new Set(studies.flatMap(e=>[e.moduleName,...(e.previousModules??[]),...(e.experiments??[]).map(x=>x.moduleName)]).filter(Boolean));
+  const reservedIds=new Set(studies.flatMap(e=>[e.id,...(e.experiments??[]).map(x=>x.filmId)]).filter(Boolean));
+  const locals=[];
+  for(const entry of localProjects){
+    if(!validLocalProject(entry)||sources.has(entry.id)||reservedIds.has(entry.id)||reservedModules.has(entry.moduleName))continue;
+    projects.push({id:entry.id,title:entry.title,duration:entry.duration,fps:entry.fps,lazy:true,studyTime:entry.time,localDraft:true});
+    sources.set(entry.id,entry.moduleName);locals.push(entry);
+  }
+  const localIds=new Set(locals.map(e=>e.id));
   function find(id){return films.find(f=>f.id===id);}
   function project(id){return projects.find(f=>f.id===id);}
   function register(film,{moduleName=null}={}) {
@@ -97,10 +108,19 @@ export function createProjectCatalog() {
     if(requested&&!find(requested)&&project(requested)){
       try{await ensure(requested);}catch(e){warning='No se pudo cargar el proyecto solicitado: '+(e?.message||e);}
     }
-    const film=find(requested)||(!requested&&extra.length?extra[extra.length-1]:films[0]);
+    let newestLocal=null;
+    if(!params.has('film')&&!params.has('module')){
+      // Registrations are appended in chronological order. A stale/broken
+      // newest local module cannot hide working drafts or the built-in player.
+      for(const entry of [...locals].reverse()){
+        try{newestLocal=await ensure(entry.id);break;}
+        catch(e){warning='No se pudo cargar un borrador local: '+(e?.message||e);}
+      }
+    }
+    const film=find(requested)||newestLocal||(!requested&&extra.length?extra[extra.length-1]:films[0]);
     if(requested&&!find(requested)&&!warning)warning='El proyecto solicitado no existe. Se cargó el proyecto inicial.';
     if(!film)throw Error('No hay proyectos en el catálogo.');
-    const fallback=typeof defaultTime==='function'?defaultTime(film):defaultTime;
+    const fallback=locals.find(e=>e.id===film.id)?.time??(typeof defaultTime==='function'?defaultTime(film):defaultTime);
     return {film,time:normalizeProjectTime(params.get('t'),film,fallback),warning,moduleName:sources.get(film.id),resolution:normalizeProjectResolution(params.get('w'),params.get('h'))??preferredResolution(film.id)};
   }
   function link(path,film,time,resolution=null) {
@@ -112,5 +132,5 @@ export function createProjectCatalog() {
     const r=normalizeProjectResolution(resolution?.[0],resolution?.[1]);if(r){params.set('w',String(r[0]));params.set('h',String(r[1]));}
     return releasePageUrl(path,params);
   }
-  return {films,projects,studies,isStudy:id=>studyIds.has(id),preferredResolution,find,project,ensure,register,loadModule,fromQuery,link,moduleFor:id=>sources.get(id)};
+  return {films,projects,studies,locals,isLocal:id=>localIds.has(id),localProject:id=>locals.find(e=>e.id===id),isStudy:id=>studyIds.has(id),preferredResolution,find,project,ensure,register,loadModule,fromQuery,link,moduleFor:id=>sources.get(id)};
 }
