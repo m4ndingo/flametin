@@ -22,6 +22,16 @@ On every such request, automatically:
 
 Example brief: “Un corto de 12 segundos de una estación científica durante una tormenta de arena.” No additional technical instructions are needed.
 
+## Reference reconstruction contract — fidelity before beauty
+
+If the user supplies a reference and asks to **reproduce, recreate, model, or adapt it into 3D**, treat visible identity, proportions, silhouette, pose and distinctive features as requirements, not optional art direction. Inspiration/creative reinterpretation is allowed only when requested. A visually attractive but different subject is a failed reconstruction.
+
+Before modeling, inspect the supplied image at its native resolution (and enlarge with nearest-neighbor for pixel art), record what is visible and what is ambiguous. Identify the main parts and measure normalized landmark bounds against the subject silhouette: overall height/width, each part’s ratio to overall size and to the adjacent part, positions/spacing of distinctive landmarks, shape and color blocks, pose/orientation, and negative spaces. For a character, explicitly check head/face silhouette, hair/hat, eyes, nose, mouth, ears, body, limbs, clothing, accessories and pose. For a building/object, check its corresponding structural parts and distinctive relief/materials. Do not invent unrequested accessories, expressions, body proportion, gesture, hairstyle or camera angle. Do not map the reference pixels to geometry, texture, billboard or background; construct corresponding procedural geometry and materials.
+
+Make a neutral frontal or matched-camera render first (same scale/pose and simple illumination). Compare the actual silhouette and landmark locations to the supplied reference, preferably side-by-side at a comparable scale; record proportional errors and visible discrepancies. Pixel metrics are only diagnostic; when poses/projections cannot be aligned, state that instead of using a false alignment. For a single-view reference, label hidden surfaces as inferred. Correct the greatest mismatches one part at a time; verify their isolated views and the assembled character/object again. Only then add cinematic lighting/camera staging without compromising identity.
+
+Acceptance gate: the final result must retain the distinctive visible features, shape, relative dimensions, color palette and pose to a recognizable degree. It must not be approved because it is beautiful, has a high aesthetic score, or passes engine tests. If the identity is still recognizably wrong, keep it as a draft, report the exact mismatches and continue within the requested budget. If the user asks for an exact match and the reference is too ambiguous, ask a focused question or request an additional view instead of inventing major identity details. This is automatic and does not need to be included in the user's prompt.
+
 ## Locate the engine and make a plan
 
 - From the project containing this skill, read its `README.md`, `src/types.d.ts`, `src/engine.js`, and `examples/films.js`. If installed outside the project, find the actual Cineforge checkout first; do not generate against invented APIs or install an unrelated engine.

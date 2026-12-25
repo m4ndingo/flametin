@@ -26,7 +26,7 @@ Ejemplo de prompt (solo el resultado creativo):
 
 > Crea un corto de 12 segundos de una estación científica durante una tormenta de arena.
 
-Eso es todo. La skill arranca o reutiliza el servidor local y te entrega la URL. Impone automáticamente el contrato técnico: motor existente, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones.
+Eso es todo. La skill arranca o reutiliza el servidor local y te entrega la URL. Impone automáticamente el contrato técnico: motor existente, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones. Si aportas una referencia para reproducirla, la skill exige medir y comparar proporciones, silueta, rasgos, pose y color antes de aceptar el modelo; la fidelidad precede a la estética.
 
 El agente produce el código y comprueba las imágenes; no tiene que reescribir el renderer. Cada proyecto nuevo exporta `film` o `films[]`, con `frame(t)`, cámara, luz, materiales y objetos. Abre `/?module=mi-escena.js&film=mi-escena`.
 
