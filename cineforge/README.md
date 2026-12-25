@@ -57,4 +57,8 @@ Python wgpu, Blender/Cycles, ffmpeg y Playwright son opcionales para flujos offl
 
 **Límites:** el agente genera código, no el motor automáticamente a partir de texto. El render físico está en desarrollo; el rendimiento depende del hardware, la escena y la calidad. El repositorio público es código y ejemplos: no contiene el archivo privado, fotos de referencia o vídeos históricos; algunas pruebas de comparación/clip están disponibles solo al renderizarlas nuevamente.
 
-Versión 0.5.38.
+Versión 0.5.41.
+
+## Agua procedural: flotación, contacto y óptica
+
+La skill incluye automáticamente las comprobaciones físicas y visuales cuando la escena contiene agua. Los módulos de flotación/superficie libre, contacto/menisco y salpicaduras/espuma son independientes y reutilizables desde `src/engine.js`, con contrato TypeScript. La guía y ejemplo neutro están en [docs/fluid-api.md](docs/fluid-api.md). La simulación es una aproximación determinista de superficie libre, no un CFD tridimensional.

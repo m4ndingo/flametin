@@ -1,5 +1,7 @@
-# CineForge local 0.5.38
+# CineForge local 0.5.41
 
 Aplica automáticamente la skill a cualquier petición creativa de escena, imagen, animación o corto en este proyecto; basta la descripción del usuario. Su sección Default contract es obligatoria. Antes de construir un nuevo corto, lee `skills/procedural-cinema/SKILL.md`, `README.md`, `src/types.d.ts`, `src/engine.js` y `examples/films.js`. Usa el motor existente. Construye cada proyecto nuevo como módulo de `examples/` independiente; conserva las demos y las pruebas. Comprueba fotogramas reales y distingue render de evaluación estética. No uses modelos/texturas externas, difusión como resultado, ni servicios de pago. No publiques fuera del equipo sin pedir autorización.
 
 Registra automáticamente cada proyecto nuevo con `node scripts/register_project.mjs --module archivo.js --port PUERTO_REAL` al conseguir el primer fotograma válido, verifica su presencia en los selectores y Estudios, y entrega sus enlaces directos. El contrato de calidad de imagen de la skill es obligatorio en todas las escenas: P/R reales emparejados, contraste, exposición, volumen/color, diagnóstico y comparación de revisiones; no aprobar renders lavados o de calidad sin verificar.
+
+En escenas de agua, aplica además de forma automática el apartado Fluid and water scenes de la skill y consulta `docs/fluid-api.md`. Usa datos físicos y pruebas P/R a iguales instantes; deja claros los mecanismos aproximados, no implementados o no verificados. No se le exige al usuario enumerar los efectos de agua.

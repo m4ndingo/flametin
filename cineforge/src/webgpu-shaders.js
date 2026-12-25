@@ -64,6 +64,7 @@ fn intersect(o: vec3f, d: vec3f, maxDist: f32, shadow: bool, ignore:u32) -> Hit 
         let ti = node.first+j;
         if(ti==ignore){continue;}
         let tr = tris[ti];
+        if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
         let q = cross(d,tr.e2.xyz);
         let det = dot(tr.e1.xyz,q);
         if (abs(det)<1e-9) { continue; }
@@ -634,7 +635,7 @@ fn machinedMetalSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f,tr:Tri,u:f32
  return Surface(max(base,vec3f(.0005)),bumpNormal(n,gn,v,grad),rough);
 }
 
-fn organicSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f)->Surface{
+fn organicSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f,phase:f32)->Surface{
  let kind=u32(m.props.w);let grain=clamp(m.props.z,0.0,1.0);
  if(kind<9u){return Surface(baseAt(m,q),n,m.props.x);}
  let footprint=2.0*p.up.w*max(0.1,distance(q,p.eye.xyz))/f32(p.settings.y);
@@ -785,15 +786,15 @@ fn organicSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f)->Surface{
   c=mix(c,c*vec3f(.92,.97,1.05),grain*.35);
   grad=(granule.yzw*.16*gb+fine.yzw*.08*fb)*grain;
   rough=clamp(rough+.12*grain*(1.0-drift),.65,1.0);
- }else if(kind==13u){
+ }else if(kind==13u||kind==43u){
   // Small crossed capillary waves vary reflected direction rather than
   // tinting an opaque metallic surface. Geometry can carry larger waves.
   let f1=vec2f(16.0,7.0);let f2=vec2f(-8.0,24.0);
   let b1=band(16.0,footprint);let b2=band(24.0,footprint);
   var g1=vec2f(0);var g2=vec2f(0);
-  if(b1>0.0){let w1=dot(q.xz,f1)+2.0*noise(q*.8);g1=f1*cos(w1)*0.0040*b1;}
-  if(b2>0.0){let w2=dot(q.xz,f2)+1.4*noise(q*1.3);g2=f2*cos(w2)*0.0026*b2;}
-  grad=vec3f(g1.x+g2.x,0,g1.y+g2.y)*max(.15,grain);
+  if(b1>0.0){let w1=dot(q.xz,f1)+2.0*noise(q*.8)+select(0.0,phase,kind==43u);g1=f1*cos(w1)*0.0040*b1;}
+  if(b2>0.0){let w2=dot(q.xz,f2)+1.4*noise(q*1.3)-select(0.0,phase,kind==43u)*.83;g2=f2*cos(w2)*0.0026*b2;}
+  grad=vec3f(g1.x+g2.x,0,g1.y+g2.y)*select(max(.15,grain),grain,kind==43u);
   rough=clamp(rough,.035,.16);
  }
  return Surface(max(vec3f(.0005),c),bumpNormal(n,gn,v,grad),rough);
@@ -1019,19 +1020,34 @@ fn leafTransmit(base:vec3f)->vec3f {
  // Thin chlorophyll layer transmits proportionally more yellow/green than blue.
  return min(base*vec3f(1.22,1.08,.58),vec3f(.9));
 }
+fn causticRandom(i:vec2f)->vec2f{return fract(sin(vec2f(dot(i,vec2f(127.1,311.7)),dot(i,vec2f(269.5,183.3))))*43758.5453);}
+fn causticLine(q:vec2f,phase:f32)->f32{
+ let cell=floor(q);var d1=1e9;var d2=1e9;
+ for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){let g=cell+vec2f(f32(x),f32(y));let r=causticRandom(g);let pt=g+.5+.38*sin(6.283*r+vec2f(phase*.73,phase*.61));let d=dot(pt-q,pt-q);if(d<d1){d2=d1;d1=d;}else if(d<d2){d2=d;}}}
+ return 1.-smoothstep(.027,.14,sqrt(d2)-sqrt(d1));
+}
+fn causticFocus(xz:vec2f,depth:f32,intensity:f32,phase:f32,scale:f32)->f32{
+ let a=xz*scale;let q=a+vec2f(.39*sin(a.y*1.37+phase*.97)+.23*sin(a.x*.79-phase*.71)+.11*sin((a.x+a.y)*3.1+phase),.42*sin(a.x*1.03-phase*.84)+.20*sin(a.y*.75+phase*.63)+.12*sin((a.x-a.y)*2.7-phase));
+ let l1=causticLine(q,phase);let l2=causticLine(vec2f(.61*q.x+.43*q.y+.46,.61*q.y-.43*q.x-.62),phase*.83+1.36);
+ let m=.32+.68*smoothstep(-.62,.76,sin(.73*a.x+1.14*a.y+phase*.9)+.55*cos(a.x*1.35-a.y*.63-phase*.5));
+ let ridges=l1*m+.31*l2*(1.-.45*m);
+ return max(.25,1.+intensity*(ridges*2.35-.31)*exp(-max(0.,depth)*.33));
+}
 fn underwaterSun(q:vec3f,gn:vec3f,insideDir:vec3f,airDir:vec3f,source:u32,absorption:vec3f)->vec3f {
  // Connect a submerged receiver to the sun through the nearest water surface.
  // This is a one-interface, no-caustics approximation, not an opaque shadow.
  let exit=intersect(rayOffset(q,gn),insideDir,1e5,false,source);
  if(exit.index==MISS){return vec3f(0);}
  let t=tris[exit.index];
- if(u32(mats[u32(t.v.w)].props.w)!=13u){return vec3f(0);}
+ let kind=u32(mats[u32(t.v.w)].props.w);if(kind!=13u&&kind!=43u){return vec3f(0);}
  let point=t.v.xyz+t.e1.xyz*exit.u+t.e2.xyz*exit.v;
  var normal=normalize(cross(t.e1.xyz,t.e2.xyz));
  if(dot(normal,airDir)<0.0){normal=-normal;}
  if(intersect(rayOffset(point,normal),airDir,1e5,true,exit.index).index!=MISS){return vec3f(0);}
  let transmit=1.0-(.0204+.9796*pow(1.0-clamp(dot(normal,airDir),0.0,1.0),5.0));
- return exp(-absorption*exit.t)*transmit;
+ var focus=1.0;
+ if(p.pointLights[4].color.w<0.0){focus=causticFocus(q.xz,exit.t,p.pointLights[5].color.w,p.pointLights[6].color.w,p.pointLights[7].color.w);}
+ return exp(-absorption*exit.t)*transmit*focus;
 }
 // Finite point lights with inverse-square attenuation and a minimum 25cm
 // distance. The visible lamp mesh remains authored separately. Primary hits
@@ -1055,7 +1071,7 @@ fn pointDirect(light:PointLight,q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,meta
  }
  if(ni<=0.0||gi<=0.0){return vec3f(0);}
  if(intersect(rayOffset(q,gn),l,max(.0001,dist-.018),true,source).index!=MISS){return vec3f(0);}
- if(kind==13u){return brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;}
+ if(kind==13u||kind==42u||kind==43u){return brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;}
  let leafReflect=select(1.0,.76,kind==12u);
  return brushedMaterialBrdf(n,v,l,base,metal,a,kind,brush)*ni*strength*leafReflect;
 }
@@ -1081,11 +1097,15 @@ fn pointLights(q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,metal:f32,a:f32,kind:
  return pointDirect(p.pointLights[chosen],q,n,gn,v,base,metal,a,kind,source,brush)*(total/max(weights[chosen],1e-8));
 }
 fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
- var o=o0; var d=d0; var radiance=vec3f(0);var throughput=vec3f(1);var source=MISS;var inWater=false;var absorption=vec3f(0);var scatter=vec3f(0);
+ var o=o0; var d=d0; var radiance=vec3f(0);var throughput=vec3f(1);var source=MISS;var inWater=false;var absorption=vec3f(0);var scatter=vec3f(0);var inDrop=false;var dropAbsorption=vec3f(0);
+ // Closed thin spray can cross several dielectric boundaries on one camera
+ // connection. Give those interfaces their own bounded budget; old scenes
+ // (no kind42) retain exactly four interactions and the same RNG dimensions.
+ var dropInterfaces=0u;
  var passCount=0u;var captureFirst=first;var captureGuide=first;var atmoAccum=vec3f(0);
- for(var step=0u;step<12u;step+=1u){
+ for(var step=0u;step<20u;step+=1u){
   let bounce=step-passCount;
-  if(bounce>=4u){break;}
+  if(bounce>=4u+min(dropInterfaces,8u)){break;}
   let hit=intersect(o,d,1e5,false,source);
   if(hit.index==MISS){
    if(bounce==0u&&captureGuide){guides[pixel]=vec4f(0,0,0,-1);}
@@ -1097,6 +1117,7 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
    radiance+=limitIndirect(throughput*scatter*(1.0-trn),bounce);
    throughput*=trn;
   }
+  if(inDrop){throughput*=exp(-dropAbsorption*hit.t);}
   let tr=tris[hit.index];let m=mats[u32(tr.v.w)];let kind=u32(m.props.w);
   let alphaFrac=fract(m.props.w);
   let matOpacity=select(1.0,clamp(1.0-alphaFrac/0.99,0.0,1.0),alphaFrac>0.0005);
@@ -1153,9 +1174,10 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   else if(kind==38u){surface=Surface(baseAt(m,q),n,m.props.x);}
   else if(kind==39u){let pe=planetarySurface(m,n,gn,-d,p.sun.xyz,phase);surface=Surface(pe.base,pe.normal,pe.roughness);planetExtra=pe.extraEmissive;}
   else if(kind==40u){surface=Surface(cloudCol,n,0.92);}
-  else{surface=organicSurface(m,q,n,gn,-d);}
+  else if(kind==42u){surface=Surface(vec3f(1.0),n,m.props.x);}
+  else{surface=organicSurface(m,q,n,gn,-d,phase);}
   let base=surface.base;n=surface.normal;
-  if(bounce==0u&&captureFirst){aux[pixel]=vec4f(base,0);captureFirst=false;}
+  if(bounce==0u&&captureFirst){aux[pixel]=vec4f(select(base,vec3f(.0204),kind==42u||kind==43u),0);captureFirst=false;}
   let metal=select(clamp(m.base.w,0.0,1.0),0.0,kind==18u||kind==39u||kind==40u);let a=pow(clamp(surface.roughness,0.11,1.0),2.0);
   let brush=brushFrame(tr,n,a,m.props.z,kind);
   radiance+=limitIndirect(throughput*(base*max(0.0,m.props.y)+planetExtra)+atmoAccum,bounce);
@@ -1163,26 +1185,37 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   let v=-d;
   // No-light scenes do not consume additional RNG dimensions or change
   // their previous direct lighting. Submerged point emitters are not modelled.
-  if(p.lightHeader.x>0u&&!inWater){
+  if(p.lightHeader.x>0u&&!inWater&&!inDrop){
    radiance+=limitIndirect(throughput*pointLights(q,n,gn,v,base,metal,a,kind,hit.index,bounce,s,brush),bounce);
   }
   let sunU=lowPair(pixel,p.settings.z,1u+bounce*2u);
   let diskPad=p.pointLights[3].color.w;let diskRadius=select(0.013,max(0.0,diskPad),diskPad!=0.0);let r=sqrt(sunU.x)*diskRadius;let phi=2.0*PI*sunU.y;
   let l=normalize(basis(p.sun.xyz)*vec3f(cos(phi)*r,sin(phi)*r,1));
-  if(kind==13u){
+  if(kind==13u||kind==42u||kind==43u){
+   if(kind==42u){dropInterfaces+=1u;}
    let nl=max(0.0,dot(n,l));
    if(nl>0.0&&dot(gn,l)>0.0&&p.sun.w>0.0&&intersect(rayOffset(q,gn),l,1e5,true,hit.index).index==MISS){
     radiance+=limitIndirect(throughput*brdf(n,v,l,vec3f(.0204),1.0,a)*nl*p.sunColor.xyz*p.sun.w,bounce);
    }
    let eta=select(1.333,1.0/1.333,front);
-   let reflected=reflect(d,n);
-   var transmitted=refract(d,n,eta);
-   if(dot(transmitted,gn)>=0.0){transmitted=refract(d,gn,eta);}
+   // Thin sheet face normals are authoritative near tangent incidence:
+   // interpolated normals can introduce false TIR across an almost-parallel
+   // entry/exit shell. Ordinary water retains its original normals.
+   var opticalN=n;
+   if(kind==42u&&dot(n,gn)<.95){opticalN=gn;}
+   var reflected=reflect(d,opticalN);
+   var transmitted=refract(d,opticalN,eta);
+   if(dot(transmitted,gn)>=0.0){transmitted=refract(d,gn,eta);if(kind!=13u){opticalN=gn;reflected=reflect(d,gn);}}
    let totalReflection=length(transmitted)<.1;
-   let f=select(0.0204+0.9796*pow(1.0-clamp(dot(v,n),0.0,1.0),5.0),1.0,totalReflection);
+   let ci=clamp(dot(v,opticalN),0.0,1.0);
+   let ct=sqrt(max(0.0,1.0-eta*eta*(1.0-ci*ci)));
+   let rs=(eta*ci-ct)/max(1e-8,eta*ci+ct);let rp=(ci-eta*ct)/max(1e-8,ci+eta*ct);
+   let exactF=clamp(.5*(rs*rs+rp*rp),0.0,1.0);
+   let legacyF=0.0204+0.9796*pow(1.0-ci,5.0);
+   let f=select(select(exactF,legacyF,kind==13u),1.0,totalReflection);
    // Allocate more samples to visible reflections at low Fresnel weights,
    // compensate exactly by the selection PDF; no extra reflection energy.
-   let reflectProbability=select(clamp(max(.30,f),.30,.98),1.0,totalReflection);
+   let floor=select(.30,.16,kind==42u);let reflectProbability=select(clamp(max(floor,f),floor,.98),1.0,totalReflection);
    if(totalReflection||rand(s)<reflectProbability){
     throughput*=f/max(.001,reflectProbability);
     d=select(reflect(d,gn),reflected,dot(reflected,gn)>0.0);
@@ -1190,8 +1223,15 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
    }else{
     throughput*=(1.0-f)/max(.001,1.0-reflectProbability);
     d=normalize(transmitted);o=rayOffset(q,-gn);
-    inWater=front;
-    if(inWater){absorption=mix(vec3f(.22),(1.0-sqrt(base))*1.1,.90);scatter=sqrt(base)*.10;}
+    if(kind==42u){
+     inDrop=front;if(inDrop){dropAbsorption=m.base.xyz;}
+    }else{
+     inWater=front;
+     if(inWater){
+      if(kind==43u){absorption=m.base.xyz;scatter=vec3f(0);}
+      else{absorption=mix(vec3f(.22),(1.0-sqrt(base))*1.1,.90);scatter=sqrt(base)*.10;}
+     }
+    }
    }
    source=hit.index;continue;
   }
@@ -1308,6 +1348,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    let ti=node.first+j;
    if(ti==ignore){continue;}
    let tr=loadTri(ti);
+   if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
    let q=cross(d,tr.e2.xyz);let det=dot(tr.e1.xyz,q);
    if(abs(det)<1e-9){continue;}
    let di=1.0/det;let tvec=o-tr.v.xyz;
@@ -1382,6 +1423,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    for(var j=0u;j<node.count;j+=1u){
     let ti=node.first+j;if(ti==ignore){continue;}
     let tr=loadTri(ti);
+   if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
     let q=cross(d,tr.e2.xyz);let det=dot(tr.e1.xyz,q);
     if(abs(det)<1e-9){continue;}
     let di=1.0/det;let tvec=o-tr.v.xyz;
@@ -1419,6 +1461,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
   for(var j=0u;j<node.count;j+=1u){
    let ti=node.first+j;if(ti==ignore){continue;}
    let tr=loadTri(ti);
+   if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
    let q=cross(d,tr.e2.xyz);let det=dot(tr.e1.xyz,q);
    if(abs(det)<1e-9){continue;}
    let di=1.0/det;let tvec=o-tr.v.xyz;

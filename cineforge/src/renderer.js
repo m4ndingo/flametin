@@ -10,6 +10,9 @@ import {cloudUniforms} from './clouds.js';
 import {toneMapUniforms} from './tone-map.js';
 import {bloomUniforms} from './bloom.js';
 import {vacuumUniforms} from './vacuum.js';
+import {planarReflectionForFrame} from './planar-reflection.js';
+import {causticUniforms} from './caustics.js';
+import {waterOpticalCoefficients,waterRefractionCamera} from './water-optics.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -35,11 +38,16 @@ in float vGrowth;
 in vec4 vShadow;
 out vec4 fragColor;
 uniform vec3 uColor,uEye,uLight,uSunColor,uFogColor,uHorizon,uSkyTop,uResolution;
-uniform vec4 uCloudA,uCloudB,uVacuum;
+uniform vec4 uCloudA,uCloudB,uVacuum,uCausticParams,uCausticRegion;
 uniform float uToneShadows,uToneHighlights;
 uniform float uRough,uMetal,uEmissive,uGrain,uSunIntensity,uAmbient,uFogDensity,uExposure,uTransparency;
 uniform int uLightingParity,uFogParity,uPointParity,uHdrOutput;
-uniform sampler2D uShadow;
+uniform sampler2D uShadow,uOpaqueScene,uPlanarScene;
+uniform highp sampler2D uOpaqueDepth,uSurfaceDepth;
+uniform int uReceiverOptics;uniform vec3 uReceiverAbsorption;
+uniform vec3 uWaterAbsorption;uniform vec3 uCameraForward;uniform int uDepthAvailable;
+uniform int uPlanarEnabled,uReflectPass;uniform float uReflectClipY,uPlanarLevel;uniform mat4 uPlanarVP;
+uniform mat4 uVP,uRefractionVP;uniform float uRefractionScale,uWaterDepth;
 uniform float uShadowTexel,uSunDiskTangent,uShadowDepthToUv;
 uniform int uPCF,uWire,uShadowEnabled,uPointCount,uMaterialKind;
 uniform vec3 uPointPosition[8];
@@ -311,10 +319,66 @@ float brushSmith(vec3 n,vec3 v,vec3 tx,vec3 ty,vec2 widths){
  float nv=max(0.,dot(n,v));vec2 tang=widths*vec2(dot(v,tx),dot(v,ty));
  return 2.*nv/max(1e-5,nv+sqrt(nv*nv+dot(tang,tang)));
 }
+// Bounded moving Voronoi approximation to concentrated transmitted sun.
+vec2 causticRandom(vec2 i){return fract(sin(vec2(dot(i,vec2(127.1,311.7)),dot(i,vec2(269.5,183.3))))*43758.5453);}
+float causticLine(vec2 q,float phase){
+ vec2 cell=floor(q);float d1=1e9,d2=1e9;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=cell+vec2(float(x),float(y)),r=causticRandom(g);vec2 pt=g+.5+.38*sin(6.283*r+vec2(phase*.73,phase*.61));float d=dot(pt-q,pt-q);if(d<d1){d2=d1;d1=d;}else if(d<d2)d2=d;}
+ return 1.-smoothstep(.027,.14,sqrt(d2)-sqrt(d1));
+}
+float causticFocus(vec2 xz,float depth,float intensity,float phase,float scale){
+ vec2 a=xz*scale,q=a+vec2(.39*sin(a.y*1.37+phase*.97)+.23*sin(a.x*.79-phase*.71)+.11*sin((a.x+a.y)*3.1+phase),.42*sin(a.x*1.03-phase*.84)+.20*sin(a.y*.75+phase*.63)+.12*sin((a.x-a.y)*2.7-phase));
+ float l1=causticLine(q,phase),l2=causticLine(vec2(.61*q.x+.43*q.y+.46,.61*q.y-.43*q.x-.62),phase*.83+1.36);
+ float m=.32+.68*smoothstep(-.62,.76,sin(.73*a.x+1.14*a.y+phase*.9)+.55*cos(a.x*1.35-a.y*.63-phase*.5));
+ float ridges=l1*m+.31*l2*(1.-.45*m);
+ return max(.25,1.+intensity*(ridges*2.35-.31)*exp(-max(0.,depth)*.33));
+}
+// A real opaque-depth buffer is captured only when clear water is present.
+bool waterUV(vec2 uv){return all(greaterThan(uv,vec2(.002)))&&all(lessThan(uv,vec2(.998)));}
+vec3 opaqueWorld(vec2 uv,mat4 invVP){
+ float depth=texture(uOpaqueDepth,uv).r;
+ vec4 q=invVP*vec4(uv*2.-1.,depth*2.-1.,1.);
+ return q.xyz/max(q.w,1e-8);
+}
+// Integrate uniform transmitted sky over Snell's window. Solid-angle
+// midpoint quadrature: no manual darkening by material or object identity.
+float transmittedSky(vec3 n){
+ float cosLimit=sqrt(1.-1./(1.333*1.333)),sum=0.;
+ for(int i=0;i<12;i++){
+  float u=(float(i)+.5)/12.,cy=1.-u*(1.-cosLimit);
+  float st=sqrt(max(0.,1.-cy*cy)),a=float(i)*2.39996323;
+  vec3 ray=vec3(st*cos(a),cy,st*sin(a));
+  sum+=max(0.,dot(n,ray));
+ }
+ return sum/12.*2.*(1.-cosLimit);
+}
+float dielectricAirFresnel(float ci){
+ float eta=1./1.333,ct=sqrt(max(0.,1.-eta*eta*(1.-ci*ci)));
+ float rs=(eta*ci-ct)/max(1e-8,eta*ci+ct),rp=(ci-eta*ct)/max(1e-8,ci+eta*ct);
+ return clamp(.5*(rs*rs+rp*rp),0.,1.);
+}
 void main(){
+  if(uReflectPass==1&&vWorld.y<uReflectClipY)discard;
   if(uWire==1){fragColor=vec4(.22,.91,.94,1.);return;}
   vec3 geomN=normalize(vNormal);if(!gl_FrontFacing)geomN=-geomN;
   vec3 n=geomN,l=normalize(uLight),v=normalize(uEye-vWorld);
+  vec3 airL=l;
+  float submergedDepth=0.;
+  // Water-only camera depth: compare the actual surface in front of this
+  // opaque receiver. A dry side of a rock or floating object is unchanged.
+  if(uReceiverOptics==1&&uMaterialKind!=43&&uMaterialKind!=46){
+    vec2 uv=gl_FragCoord.xy/max(uResolution.xy,vec2(1.));
+    float wd=texture(uSurfaceDepth,uv).r;
+    if(wd<.99999&&wd<gl_FragCoord.z-1e-7){
+      vec4 w=inverse(uVP)*vec4(uv*2.-1.,wd*2.-1.,1.);
+      submergedDepth=max(0.,w.y/max(w.w,1e-8)-vWorld.y);
+      if(submergedDepth>0.){
+        l=-refract(-airL,vec3(0.,1.,0.),1./1.333);
+        v=-refract(-v,vec3(0.,1.,0.),1./1.333);
+      }
+    }
+  }
+  bool submerged=submergedDepth>0.;
   vec3 h=normalize(l+v+vec3(0.,.00001,0.));
   float rough=clamp(uRough,.09,1.);
   vec3 base=linearize(clamp(uColor,0.,1.));
@@ -413,7 +477,7 @@ void main(){
   }
  }
 }else
-  if(uMaterialKind==40){vec3 c=clamp(uColor,0.,1.);base=mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));vec3 q=vWorld;float footprint=max(length(dFdx(q)),length(dFdy(q)));float grain=max(.15,clamp(uGrain,0.,1.));vec2 f1=vec2(16.,7.),f2=vec2(-8.,24.);float b1=rockBand(16.,footprint),b2=rockBand(24.,footprint);vec2 g1=vec2(0.),g2=vec2(0.);if(b1>0.)g1=f1*cos(dot(q.xz,f1)+2.*phaseNoise(q*.8))*.004*b1;if(b2>0.)g2=f2*cos(dot(q.xz,f2)+1.4*phaseNoise(q*1.3))*.0026*b2;n=rockBump(n,geomN,v,vec3(g1.x+g2.x,0.,g1.y+g2.y)*grain);rough=clamp(uRough,.11,.16);m=1.;}else if(uMaterialKind==35||uMaterialKind==37){
+  if(uMaterialKind==46){base=vec3(.0204);rough=clamp(uRough,.025,.16);m=1.;}else if((uMaterialKind==40||uMaterialKind==43)){vec3 c=clamp(uColor,0.,1.);base=mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));vec3 q=vWorld;float footprint=max(length(dFdx(q)),length(dFdy(q)));float grain=uMaterialKind==43?clamp(uGrain,0.,1.):max(.15,clamp(uGrain,0.,1.));vec2 f1=vec2(16.,7.),f2=vec2(-8.,24.);float b1=rockBand(16.,footprint),b2=rockBand(24.,footprint);vec2 g1=vec2(0.),g2=vec2(0.);if(b1>0.)g1=f1*cos(dot(q.xz,f1)+2.*phaseNoise(q*.8)+(uMaterialKind==43?vGrowth:0.))*.004*b1;if(b2>0.)g2=f2*cos(dot(q.xz,f2)+1.4*phaseNoise(q*1.3)-(uMaterialKind==43?vGrowth*.83:0.))*.0026*b2;n=rockBump(n,geomN,v,vec3(g1.x+g2.x,0.,g1.y+g2.y)*grain);rough=clamp(uRough,uMaterialKind==43?.035:.11,.16);m=1.;}else if(uMaterialKind==35||uMaterialKind==37){
     float grain=clamp(uGrain,0.,1.);
     if(grain>0.){
       vec3 q=vWorld;float footprint=max(length(dFdx(q)),length(dFdy(q)));
@@ -774,10 +838,10 @@ void main(){
   }
   float ndl=max(dot(n,l),0.),ndv=max(dot(n,v),.001),ndh=max(dot(n,h),.001),hdv=max(dot(h,v),0.);
   vec3 f0=uMaterialKind==18?vec3(.018):mix(vec3(.04),base,m);
-  if(uMaterialKind==40)f0=vec3(.0204);
+  if((uMaterialKind==40||uMaterialKind==43||uMaterialKind==46))f0=vec3(.0204);
   vec3 fres=f0+(1.-f0)*pow(1.-hdv,5.);
   float a=rough*rough,a2=a*a,d0=ndh*ndh*(a2-1.)+1.;
-  float D=a2/(PI*max(d0*d0,uMaterialKind==40?1e-12:.0001));
+  float D=a2/(PI*max(d0*d0,(uMaterialKind==40||uMaterialKind==43||uMaterialKind==46)?1e-12:.0001));
   float k=pow(rough+1.,2.)*.125;
   float G=(ndv/(ndv*(1.-k)+k))*(ndl/(ndl*(1.-k)+k));
   if(uLightingParity==1) G=(2.*ndv/max(.00001,ndv+sqrt(a2+(1.-a2)*ndv*ndv)))*(2.*ndl/max(.00001,ndl+sqrt(a2+(1.-a2)*ndl*ndl)));
@@ -794,7 +858,7 @@ void main(){
   vec3 spec=D*G*fres/max(4.*ndv*ndl,.001);
   vec3 diffuse=(1.-fres)*(1.-m)*base/PI;
   vec3 sun=linearize(uSunColor)*uSunIntensity;
-  float lit=shadow(geomN,l);
+  float lit=shadow(geomN,airL);
   if(uLightingParity==1&&uSunDiskTangent<=0.&&dot(geomN,l)<=0.)lit=0.;
   // Directional sky/ground bounce, deliberately nonzero neutral fill for
   // dark palettes. Environment shading is analytic, not image-based GI.
@@ -816,7 +880,7 @@ void main(){
   // treating the enclosing ice as exposed sky washed out its depth.
   if(uMaterialKind==18){amb*=.18;reflection*=mix(.28,.65,smoothstep(.35,.8,n.y));rimLight*=.22;}
   else if(uMaterialKind==19){amb*=.62;reflection*=.55;rimLight*=.40;}
-  if(uMaterialKind==40){float F=.0204+.9796*pow(1.-clamp(dot(v,n),0.,1.),5.);vec3 rd=reflect(-v,n);if(dot(rd,geomN)<=0.)rd=reflect(-v,geomN);float fp=max(2./max(1.,uResolution.y),max(length(dFdx(rd)),length(dFdy(rd))));amb=sqrt(base)*.10*(1.-F);reflection=waterSky(rd,fp)*F;rimLight=0.;}
+  if((uMaterialKind==40||uMaterialKind==43)){float F=.0204+.9796*pow(1.-clamp(dot(v,n),0.,1.),5.);vec3 rd=reflect(-v,n);if(dot(rd,geomN)<=0.)rd=reflect(-v,geomN);float fp=max(2./max(1.,uResolution.y),max(length(dFdx(rd)),length(dFdy(rd))));amb=sqrt(base)*.10*(1.-F);reflection=waterSky(rd,fp)*F;rimLight=0.;}
   // The authored disk uses distributed light directions, instead of a
   // punctual highlight on a wide penumbra. PCSS remains a shared visibility
   // approximation; not per-direction ray tracing, area geometry, or GI.
@@ -837,6 +901,28 @@ void main(){
       disk+=((1.-sf)*(1.-m)*base/PI+sd*sg*sf/max(4.*ndv*nl,.001))*nl;
     }
     directed=(disk/float(count))*(uLightingParity==1?uSunColor*(uSunIntensity*2.2):sun)*lit;
+  }
+  if(submerged){
+    // Transmitted incident light follows Snell direction (above), incurs
+    // real vertical receiver depth and Fresnel entry. P still has one air
+    // shadow map; R performs the actual underwater visibility connection.
+    vec3 incoming=exp(-uReceiverAbsorption*submergedDepth/max(.1,l.y));
+    directed*=incoming*(1.-dielectricAirFresnel(clamp(airL.y,0.,1.)));
+    float airSky=max(.15,.5*(1.+n.y));
+    float skyWindow=transmittedSky(n);
+    // Small diffuse bed bounce approximation; exactly the same for every
+    // material. Snell cone illumination itself is geometrically integrated.
+    amb*=clamp((skyWindow+.035)/airSky,.05,1.)*exp(-uReceiverAbsorption*submergedDepth*1.35);
+    vec3 rr=reflect(-v,n);
+    float crit=sqrt(1.-1./(1.333*1.333));
+    float escaped=smoothstep(crit-.10,crit+.10,rr.y);
+    reflection*=mix(.12,1.,escaped)*exp(-uReceiverAbsorption*submergedDepth/max(.20,rr.y));
+    rimLight*=.12;
+  }
+  if(uCausticParams.x>0.&&uReflectPass==0&&uMaterialKind!=40&&uMaterialKind!=43&&uMaterialKind!=46&&vWorld.y<uCausticParams.w){
+    float radius=length((vWorld.xz-uCausticRegion.xy)/max(vec2(.01),uCausticRegion.zw));
+    float mask=(1.-smoothstep(.90,1.,radius))*smoothstep(0.,.06,uCausticParams.w-vWorld.y);
+    directed*=causticFocus(vWorld.xz,uCausticParams.w-vWorld.y,uCausticParams.x*mask,uCausticParams.y,uCausticParams.z);
   }
   vec3 col=directed*((uMaterialKind==31||uMaterialKind==32)?.76:1.)+amb+reflection+vec3(.42,.58,.76)*rimLight+base*max(0.,uEmissive)+planetExtra;
   // Thin leaf direct solar reflection/transmission approximation. This
@@ -860,7 +946,7 @@ void main(){
     float pnh=max(dot(n,ph),.001),phv=max(dot(ph,v),0.);
     vec3 pf=f0+(1.-f0)*pow(1.-phv,5.);
     float pd0=pnh*pnh*(a2-1.)+1.;
-    float pD=a2/(PI*max(pd0*pd0,uMaterialKind==40?1e-12:.0001));
+    float pD=a2/(PI*max(pd0*pd0,(uMaterialKind==40||uMaterialKind==43||uMaterialKind==46)?1e-12:.0001));
     float pG=(ndv/(ndv*(1.-k)+k))*(pnl/(pnl*(1.-k)+k));
     if(uPointParity==1)pG=(2.*ndv/max(.00001,ndv+sqrt(a2+(1.-a2)*ndv*ndv)))*(2.*pnl/max(.00001,pnl+sqrt(a2+(1.-a2)*pnl*pnl)));
     if(brushed){pD=brushD(n,ph,brushTX,brushTY,brushWidths);pG=brushSmith(n,v,brushTX,brushTY,brushWidths)*brushSmith(n,pl,brushTX,brushTY,brushWidths);}
@@ -889,6 +975,114 @@ void main(){
   vec3 air=linearize(uFogColor)*1.18+sun*scattering;
   // Match first-hit aerial perspective, not volumetric transport/GI.
   if(uFogParity==1){fog=1.-exp(-max(0.,uFogDensity)*dist*.30);air=uFogColor;}
+  if(uMaterialKind==43||uMaterialKind==46){
+    bool drop=uMaterialKind==46;
+    // Open pool: real receiver depth + bounded screen-space reverse trace.
+    // Closed spray: short authored chord approximation (never pool depth).
+    float ci=clamp(dot(n,v),0.,1.),eta=1./1.333,ct=sqrt(max(0.,1.-eta*eta*(1.-ci*ci)));
+    float rs=(eta*ci-ct)/max(1e-8,eta*ci+ct),rp=(ci-eta*ct)/max(1e-8,ci+eta*ct);
+    float F=clamp(.5*(rs*rs+rp*rp),0.,1.);
+    vec3 tr=refract(-v,n,eta),rd=reflect(-v,n);
+    float depth=clamp(uWaterDepth,.001,8.);
+    float len=drop?depth/max(.35,ct):depth/max(.18,abs(tr.y));
+    vec2 mainUV=gl_FragCoord.xy/max(uResolution.xy,vec2(1.));
+    vec2 uv=(mainUV-.5)/max(1.,uRefractionScale)+.5,refrUV=uv;
+    mat4 invVP=inverse(uRefractionVP);
+    float zSurface=dot(vWorld-uEye,uCameraForward);
+    if(uDepthAvailable==1&&!drop&&tr.y<-.01){
+      vec3 receiver=opaqueWorld(uv,invVP);
+      // Actual first opaque surface, not a scene-wide thickness. Far/sky
+      // samples are deliberately bounded by fallback depth.
+      float z=dot(receiver-uEye,uCameraForward);
+      bool valid=texture(uOpaqueDepth,uv).r<.99999&&z>zSurface+1e-4&&receiver.y<=vWorld.y+.015;
+      if(valid){
+        float dz=max(.0,vWorld.y-receiver.y);
+        len=clamp(dz/max(.06,-tr.y),.0,12.);
+        // A foreground object is NOT a bound on the transmitted ray.
+        // Search beyond its screen-space silhouette until a true receiver
+        // crossing; reject discontinuity jumps instead of accepting an
+        // unrefracted foreground sample (e.g. duplicated floating sphere).
+        float maxT=clamp(max(len*2.+.50,depth/max(.08,-tr.y)*1.8+.35),.65,12.),previous=0.;
+        bool found=false;float bestDistance=1e9,bestT=len;vec2 bestUV=uv;
+        for(int i=1;i<=28;i++){
+          float u=float(i)/28.,t=maxT*u*u;
+          vec3 rayPoint=vWorld+tr*t;
+          vec4 projected=uRefractionVP*vec4(rayPoint,1.);
+          vec2 probe=projected.xy/max(1e-6,projected.w)*.5+.5;
+          if(projected.w<=0.||!waterUV(probe))break;
+          float d=texture(uOpaqueDepth,probe).r;
+          if(d<.99999){
+            vec3 q=opaqueWorld(probe,invVP);
+            bool below=q.y<=vWorld.y+.015&&dot(q-uEye,uCameraForward)>zSurface+1e-4;
+            if(below){
+              // Keep a plausible deeper receiver for screen disocclusion
+              // only; preference is minimum geometric ray-to-point error.
+              float qt=dot(q-vWorld,tr),err=length(q-(vWorld+tr*qt));
+              if(qt>max(.025,len*.8)&&q.y<vWorld.y-.01&&err<bestDistance){bestDistance=err;bestUV=probe;bestT=qt;}
+              if(projected.z/projected.w*.5+.5>=d&&distance(q,rayPoint)<.02+(t-previous)*1.5){
+                float lo=previous,hi=t;
+                for(int j=0;j<6;j++){
+                  float mid=(lo+hi)*.5;vec4 p=uRefractionVP*vec4(vWorld+tr*mid,1.);
+                  vec2 puv=p.xy/max(1e-6,p.w)*.5+.5;float pd=texture(uOpaqueDepth,puv).r;
+                  if(pd<.99999&&p.z/p.w*.5+.5>=pd)hi=mid;else lo=mid;
+                }
+                vec4 hp=uRefractionVP*vec4(vWorld+tr*hi,1.);vec2 huv=hp.xy/max(1e-6,hp.w)*.5+.5;
+                vec3 hq=opaqueWorld(huv,invVP);
+                if(hq.y<=vWorld.y+.015&&dot(hq-uEye,uCameraForward)>zSurface+1e-4&&distance(hq,vWorld+tr*hi)<.018+hi*.012){
+                  refrUV=huv;len=hi;found=true;break;
+                }
+              }
+            }
+          }
+          previous=t;
+        }
+        // Occluded/off-screen transport is inherently approximate in P.
+        // Use the nearest actual opaque world point to the Snell ray, not
+        // a copied air-view silhouette, when a crossing is hidden.
+        if(!found&&bestDistance<.16){refrUV=bestUV;len=bestT;}
+      }
+    }else if(drop){
+      vec4 projected=uRefractionVP*vec4(vWorld+tr*len,1.);
+      vec2 probe=projected.xy/max(1e-6,projected.w)*.5+.5;
+      if(projected.w>0.&&waterUV(probe)&&length(probe-uv)<.07){
+        if(uDepthAvailable==0||dot(opaqueWorld(probe,invVP)-uEye,uCameraForward)>zSurface+1e-4)refrUV=probe;
+      }
+    }else{
+      // Fallback when no receiver depth is resolvable.
+      vec4 projected=uRefractionVP*vec4(vWorld+tr*len,1.);
+      vec2 probe=projected.xy/max(1e-6,projected.w)*.5+.5;
+      if(projected.w>0.&&waterUV(probe)&&length(probe-uv)<.04)refrUV=probe;
+    }
+    vec3 transRGB=linearize(texture(uOpaqueScene,refrUV).rgb);
+    bool explicitAbsorption=uWaterAbsorption.x>=0.;
+    vec3 absorption=explicitAbsorption?uWaterAbsorption:mix(vec3(.22),(1.-sqrt(max(base,vec3(0.))))*1.1,.90);
+    vec3 trans=exp(-absorption*len);
+    // Opaque P receiver color is already lit in air; approximate the extra
+    // incident optical path for submerged direct light (R traces it).
+    // Blend in display-linear space, so HDR/GI parity is not asserted.
+    if(explicitAbsorption&&!drop&&uReceiverOptics==0){
+      vec3 incident=refract(-l,vec3(0.,1.,0.),eta);
+      float sunLen=max(0.,-tr.y)*len/max(.15,-incident.y);
+      trans*=mix(vec3(1.),exp(-absorption*sunLen),.80);
+    }
+    // Display-linear approximation; explicit coefficients do not add tint.
+    transRGB=transRGB*trans+(explicitAbsorption?vec3(0.):sqrt(max(base,vec3(0.)))*.055*(1.-trans));
+    float footprint=max(2./max(1.,uResolution.y),max(length(dFdx(rd)),length(dFdy(rd))));
+    vec3 skyRGB=linearize(grade(waterSky(rd,footprint)));
+    if(!drop&&uPlanarEnabled==1){
+      vec4 rq=uPlanarVP*vec4(vWorld.x,uPlanarLevel,vWorld.z,1.);
+      vec4 tilted=uPlanarVP*vec4(vWorld.x+n.x*.27,uPlanarLevel,vWorld.z+n.z*.27,1.);
+      vec2 reflectedUV=rq.xy/max(1e-6,rq.w)*.5+.5;
+      vec2 distortion=tilted.xy/max(1e-6,tilted.w)*.5-rq.xy/max(1e-6,rq.w)*.5;
+      reflectedUV+=clamp(distortion,vec2(-.025),vec2(.025));
+      if(rq.w>0.&&all(greaterThan(reflectedUV,vec2(.001)))&&all(lessThan(reflectedUV,vec2(.999))))
+       skyRGB=linearize(texture(uPlanarScene,reflectedUV).rgb);
+    }
+    vec3 glintRGB=linearize(grade(directed));
+    if(drop)F=2.*F/(1.+F);
+    vec3 display=clamp(transRGB*(1.-F)+skyRGB*F+glintRGB,0.,1.);
+    fragColor=vec4(pow(display,vec3(1./2.2)),1.);return;
+  }
   vec3 finalCol=mix(col,air,fog);
   fragColor=uHdrOutput==1?vec4(max(finalCol*uExposure,vec3(0.)),outAlpha):vec4(grade(finalCol),outAlpha);
 
@@ -1096,15 +1290,17 @@ export function rasterPointLights(lights){
  return result;
 }
 const finite=(v,def)=>Number.isFinite(v)?v:def;
+const isClearWater=kind=>kind==='water-clear-pool'||kind==='water-clear-droplet';
+const opticalAbsorption=mat=>waterOpticalCoefficients(mat)??[-1,-1,-1];
 const radians=x=>x*Math.PI/180;
-export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='planetary-surface'?47:kind==='orbital-clouds'?48:kind==='atmosphere-shell'?49:0;
+export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='water-clear-pool'?43:kind==='water-clear-droplet'?46:kind==='planetary-surface'?47:kind==='orbital-clouds'?48:kind==='atmosphere-shell'?49:0;
 const GL_ERROR_NAMES={0x0500:'GL_INVALID_ENUM',0x0501:'GL_INVALID_VALUE',0x0502:'GL_INVALID_OPERATION',0x0505:'GL_OUT_OF_MEMORY',0x0506:'GL_INVALID_FRAMEBUFFER_OPERATION',0x9242:'CONTEXT_LOST_WEBGL'};
 
 
 export class Renderer {
  constructor(canvas){
   this.canvas=canvas;
-  this.gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+  this.gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true,powerPreference:'high-performance'})||canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,powerPreference:'default'});
   if(!this.gl)throw Error('WebGL2 is required (hardware acceleration may be disabled).');
   const g=this.gl;
   this.program=makeProgram(g,VERTEX,FRAGMENT);
@@ -1112,7 +1308,7 @@ export class Renderer {
   this.sky=makeProgram(g,SKY_VERT,SKY_FRAG);
   this.skyVAO=g.createVertexArray();
   this.cache=new WeakMap();this.resources=new Set();
-  this.shadowSize=0;this.shadowTexture=null;this.shadowFBO=null;
+  this.shadowSize=0;this.shadowTexture=null;this.shadowFBO=null;this.poolOpaqueTexture=null;this.planarTexture=null;this.opaqueDepthTexture=null;this.opaqueDepthFBO=null;this.opaqueDepthSize=null;this.surfaceDepthTexture=null;this.surfaceDepthFBO=null;this.surfaceDepthSize=null;this.transmissionDepthTexture=null;this.transmissionDepthFBO=null;this.transmissionDepthSize=null;this.transmissionTexture=null;
   this.bloom=null;
   this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:0};
   this.diagnosticFrame=0;this.lastGlCheckTime=0;
@@ -1158,6 +1354,57 @@ export class Renderer {
   g.bindFramebuffer(g.FRAMEBUFFER,null);
   if(status!==g.FRAMEBUFFER_COMPLETE){g.deleteFramebuffer(this.shadowFBO);g.deleteTexture(this.shadowTexture);this.shadowFBO=this.shadowTexture=null;this.shadowSize=0;return;}
   this.shadowSize=size;g.bindTexture(g.TEXTURE_2D,null);
+ }
+ _waterDepth(width,height){
+  const g=this.gl,key=width+'x'+height;
+  if(this.opaqueDepthSize===key&&this.opaqueDepthFBO)return;
+  if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);
+  if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);
+  this.opaqueDepthTexture=g.createTexture();this.opaqueDepthFBO=g.createFramebuffer();
+  g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,this.opaqueDepthTexture);
+  g.texImage2D(g.TEXTURE_2D,0,g.DEPTH_COMPONENT24,width,height,0,g.DEPTH_COMPONENT,g.UNSIGNED_INT,null);
+  for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.NEAREST],[g.TEXTURE_MAG_FILTER,g.NEAREST],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+  g.bindFramebuffer(g.FRAMEBUFFER,this.opaqueDepthFBO);
+  g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.TEXTURE_2D,this.opaqueDepthTexture,0);
+  g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
+  const valid=g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE;
+  g.bindFramebuffer(g.FRAMEBUFFER,null);g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE0);
+  if(!valid){g.deleteFramebuffer(this.opaqueDepthFBO);g.deleteTexture(this.opaqueDepthTexture);this.opaqueDepthFBO=this.opaqueDepthTexture=null;return;}
+  this.opaqueDepthSize=key;
+ }
+ _transmissionDepth(width,height){
+  const g=this.gl,key=width+'x'+height;
+  if(this.transmissionDepthSize===key&&this.transmissionDepthFBO)return;
+  if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);
+  if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);
+  this.transmissionDepthTexture=g.createTexture();this.transmissionDepthFBO=g.createFramebuffer();
+  g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,this.transmissionDepthTexture);
+  g.texImage2D(g.TEXTURE_2D,0,g.DEPTH_COMPONENT24,width,height,0,g.DEPTH_COMPONENT,g.UNSIGNED_INT,null);
+  for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.NEAREST],[g.TEXTURE_MAG_FILTER,g.NEAREST],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+  g.bindFramebuffer(g.FRAMEBUFFER,this.transmissionDepthFBO);
+  g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.TEXTURE_2D,this.transmissionDepthTexture,0);
+  g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
+  const valid=g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE;
+  g.bindFramebuffer(g.FRAMEBUFFER,null);g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE0);
+  if(!valid){g.deleteFramebuffer(this.transmissionDepthFBO);g.deleteTexture(this.transmissionDepthTexture);this.transmissionDepthFBO=this.transmissionDepthTexture=null;return;}
+  this.transmissionDepthSize=key;
+ }
+ _surfaceDepth(width,height){
+  const g=this.gl,key=width+'x'+height;
+  if(this.surfaceDepthSize===key&&this.surfaceDepthFBO)return;
+  if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);
+  if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);
+  this.surfaceDepthTexture=g.createTexture();this.surfaceDepthFBO=g.createFramebuffer();
+  g.activeTexture(g.TEXTURE4);g.bindTexture(g.TEXTURE_2D,this.surfaceDepthTexture);
+  g.texImage2D(g.TEXTURE_2D,0,g.DEPTH_COMPONENT24,width,height,0,g.DEPTH_COMPONENT,g.UNSIGNED_INT,null);
+  for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.NEAREST],[g.TEXTURE_MAG_FILTER,g.NEAREST],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+  g.bindFramebuffer(g.FRAMEBUFFER,this.surfaceDepthFBO);
+  g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.TEXTURE_2D,this.surfaceDepthTexture,0);
+  g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
+  const valid=g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE;
+  g.bindFramebuffer(g.FRAMEBUFFER,null);g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE0);
+  if(!valid){g.deleteFramebuffer(this.surfaceDepthFBO);g.deleteTexture(this.surfaceDepthTexture);this.surfaceDepthFBO=this.surfaceDepthTexture=null;return;}
+  this.surfaceDepthSize=key;
  }
  _mesh(mesh){
   const g=this.gl;
@@ -1237,9 +1484,38 @@ export class Renderer {
   * the caller (viewer/export); quality changes shadow sampling only.
   * CPU timing measures command submission, not GPU completion.
   */
- render(frame,{quality='auto',mesh=false,aspect}={}){
+ render(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={}){
   const start=performance.now(),g=this.gl;
   if(g.isContextLost())throw this._glFailure('inicio del fotograma','CONTEXT_LOST_WEBGL (contexto gráfico perdido)');
+  aspect=finite(aspect,this.canvas.width/Math.max(1,this.canvas.height));
+  const planar=_reflectionPass||_transmissionPass?null:planarReflectionForFrame(frame,aspect);
+  if(planar){
+   // Ordinary scene geometry viewed from mirrored eye; shader clips below
+   // the water plane; no recursive reflection or transmission pass.
+   this.render({...frame,camera:planar.camera},{quality,mesh:false,aspect,_reflectionPass:planar});
+   if(!this.planarTexture)this.planarTexture=g.createTexture();
+   if(!this.planarTexture)throw this._glFailure('reflejo planar','no se pudo reservar textura');
+   g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,this.planarTexture);
+   g.copyTexImage2D(g.TEXTURE_2D,0,g.RGBA,0,0,this.canvas.width,this.canvas.height,0);
+   g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+   g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
+   g.activeTexture(g.TEXTURE0);
+  }
+  let transmission=_reflectionPass||_transmissionPass?null:waterRefractionCamera(frame,aspect);
+  if(transmission){
+   // A wider opaque ray source preserves pixels outside the final crop.
+   // No water compositing and no recursive mirrored/overscan pass.
+   this.render({...frame,camera:transmission.camera},{quality,mesh:false,aspect,_transmissionPass:true});
+   if(!this.transmissionDepthFBO)transmission=null;
+   else{
+    if(!this.transmissionTexture)this.transmissionTexture=g.createTexture();
+    if(!this.transmissionTexture)throw this._glFailure('refracción ampliada','no se pudo reservar textura');
+    g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,this.transmissionTexture);
+    g.copyTexImage2D(g.TEXTURE_2D,0,g.RGBA,0,0,this.canvas.width,this.canvas.height,0);
+    for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+    g.activeTexture(g.TEXTURE0);
+   }
+  }
   const firstFrame=this.diagnosticFrame===0,checkDue=firstFrame||start-this.lastGlCheckTime>=2000||this.diagnosticFrame%120===0;
   quality=String(quality).toLowerCase();
   const draft=['draft','borrador','low'].includes(quality),cine=['cine','cinema','high','export'].includes(quality);
@@ -1247,12 +1523,12 @@ export class Renderer {
   this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:shadowSize};
   this._shadow(shadowSize);
   const objects=frame.objects||[],camera=frame.camera||{},env=frame.environment||{},sun=frame.sun||{};
-  const vacuum=vacuumUniforms(env,sun),bloom=bloomUniforms(env);
+  const vacuum=vacuumUniforms(env,sun),bloom=bloomUniforms(env);const caustics=causticUniforms(env,frame.time);
   const eye=vec(camera.eye,[6,4,8]),target=vec(camera.target,zero);
   const light=norm(vec(sun.direction,[.7,1,.4]));
   const sunColor=srgb(sun.color,[1,.86,.67]),skyTop=srgb(env.skyTop,[.14,.28,.46]),horizon=srgb(env.skyHorizon,[.64,.70,.77]);
   const fogColor=srgb(env.fogColor,horizon),intensity=finite(sun.intensity,3),ambient=finite(env.ambient,.7),exposure=finite(env.exposure,1.05);
-  const forward=norm(sub(target,eye)),upRef=Math.abs(forward[1])>.98?[0,0,1]:[0,1,0],right=norm(cross(forward,upRef)),up=norm(cross(right,forward));
+  const forward=norm(sub(target,eye)),upRef=_reflectionPass?_reflectionPass.upRef:(Math.abs(forward[1])>.98?[0,0,1]:[0,1,0]),right=norm(cross(forward,upRef)),up=norm(cross(right,forward));
   aspect=finite(aspect,this.canvas.width/Math.max(1,this.canvas.height));
   const fov=radians(finite(camera.fov,45)),vp=mat4Multiply(mat4Perspective(fov,aspect,finite(camera.near,.05),finite(camera.far,400)),mat4LookAt(eye,target,upRef));
   const opaqueDraws=[],transparentDraws=[];
@@ -1266,7 +1542,7 @@ export class Renderer {
    const gpu=this._mesh(o.mesh),pos=vec(o.position,zero),rot=vec(o.rotation,zero),scale=typeof o.scale==='number'?[o.scale,o.scale,o.scale]:vec(o.scale,identityScale);
    const model=mat4TRS(pos,rot,scale);
    const opacity=o.material?.opacity===undefined?1:Math.max(0,Math.min(1,finite(o.material.opacity,1)));
-   const isTransparent=opacity<0.999||materialKind===48||materialKind===49;
+   const isTransparent=!isClearWater(o.material?.kind)&&(opacity<0.999||materialKind===48||materialKind===49);
    const half=Math.hypot(...gpu.min.map((x,i)=>Math.max(Math.abs(x),Math.abs(gpu.max[i]))*Math.abs(scale[i])));
    const entry={o,gpu,model,materialKind,opacity,sortDepth:Math.hypot(...sub(pos,eye))-half,centerDepth:Math.hypot(...sub(pos,eye))};
    if(isTransparent)transparentDraws.push(entry);else opaqueDraws.push(entry);
@@ -1274,7 +1550,7 @@ export class Renderer {
   }
   const draws=[...opaqueDraws,...transparentDraws];
   if(transparentDraws.length>1)transparentDraws.sort((a,b)=>Math.abs(a.centerDepth-b.centerDepth)<1e-4&&a.materialKind>=48&&b.materialKind>=48?a.materialKind-b.materialKind:b.sortDepth-a.sortDepth);
-  this.stats.visibleObjects=draws.length;this.stats.sceneObjects=objects.length;
+  this.stats.visibleObjects=draws.length;this.stats.sceneObjects=objects.length;this.stats.planarReflectionPass=!!planar;this.stats.refractionOverscanPass=!!transmission;
   if(firstFrame||(checkDue&&this.stats.uploadedMeshes>0))this._checkGl('subida de mallas y preparación de sombras');
   rad=finite(frame.shadowRadius,Math.min(150,rad*1.04));
   const lightEye=add(center,mul(light,rad*2.5)),lightUp=Math.abs(light[1])>.98?[0,0,1]:[0,1,0];
@@ -1284,11 +1560,41 @@ export class Renderer {
    g.bindFramebuffer(g.FRAMEBUFFER,this.shadowFBO);g.viewport(0,0,this.shadowSize,this.shadowSize);
    g.enable(g.DEPTH_TEST);g.depthMask(true);g.disable(g.CULL_FACE);g.colorMask(false,false,false,false);g.clear(g.DEPTH_BUFFER_BIT);
    g.useProgram(this.depth.p);g.enable(g.POLYGON_OFFSET_FILL);g.polygonOffset(1,1);
-   for(const {o,gpu,model} of opaqueDraws){if(o.castShadow!==false){this._u(this.depth,'uMVP','m',mat4Multiply(lightVP,model));this._meshDraw(gpu);}}
+   for(const {o,gpu,model} of opaqueDraws){if(o.castShadow!==false&&!isClearWater(o.material?.kind)){this._u(this.depth,'uMVP','m',mat4Multiply(lightVP,model));this._meshDraw(gpu);}}
    g.disable(g.POLYGON_OFFSET_FILL);g.colorMask(true,true,true,true);
   }
-  const bloomState=(bloom.intensity>0||transparentDraws.length>0)?this._ensureBloom(this.canvas.width,this.canvas.height):null;
+  // Same camera/geometry depth as opaque color, independent of default
+  // framebuffer MSAA (depth blits from MSAA are not portable in WebGL2).
+  const pools=_reflectionPass?[]:draws.filter(d=>d.o.material?.kind==='water-clear-pool');
+  const drops=_reflectionPass?[]:draws.filter(d=>d.o.material?.kind==='water-clear-droplet');
+  let waterDepthAvailable=false;
+  if((pools.length&&!transmission)||drops.length||_transmissionPass){
+   if(_transmissionPass)this._transmissionDepth(this.canvas.width,this.canvas.height);
+   else this._waterDepth(this.canvas.width,this.canvas.height);
+   const targetDepth=_transmissionPass?this.transmissionDepthFBO:this.opaqueDepthFBO;
+   if(targetDepth){
+    g.bindFramebuffer(g.FRAMEBUFFER,targetDepth);g.viewport(0,0,this.canvas.width,this.canvas.height);
+    g.enable(g.DEPTH_TEST);g.depthMask(true);g.disable(g.CULL_FACE);g.colorMask(false,false,false,false);g.clear(g.DEPTH_BUFFER_BIT);g.useProgram(this.depth.p);
+    for(const {o,gpu,model} of opaqueDraws){if(!isClearWater(o.material?.kind)){this._u(this.depth,'uMVP','m',mat4Multiply(vp,model));this._meshDraw(gpu);}}
+    g.colorMask(true,true,true,true);waterDepthAvailable=true;
+   }
+  }
+  const bloomState=(bloom.intensity>0||transparentDraws.length>0)&&!_reflectionPass&&!draws.some(d=>isClearWater(d.o.material?.kind))?this._ensureBloom(this.canvas.width,this.canvas.height):null;
   const hdrPass=bloomState?1:0;this.stats.hdrEnabled=!!bloomState;this.stats.bloomEnabled=!!bloomState&&bloom.intensity>0;this.stats.bloomRequested=bloom.intensity>0;
+  // Explicit single-medium pool only: record real displaced water surface
+  // coverage for incident transport. Multiple pool media retain fallback.
+  const medium=pools.length===1?waterOpticalCoefficients(pools[0].o.material):null;
+  let receiverOptics=false;
+  if(medium){
+   this._surfaceDepth(this.canvas.width,this.canvas.height);
+   if(this.surfaceDepthFBO){
+    const {gpu,model}=pools[0];
+    g.bindFramebuffer(g.FRAMEBUFFER,this.surfaceDepthFBO);g.viewport(0,0,this.canvas.width,this.canvas.height);
+    g.enable(g.DEPTH_TEST);g.depthMask(true);g.disable(g.CULL_FACE);g.colorMask(false,false,false,false);g.clear(g.DEPTH_BUFFER_BIT);g.useProgram(this.depth.p);
+    this._u(this.depth,'uMVP','m',mat4Multiply(vp,model));this._meshDraw(gpu);
+    g.colorMask(true,true,true,true);receiverOptics=true;
+   }
+  }
   // Procedural sky pass, then opaque meshes, then sorted opt-in transparent meshes.
   g.bindFramebuffer(g.FRAMEBUFFER,bloomState?bloomState.scene.fbo:null);g.viewport(0,0,this.canvas.width,this.canvas.height);
   g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.disable(g.DEPTH_TEST);g.depthMask(false);g.disable(g.CULL_FACE);g.disable(g.BLEND);g.useProgram(this.sky.p);
@@ -1298,7 +1604,7 @@ export class Renderer {
   const clouds=cloudUniforms(env,frame.time);this._u(this.sky,'uCloudA','v4',clouds.a);this._u(this.sky,'uCloudB','v4',clouds.b);const tone=toneMapUniforms(env);this._u(this.sky,'uToneShadows','f',tone.shadows);this._u(this.sky,'uToneHighlights','f',tone.highlights);this._u(this.sky,'uSkyParity','i',env.rasterSkyMode==='physical-approx'?1:0);this._u(this.sky,'uAmbient','f',ambient);
   g.bindVertexArray(this.skyVAO);g.drawArrays(g.TRIANGLES,0,3);this.stats.drawCalls++;
   g.depthMask(true);g.enable(g.DEPTH_TEST);g.useProgram(this.program.p);
-  const p=this.program;this._u(p,'uVacuum','v4',vacuum.rgba);this._u(p,'uHdrOutput','i',hdrPass);this._u(p,'uVP','m',vp);this._u(p,'uLightVP','m',lightVP);this._u(p,'uCloudA','v4',clouds.a);this._u(p,'uCloudB','v4',clouds.b);this._u(p,'uToneShadows','f',tone.shadows);this._u(p,'uToneHighlights','f',tone.highlights);
+  const p=this.program;this._u(p,'uVacuum','v4',vacuum.rgba);this._u(p,'uHdrOutput','i',hdrPass);this._u(p,'uCausticParams','v4',caustics.params);this._u(p,'uCausticRegion','v4',caustics.region);this._u(p,'uVP','m',vp);this._u(p,'uLightVP','m',lightVP);this._u(p,'uCloudA','v4',clouds.a);this._u(p,'uCloudB','v4',clouds.b);this._u(p,'uToneShadows','f',tone.shadows);this._u(p,'uToneHighlights','f',tone.highlights);
   for(const [name,value] of Object.entries({uEye:eye,uLight:light,uSunColor:sunColor,uFogColor:fogColor,uHorizon:horizon,uSkyTop:skyTop,uResolution:[this.canvas.width,this.canvas.height,0]}))this._u(p,name,'v',value);
   for(const [name,value] of Object.entries({uShadowTexel:1/Math.max(1,this.shadowSize),uSunIntensity:intensity,uAmbient:ambient,uFogDensity:vacuum.rgba[3]?0:finite(env.fogDensity,.014),uExposure:exposure}))this._u(p,name,'f',value);
   this._u(p,'uLightingParity','i',env.rasterLightingMode==='physical-approx'?1:0);
@@ -1312,10 +1618,16 @@ export class Renderer {
   }
   this.stats.localLights=localLights.length;
   g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,this.shadowTexture);
-  this._u(p,'uShadow','i',0);this._u(p,'uShadowEnabled','i',this.shadowFBO?1:0);this._u(p,'uPCF','i',draft?0:cine?2:1);this._u(p,'uWire','i',0);
+  this._u(p,'uShadow','i',0);this._u(p,'uOpaqueScene','i',0);this._u(p,'uPlanarScene','i',0);this._u(p,'uOpaqueDepth','i',0);this._u(p,'uDepthAvailable','i',0);this._u(p,'uPlanarEnabled','i',0);this._u(p,'uReflectPass','i',_reflectionPass?1:0);this._u(p,'uReflectClipY','f',_reflectionPass?.level??0);this._u(p,'uShadowEnabled','i',this.shadowFBO?1:0);this._u(p,'uPCF','i',draft?0:cine?2:1);this._u(p,'uWire','i',0);
+  this._u(p,'uReceiverOptics','i',receiverOptics?1:0);this._u(p,'uSurfaceDepth','i',0);
+  if(receiverOptics){
+   g.activeTexture(g.TEXTURE4);g.bindTexture(g.TEXTURE_2D,this.surfaceDepthTexture);
+   this._u(p,'uSurfaceDepth','i',4);this._u(p,'uReceiverAbsorption','v',medium);g.activeTexture(g.TEXTURE0);
+  }
   if(mesh){g.enable(g.POLYGON_OFFSET_FILL);g.polygonOffset(1,1);}
   const drawEntry=({o,gpu,model,materialKind,opacity})=>{
    const mat=o.material||{};
+   if(isClearWater(mat.kind))return;
    this._u(p,'uModel','m',model);this._u(p,'uColor','v',srgb(mat.color));this._u(p,'uMaterialKind','i',materialKind);
    for(const [name,value] of Object.entries({uRough:finite(mat.roughness,.6),uMetal:finite(mat.metallic,0),uEmissive:finite(mat.emissive,0),uGrain:finite(mat.grain,.0),uTransparency:1-opacity}))this._u(p,name,'f',value);
    this._meshDraw(gpu);
@@ -1326,6 +1638,48 @@ export class Renderer {
    for(const entry of transparentDraws)drawEntry(entry);
    g.depthMask(true);g.disable(g.BLEND);
   }
+  if(!_transmissionPass&&(pools.length||drops.length)){
+   // Capture opaque scene once, only for the opt-in material. Above-water
+   // opaque objects still win ordinary depth testing in the second pass.
+   if(!this.poolOpaqueTexture)this.poolOpaqueTexture=g.createTexture();
+   if(!this.poolOpaqueTexture)throw this._glFailure('refracción','no se pudo reservar copia de la escena');
+   g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,transmission?this.transmissionTexture:this.poolOpaqueTexture);
+   if(!transmission)g.copyTexImage2D(g.TEXTURE_2D,0,g.RGBA,0,0,this.canvas.width,this.canvas.height,0);
+   g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+   g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
+   this._u(p,'uOpaqueScene','i',1);this._u(p,'uCameraForward','v',forward);
+   this._u(p,'uRefractionVP','m',transmission?transmission.vp:vp);this._u(p,'uRefractionScale','f',transmission?transmission.scale:1);
+   if(waterDepthAvailable||transmission){g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,transmission?this.transmissionDepthTexture:this.opaqueDepthTexture);this._u(p,'uOpaqueDepth','i',3);this._u(p,'uDepthAvailable','i',1);g.activeTexture(g.TEXTURE1);}
+   this._u(p,'uMaterialKind','i',43);this._u(p,'uTransparency','f',0);
+   if(planar){g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,this.planarTexture);this._u(p,'uPlanarScene','i',2);this._u(p,'uPlanarVP','m',planar.vp);this._u(p,'uPlanarLevel','f',planar.level);g.activeTexture(g.TEXTURE1);}
+   for(const {o,gpu,model} of pools){
+    const mat=o.material;this._u(p,'uPlanarEnabled','i',planar&&mat.planarReflection===true?1:0);this._u(p,'uModel','m',model);this._u(p,'uColor','v',srgb(mat.color));
+    this._u(p,'uWaterDepth','f',Math.max(.001,Math.min(8,finite(mat.depth,.65))));
+    this._u(p,'uWaterAbsorption','v',opticalAbsorption(mat));
+    for(const [name,value] of Object.entries({uRough:finite(mat.roughness,.13),uMetal:0,uEmissive:0,uGrain:finite(mat.grain,.25)}))this._u(p,name,'f',value);
+    this._meshDraw(gpu);
+   }
+   if(drops.length){
+    // Include composited pool in droplets' source color. Draw only front
+    // faces of closed meshes; each fragment models both interfaces once.
+    this._u(p,'uRefractionVP','m',vp);this._u(p,'uRefractionScale','f',1);
+    if(waterDepthAvailable){g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,this.opaqueDepthTexture);this._u(p,'uDepthAvailable','i',1);}else this._u(p,'uDepthAvailable','i',0);
+    g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,this.poolOpaqueTexture);
+    for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+    if(pools.length)g.copyTexImage2D(g.TEXTURE_2D,0,g.RGBA,0,0,this.canvas.width,this.canvas.height,0);
+    this._u(p,'uMaterialKind','i',46);this._u(p,'uPlanarEnabled','i',0);g.enable(g.CULL_FACE);g.cullFace(g.BACK);
+    for(const {o,gpu,model} of drops){
+     const mat=o.material;this._u(p,'uModel','m',model);this._u(p,'uColor','v',srgb(mat.color));this._u(p,'uWaterDepth','f',Math.max(.001,Math.min(.5,finite(mat.depth,.025))));
+     this._u(p,'uWaterAbsorption','v',opticalAbsorption(mat));
+     for(const [name,value] of Object.entries({uRough:finite(mat.roughness,.035),uMetal:0,uEmissive:0,uGrain:0}))this._u(p,name,'f',value);
+     this._meshDraw(gpu);
+    }
+    g.disable(g.CULL_FACE);
+   }
+   g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE1);
+   g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE0);this._u(p,'uOpaqueScene','i',0);this._u(p,'uPlanarScene','i',0);this._u(p,'uPlanarEnabled','i',0);this._u(p,'uOpaqueDepth','i',0);this._u(p,'uDepthAvailable','i',0);
+  }
+  if(receiverOptics){g.activeTexture(g.TEXTURE4);g.bindTexture(g.TEXTURE_2D,null);g.activeTexture(g.TEXTURE0);this._u(p,'uReceiverOptics','i',0);this._u(p,'uSurfaceDepth','i',0);}
   if(mesh){
    g.disable(g.POLYGON_OFFSET_FILL);this._u(p,'uWire','i',1);g.depthMask(false);
    for(const {gpu,model} of draws){this._u(p,'uModel','m',model);this._meshDraw(gpu,true);}
@@ -1373,6 +1727,6 @@ export class Renderer {
  }
  dispose(){
   const g=this.gl;this._disposeBloom();this.clearMeshes();for(const p of [this.program,this.sky,this.depth])g.deleteProgram(p.p);
-  g.deleteVertexArray(this.skyVAO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);
+  g.deleteVertexArray(this.skyVAO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.poolOpaqueTexture)g.deleteTexture(this.poolOpaqueTexture);if(this.planarTexture)g.deleteTexture(this.planarTexture);if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);if(this.transmissionTexture)g.deleteTexture(this.transmissionTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);
  }
 }

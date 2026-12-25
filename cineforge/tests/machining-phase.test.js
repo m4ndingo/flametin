@@ -29,7 +29,9 @@ test('machined branch is opt-in, has neutral zero-grain path and no texture/samp
  const w=await fs.readFile(new URL('../src/webgpu-shaders.js',import.meta.url),'utf8');
  const gl=await fs.readFile(new URL('../src/renderer.js',import.meta.url),'utf8');
  const body=w.slice(w.indexOf('fn machinedMetalSurface('),w.indexOf('fn organicSurface('));
- const raster=gl.slice(gl.indexOf('if(uMaterialKind==41){'),gl.indexOf('if(uMaterialKind==40){vec3 c=clamp(uColor'));
+ const start=gl.indexOf('if(uMaterialKind==41){');const end=gl.indexOf('vec3 c=clamp(uColor,0.,1.);base=mix(c/12.92',start);
+ assert.ok(start>=0&&end>start,'machined branch boundary before separate water material');
+ const raster=gl.slice(start,end);
  assert.ok(body.startsWith('fn machinedMetalSurface(')&&raster.startsWith('if(uMaterialKind==41){'));
  assert.match(body,/if\(grain<=0\.0\)\{return Surface\(m\.base\.xyz,n,m\.props\.x\);\}/);
  assert.match(raster,/if\(grain>0\.\)/);

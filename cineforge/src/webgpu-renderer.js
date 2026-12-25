@@ -3,6 +3,7 @@ import {cloudUniforms} from './clouds.js';
 import {toneMapUniforms} from './tone-map.js';
 import {bloomUniforms} from './bloom.js';
 import {vacuumUniforms} from './vacuum.js';
+import {causticUniforms} from './caustics.js';
 import {validatePointLights,MAX_POINT_LIGHTS} from './engine.js';
 import { traceWGSL, traceCompatibilityWGSL, traceDirectionalCompatibilityWGSL, presentWGSL } from './webgpu-shaders.js';
 import {buildBvhEscapes,buildBvhDirectionalEscapes,chooseGpuTraversal,probePackedScene,probePixels,cameraProbeKey} from './gpu-compat.js';
@@ -69,6 +70,10 @@ export function packGpuParams(frame,width,height,nodeCount){
     // Vacuum consumes only remaining color.w padding of light slots 4..7.
     const vacuum=vacuumUniforms(env,sun);
     if(vacuum.rgba[3]){p[87]=1;p[95]=vacuum.rgba[0];p[103]=vacuum.rgba[1];p[111]=vacuum.rgba[2];p[35]=0;p[40]=Math.max(0,Math.min(1,finite(env.ambient,.38)))*1.45;p[79]=vacuum.angularRadius>0?Math.tan(vacuum.angularRadius):-1;}
+    // Mutually exclusive with vacuum, use same four existing optional pads.
+    // Marker -1 is water caustics, +1 is vacuum; preserve the 448-byte ABI.
+    const caustics=causticUniforms(env,frame.time);
+    if(caustics.params[0]>0){p[87]=-1;p[95]=caustics.params[0];p[103]=caustics.params[1];p[111]=caustics.params[2];}
     return {f32:p,u32:u,postF32};
   }
 
