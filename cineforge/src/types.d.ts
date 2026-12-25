@@ -10,7 +10,7 @@ export type Mesh = {
   /** Backward compatible alias for surfacePhase. */
   growth?: Float32Array;
 };
-export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal";
+export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal" | "planetary-surface" | "orbital-clouds" | "atmosphere-shell";
 export interface Material {
   kind?: MaterialKind;
   color: Vec3;
@@ -18,6 +18,8 @@ export interface Material {
   metallic?: number;
   emissive?: number;
   grain?: number;
+  /** Optional surface opacity in [0, 1]. Omitted or 1 remains fully opaque. */
+  opacity?: number;
 }
 export interface SceneObject {
   /** Optional semantic instance identity for diagnostics and inventory. */
@@ -65,6 +67,8 @@ export interface Environment {
   exposure?: number;
   /** Optional optical/display response; 0 preserves the legacy grade. */
   toneMap?: {shadows?:number;highlights?:number};
+  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. */
+  bloom?: number | {intensity?:number;threshold?:number;radius?:number};
   /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
   reconstructionDetail?: number;
   /** Optional raster-only radiometric parity approximation; not a path tracer. */

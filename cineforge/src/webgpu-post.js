@@ -201,6 +201,21 @@ fn spatialKernel(d2:f32,radius:f32)->f32{return exp(-d2/max(.6,radius*radius*.92
  if(detail>0.0){strength*=1.0-.78*confidence;}
  let edgeStrength=select(.52,1.0,count>=4u);
  var c=mix(centerSafe,filtered,strength*edgeStrength)*p.misc.y;
+ // Optional linear-HDR optical bloom PSF before display tone mapping; zero is exact legacy.
+ let bloomIntensity=p.misc.z;
+ if(bloomIntensity>0.0){
+  let bloomThreshold=max(0.1,p.misc.w);
+  var bloomSum=vec3f(0.0);var bloomW=0.0;
+  for(var by=-3;by<=3;by+=1){for(var bx=-3;bx<=3;bx+=1){
+   let off=vec2i(bx*3,by*3);let bq=xy+off;
+   if(any(bq<vec2i(0))||any(bq>=dims)){continue;}
+   let bc=colorAt(pixelIndex(bq,dims))*p.misc.y;
+   let excess=max(bc-vec3f(bloomThreshold),vec3f(0.0));
+   let d2=f32(bx*bx+by*by);let bw=exp(-d2*0.24);
+   bloomSum+=excess*bw;bloomW+=bw;
+  }}
+  c+=bloomSum/max(bloomW,1e-5)*bloomIntensity*2.2;
+ }
  let uv=(pos.xy/vec2f(p.settings.xy)-.5)*2.0;
  c*=1.0-.11*dot(uv,uv);
  let shadows=p.pointLights[0].color.w;let highlights=p.pointLights[1].color.w;

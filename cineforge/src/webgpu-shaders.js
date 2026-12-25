@@ -797,6 +797,92 @@ fn organicSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f)->Surface{
  }
  return Surface(max(vec3f(.0005),c),bumpNormal(n,gn,v,grad),rough);
 }
+// Continuous spherical planetary field, orbital clouds and Rayleigh/Mie
+// atmosphere shell. Identical deterministic math to the WebGL2 raster path.
+fn planetCoord(n:vec3f,phase:f32)->vec3f{
+ if(phase>0.5){
+  let lz=clamp(phase-2.0,-1.0,1.0);let lx=clamp(n.x,-1.0,1.0);
+  let ly=sqrt(max(0.0,1.0-lx*lx-lz*lz));
+  return normalize(vec3f(lx,ly,lz));
+ }
+ return normalize(n);
+}
+fn pFbm3(q0:vec3f)->f32{
+ var q=q0;var a=0.5;var sum=0.0;var tot=0.0;
+ for(var i=0u;i<3u;i+=1u){sum+=a*noise(q);tot+=a;a*=0.5;q=q*2.03+vec3f(1.7,3.1,2.3);}
+ return sum/tot;
+}
+fn pFbm4(q0:vec3f)->f32{
+ var q=q0;var a=0.5;var sum=0.0;var tot=0.0;
+ for(var i=0u;i<4u;i+=1u){sum+=a*noise(q);tot+=a;a*=0.5;q=q*2.04+vec3f(2.3,1.1,3.7);}
+ return sum/tot;
+}
+struct PlanetEval { base:vec3f, normal:vec3f, roughness:f32, extraEmissive:vec3f }
+fn planetarySurface(m:Material,n:vec3f,gn:vec3f,v:vec3f,l:vec3f,phase:f32)->PlanetEval{
+ let sp=planetCoord(n,phase);let grain=clamp(m.props.z,0.0,1.0);
+ let w=vec3f(pFbm3(sp*3.2+vec3f(1.7,9.2,3.4)),pFbm3(sp*3.2+vec3f(8.3,2.8,5.1)),pFbm3(sp*3.2+vec3f(4.1,6.5,1.9)))-vec3f(0.5);
+ let macroH=pFbm4(sp*3.6+w*0.76);
+ let coast=pFbm3(sp*12.5+w*0.42);
+ let ridge=pow(1.0-abs(pFbm3(sp*8.5+vec3f(5.2,1.3,7.8))*2.0-1.0),2.5);
+ let basin=-0.060*exp(-((sp.x-0.02)*(sp.x-0.02)*10.0+(sp.z+0.02)*(sp.z+0.02)*10.0));
+ let east=0.082*exp(-((sp.x-0.22)*(sp.x-0.22)*10.0+(sp.z+0.06)*(sp.z+0.06)*8.0));
+ let west=0.070*exp(-((sp.x+0.24)*(sp.x+0.24)*11.0+(sp.z-0.10)*(sp.z-0.10)*8.0));
+ let elev=macroH*0.70+coast*0.30-0.532+ridge*0.105+basin+east+west;
+ let moist=pFbm3(sp*4.4+vec3f(11.3,4.7,2.1));
+ let lat=abs(sp.z);
+ let depth=clamp(-elev*8.5,0.0,1.0);
+ let tint=mix(vec3f(1.0),max(vec3f(0.2),m.base.xyz*2.4),0.28);
+ let oceanShallow=vec3f(0.024,0.125,0.205);let oceanMid=vec3f(0.009,0.044,0.118);let oceanDeep=vec3f(0.003,0.014,0.048);
+ let oceanCol=mix(oceanShallow,mix(oceanMid,oceanDeep,smoothstep(0.20,0.90,depth)),smoothstep(0.0,0.32,depth))*tint;
+ let forest=vec3f(0.020,0.052,0.028);let plain=vec3f(0.058,0.076,0.042);let desert=vec3f(0.165,0.124,0.076);
+ let rock=vec3f(0.092,0.085,0.078);let snow=vec3f(0.54,0.60,0.68);
+ var landCol=mix(desert,mix(plain,forest,smoothstep(0.46,0.64,moist)),smoothstep(0.32,0.50,moist));
+ landCol=mix(landCol,rock,smoothstep(0.055,0.135,elev));
+ landCol=mix(landCol,snow,max(smoothstep(0.135,0.20,elev),smoothstep(0.76,0.90,lat+elev*0.35)));
+ let landMask=smoothstep(-0.004,0.006,elev);
+ var albedo=mix(oceanCol,landCol,landMask);
+ let rough=mix(0.19+0.08*(1.0-depth),0.86+0.08*smoothstep(0.04,0.15,elev),landMask);
+ let ndv=clamp(dot(n,v),0.0,1.0);let day=smoothstep(-0.18,0.28,dot(n,l));
+ let haze=pow(1.0-ndv,3.0)*(0.12+0.88*day)*mix(0.35,1.0,grain);
+ let rayleigh=mix(vec3f(0.12,0.32,0.66),vec3f(0.36,0.68,0.96),pow(1.0-ndv,1.6));
+ albedo=mix(albedo,rayleigh*0.46,haze*0.58);
+ let night=smoothstep(0.02,-0.22,dot(n,l))*landMask*(1.0-smoothstep(0.05,0.13,elev));
+ let cityCluster=smoothstep(0.56,0.72,pFbm3(sp*12.0+vec3f(4.2,1.9,6.7)))*smoothstep(0.62,0.80,noise(sp*54.0));
+ let extra=rayleigh*pow(1.0-ndv,3.8)*day*0.26*mix(0.35,1.0,grain)+vec3f(1.0,0.72,0.34)*night*cityCluster*0.85;
+ return PlanetEval(max(vec3f(0.0005),albedo),n,rough,extra);
+}
+fn orbitalCloudEval(n:vec3f,v:vec3f,l:vec3f,phase:f32,grain:f32,base:vec3f)->vec4f{
+ let sp=planetCoord(n,phase);
+ let sw=pFbm3(sp*vec3f(3.2,3.2,5.8)+vec3f(3.1,7.4,1.8))-0.5;
+ let q=sp+vec3f(sw*0.30,sw*0.14,-sw*0.24);
+ let band=pFbm4(q*vec3f(4.2,4.2,9.2)+vec3f(6.2,1.9,4.7));
+ let detail=pFbm3(sp*19.5+vec3f(2.4,8.1,5.3));
+ let fine=noise(sp*42.0+vec3f(7.1,2.3,9.4));
+ let dx=sp.x+0.16;let dz=sp.z+0.10;let vd=sqrt(dx*dx+dz*dz);
+ let ang=atan2(dz,dx)+4.5*exp(-vd*7.5);
+ let eyeMask=smoothstep(0.018,0.065,vd);
+ let cyclone=(0.5+0.5*sin(ang*3.0+vd*38.0))*exp(-vd*7.0)*eyeMask*0.20;
+ let density=band*0.58+detail*0.28+fine*0.14+cyclone;
+ let ndv=abs(dot(n,v));
+ let cov=smoothstep(0.545,0.78,density)*smoothstep(0.03,0.22,ndv);
+ let alpha=clamp(cov*(0.48+0.52*mix(0.35,1.0,grain)),0.0,0.94);
+ let twilight=exp(-pow((dot(n,l)+0.02)*6.0,2.0));
+ let col=mix(base*(0.82+0.18*smoothstep(0.58,0.82,density)),base*vec3f(1.05,0.68,0.42),twilight*0.42);
+ return vec4f(col,alpha);
+}
+fn atmosphereShellEval(n:vec3f,v:vec3f,l:vec3f,base:vec3f,emissive:f32,matOpacity:f32)->vec4f{
+ let mu=abs(dot(n,v));let sunCos=dot(n,l);
+ let edgeFade=smoothstep(0.0,0.17,mu);
+ let limbPeak=exp(-pow(max(0.0,mu-0.18)/0.12,1.5))*edgeFade;
+ let veil=pow(1.0-mu,3.8)*smoothstep(0.15,0.38,mu)*0.14;
+ let dayMask=smoothstep(-0.24,0.28,sunCos);
+ let twilight=exp(-pow((sunCos+0.03)*5.2,2.0));
+ var col=mix(base,vec3f(0.46,0.82,1.0),smoothstep(0.06,0.24,mu));
+ col=mix(col,vec3f(0.96,0.48,0.24),twilight*0.44);
+ let alpha=clamp((limbPeak+veil)*(0.06+0.86*dayMask)*matOpacity,0.0,0.92);
+ let rad=col*(0.35+1.35*limbPeak)*(0.08+0.92*dayMask)*max(0.35,emissive);
+ return vec4f(rad,alpha);
+}
 // Thin directional cirrus deck, evaluated on rays, not a screen-space image.
 fn cirrusHash(x:vec2f)->f32{
  var p3=fract(vec3f(x.x,x.y,x.x)*0.1031);p3+=vec3f(dot(p3,p3.yzx+vec3f(33.33)));return fract((p3.x+p3.y)*p3.z);
@@ -995,11 +1081,14 @@ fn pointLights(q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,metal:f32,a:f32,kind:
 }
 fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
  var o=o0; var d=d0; var radiance=vec3f(0);var throughput=vec3f(1);var source=MISS;var inWater=false;var absorption=vec3f(0);var scatter=vec3f(0);
- for(var bounce=0u;bounce<4u;bounce+=1u){
+ var passCount=0u;var captureFirst=first;var atmoAccum=vec3f(0);
+ for(var step=0u;step<12u;step+=1u){
+  let bounce=step-passCount;
+  if(bounce>=4u){break;}
   let hit=intersect(o,d,1e5,false,source);
   if(hit.index==MISS){
-   if(bounce==0u&&first){guides[pixel]=vec4f(0,0,0,-1);aux[pixel]=vec4f(0);}
-   radiance+=limitIndirect(throughput*sky(d,bounce==0u),bounce);break;
+   if(bounce==0u&&captureFirst){guides[pixel]=vec4f(0,0,0,-1);aux[pixel]=vec4f(0);}
+   radiance+=limitIndirect(throughput*sky(d,bounce==0u)+atmoAccum,bounce);break;
   }
   if(inWater){
    let trn=exp(-absorption*hit.t);
@@ -1007,6 +1096,8 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
    throughput*=trn;
   }
   let tr=tris[hit.index];let m=mats[u32(tr.v.w)];let kind=u32(m.props.w);
+  let alphaFrac=fract(m.props.w);
+  let matOpacity=select(1.0,clamp(1.0-alphaFrac/0.99,0.0,1.0),alphaFrac>0.0005);
   let q=tr.v.xyz+tr.e1.xyz*hit.u+tr.e2.xyz*hit.v;
   var gn=normalize(cross(tr.e1.xyz,tr.e2.xyz));let front=dot(gn,d)<0.0;if(!front){gn=-gn;}
   var n=normalize(tr.n0.xyz*(1.0-hit.u-hit.v)+tr.n1.xyz*hit.u+tr.n2.xyz*hit.v);
@@ -1015,12 +1106,35 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   // pointing away from the view. Avoid discontinuous normal flips.
   let mixGeom=1.0-smoothstep(0.05,0.32,min(dot(n,gn),dot(n,-d)));
   n=normalize(mix(n,gn,mixGeom));
-  if(bounce==0u && first){guides[pixel]=vec4f(n,hit.t);}
+  let phase=tr.n0.w*(1.0-hit.u-hit.v)+tr.n1.w*hit.u+tr.n2.w*hit.v;
+  // Opt-in atmosphere shell: analytic noise-free Rayleigh/Mie transmission along the ray.
+  if(kind==41u){
+   let atmo=atmosphereShellEval(n,-d,p.sun.xyz,m.base.xyz,m.props.y,matOpacity);
+   atmoAccum+=throughput*atmo.xyz*atmo.w;
+   throughput*=(1.0-atmo.w);
+   if(passCount<7u&&max(throughput.x,max(throughput.y,throughput.z))>0.005){
+    o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;
+   }
+   break;
+  }
+  // Opt-in orbital clouds or generic semi-transparent surface: unbiased stochastic passthrough.
+  var cloudCol=vec3f(0.0);
+  if(kind==40u){
+   let cl=orbitalCloudEval(n,-d,p.sun.xyz,phase,m.props.z,m.base.xyz);
+   let ca=cl.w*matOpacity;cloudCol=cl.xyz;
+   if(passCount<7u&&(ca<0.005||(ca<0.995&&rand(s)>=ca))){
+    o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;
+   }
+  }else if(matOpacity<0.995&&passCount<7u&&rand(s)>=matOpacity){
+   o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;
+  }
+  if(bounce==0u && captureFirst){guides[pixel]=vec4f(n,hit.t);}
   if(bounce==0u){
    let fog=1.0-exp(-max(0.0,p.fog.w)*hit.t*0.30);
    radiance+=throughput*p.fog.xyz*fog;throughput*=1.0-fog;
   }
   var surface:Surface;
+  var planetExtra=vec3f(0.0);
   if(kind==20u||kind==21u){surface=shellSurface(m,q,n,gn,-d,tr,hit.u,hit.v);}
   else if(kind==22u||kind==23u){surface=wornPhaseSurface(m,q,n,gn,-d,tr,hit.u,hit.v);}
   else if(kind==24u||kind==25u){surface=weatheredMasonrySurface(m,q,n,gn,-d);}
@@ -1034,12 +1148,15 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   else if(kind==32u||kind==34u){surface=planedWoodSurface(m,q,n,gn,-d);}
   else if(kind==37u){surface=machinedMetalSurface(m,q,n,gn,-d,tr,hit.u,hit.v);}
   else if(kind==38u){surface=Surface(baseAt(m,q),n,m.props.x);}
+  else if(kind==39u){let pe=planetarySurface(m,n,gn,-d,p.sun.xyz,phase);surface=Surface(pe.base,pe.normal,pe.roughness);planetExtra=pe.extraEmissive;}
+  else if(kind==40u){surface=Surface(cloudCol,n,0.92);}
   else{surface=organicSurface(m,q,n,gn,-d);}
   let base=surface.base;n=surface.normal;
-  if(bounce==0u&&first){aux[pixel]=vec4f(base,0);}
-  let metal=select(clamp(m.base.w,0.0,1.0),0.0,kind==18u);let a=pow(clamp(surface.roughness,0.11,1.0),2.0);
+  if(bounce==0u&&captureFirst){aux[pixel]=vec4f(base,0);captureFirst=false;}
+  let metal=select(clamp(m.base.w,0.0,1.0),0.0,kind==18u||kind==39u||kind==40u);let a=pow(clamp(surface.roughness,0.11,1.0),2.0);
   let brush=brushFrame(tr,n,a,m.props.z,kind);
-  radiance+=limitIndirect(throughput*base*max(0.0,m.props.y),bounce);
+  radiance+=limitIndirect(throughput*(base*max(0.0,m.props.y)+planetExtra)+atmoAccum,bounce);
+  atmoAccum=vec3f(0);
   let v=-d;
   // No-light scenes do not consume additional RNG dimensions or change
   // their previous direct lighting. Submerged point emitters are not modelled.

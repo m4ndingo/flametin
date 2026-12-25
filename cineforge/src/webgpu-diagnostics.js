@@ -75,7 +75,7 @@ export function instrumentDiagnosticTrace(production){
   return `{${point?'diagPointSpec=vec3f(0);':''}let diagPart=${expr};radiance+=diagPart;if(bounce==0u){${primary}+=diagPart;${capture}}else{diagIndirect+=diagPart;}}`;
  });
  if(terms!==9)throw Error('Expected nine diagnostic path contributions, got '+terms);
- body=one(body,'let metal=select(clamp(m.base.w,0.0,1.0),0.0,kind==18u);let a=pow(clamp(surface.roughness,0.11,1.0),2.0);',m=>m+'\n if(bounce==0u&&first){diagNormal=vec4f(n,clamp(surface.roughness,0.11,1.0));diagMaterial=vec2f(metal,f32(kind));}');
+ body=one(body,'let metal=select(clamp(m.base.w,0.0,1.0),0.0,kind==18u||kind==39u||kind==40u);let a=pow(clamp(surface.roughness,0.11,1.0),2.0);',m=>m+'\n if(bounce==0u&&first){diagNormal=vec4f(n,clamp(surface.roughness,0.11,1.0));diagMaterial=vec2f(metal,f32(kind));}');
  // Lit is final radiance clamped to 18 in production. Scale diagnostic
  // components by identical per-channel clamp, preserving their sum to
  // floating-point tolerance and preventing impossible additive HDR totals.

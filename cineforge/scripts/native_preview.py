@@ -102,10 +102,21 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
   uniform(p,f'uPointPosition[{i}]',local['position'],'v');uniform(p,f'uPointColorIntensity[{i}]',[*local['color'],local['intensity']],'v4')
  G('ActiveTexture',None,U)(0x84c0);G('BindTexture',None,U,U)(0xde1,tex)
  for k,v in dict(uShadow=0,uShadowEnabled=1,uPCF=pcf,uWire=0).items():uniform(p,k,v,'i')
+ def kind_id(kind):
+  return 18 if kind in ('ice','glacial-ice') else 19 if kind=='snow' else 20 if kind=='shell-nacre' else 21 if kind=='shell-nacre-interior' else 22 if kind=='phase-pigment-worn' else 23 if kind=='phase-laminate-worn' else 24 if kind in ('weathered-masonry','stained-masonry') else 25 if kind=='rain-stained-masonry' else 26 if kind in ('sedimentary-rock','weathered-limestone') else 27 if kind=='sedimentary-rock-grain' else 28 if kind=='mineral-microfacet' else 29 if kind=='mineral-microfacet-varied' else 30 if kind=='leaf-surface-parity' else 31 if kind=='leaf-thin-parity' else 32 if kind=='leaf-reflect-parity' else 33 if kind=='glazed-ceramic' else 34 if kind=='woven-linen' else 39 if kind=='tactile-linen' else 35 if kind=='planed-wood' else 36 if kind=='speckled-glaze' else 37 if kind=='planed-wood-varied' else 38 if kind=='tactile-glaze' else 40 if kind=='water-surface-parity' else 41 if kind=='machined-metal' else 42 if kind=='brushed-metal' else 43 if kind=='planetary-surface' else 44 if kind=='orbital-clouds' else 45 if kind=='atmosphere-shell' else 0
+ opaque,transparent=[],[]
  for o in frame['objects']:
-  m=o['material'];uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.5]*3),'v');uniform(p,'uMaterialKind',18 if m.get('kind') in ('ice','glacial-ice') else 19 if m.get('kind')=='snow' else 20 if m.get('kind')=='shell-nacre' else 21 if m.get('kind')=='shell-nacre-interior' else 22 if m.get('kind')=='phase-pigment-worn' else 23 if m.get('kind')=='phase-laminate-worn' else 24 if m.get('kind') in ('weathered-masonry','stained-masonry') else 25 if m.get('kind')=='rain-stained-masonry' else 26 if m.get('kind') in ('sedimentary-rock','weathered-limestone') else 27 if m.get('kind')=='sedimentary-rock-grain' else 28 if m.get('kind')=='mineral-microfacet' else 29 if m.get('kind')=='mineral-microfacet-varied' else 30 if m.get('kind')=='leaf-surface-parity' else 31 if m.get('kind')=='leaf-thin-parity' else 32 if m.get('kind')=='leaf-reflect-parity' else 33 if m.get('kind')=='glazed-ceramic' else 34 if m.get('kind')=='woven-linen' else 39 if m.get('kind')=='tactile-linen' else 35 if m.get('kind')=='planed-wood' else 36 if m.get('kind')=='speckled-glaze' else 37 if m.get('kind')=='planed-wood-varied' else 38 if m.get('kind')=='tactile-glaze' else 40 if m.get('kind')=='water-surface-parity' else 41 if m.get('kind')=='machined-metal' else 42 if m.get('kind')=='brushed-metal' else 0,'i')
-  for k,v in dict(uRough=m.get('roughness',.6),uMetal=m.get('metallic',0),uEmissive=m.get('emissive',0),uGrain=m.get('grain',0)).items():uniform(p,k,v)
+  m=o['material'];kid=kind_id(m.get('kind'));op=float(m.get('opacity',1))
+  (transparent if (op<.999 or kid in (44,45)) else opaque).append((o,kid,max(0.0,min(1.0,op))))
+ def draw_obj(o,kid,op):
+  m=o['material'];uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.5]*3),'v');uniform(p,'uMaterialKind',kid,'i')
+  for k,v in dict(uRough=m.get('roughness',.6),uMetal=m.get('metallic',0),uEmissive=m.get('emissive',0),uGrain=m.get('grain',0),uTransparency=1.0-op).items():uniform(p,k,v)
   draw(meshes[o['idx']])
+ for item in opaque:draw_obj(*item)
+ if transparent:
+  G('Enable',None,U)(0x0be2);G('BlendFunc',None,U,U)(0x0302,0x0303);G('DepthMask',None,C.c_ubyte)(0)
+  for item in transparent:draw_obj(*item)
+  G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0be2)
  raw=C.create_string_buffer(width*height*4);G('ReadPixels',None,I,I,I,I,U,U,P)(0,0,width,height,0x1908,0x1401,raw)
  err=G('GetError',U)();assert not err,hex(err)
  return Image.frombytes('RGBA',(width,height),raw.raw).transpose(Image.Transpose.FLIP_TOP_BOTTOM).convert('RGB')

@@ -15,9 +15,9 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 def checkout_id(root):
     marker=root/'.cineforge-server-id'
     try:
-        with marker.open('x',encoding='ascii') as f:f.write(uuid.uuid4().hex+'\n')
+        with marker.open('x',encoding='ascii',newline='\n') as f:f.write(uuid.uuid4().hex+'\n')
     except FileExistsError:pass
-    value=marker.read_bytes()
+    value=marker.read_bytes().replace(b'\r\n',b'\n')
     if len(value)!=33:raise RuntimeError('Identificador de servidor local no válido.')
     return value
 
