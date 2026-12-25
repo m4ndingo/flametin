@@ -8,6 +8,7 @@
 import {mat4Multiply, mat4TRS, mat4LookAt, mat4Perspective, mat4Ortho} from './math.js';
 import {cloudUniforms} from './clouds.js';
 import {toneMapUniforms} from './tone-map.js';
+import {vacuumUniforms} from './vacuum.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -33,7 +34,7 @@ in float vGrowth;
 in vec4 vShadow;
 out vec4 fragColor;
 uniform vec3 uColor,uEye,uLight,uSunColor,uFogColor,uHorizon,uSkyTop,uResolution;
-uniform vec4 uCloudA,uCloudB;
+uniform vec4 uCloudA,uCloudB,uVacuum;
 uniform float uToneShadows,uToneHighlights;
 uniform float uRough,uMetal,uEmissive,uGrain,uSunIntensity,uAmbient,uFogDensity,uExposure;
 uniform int uLightingParity,uFogParity,uPointParity;
@@ -154,8 +155,9 @@ float cirrusOpacity(vec3 d,vec4 cloudA,vec4 cloudB,float angular){
 }
 float stormField(vec2 q,float fp){vec2 warp=vec2(cirrusNoise(q*.67+vec2(4.7,1.3)),cirrusNoise(q*.67+vec2(-3.1,7.2)))-.5;q+=warp*1.1;return .48*cirrusNoise(q)+.29*mix(.5,cirrusNoise(q*2.03+vec2(2.7,-1.7)),cirrusBand(2.03,fp))+.16*mix(.5,cirrusNoise(q*4.07+vec2(-5.3,1.4)),cirrusBand(4.07,fp))+.07*mix(.5,cirrusNoise(q*8.15+vec2(3.2,9.1)),cirrusBand(8.15,fp));}
 vec3 stormSky(vec3 d,vec3 sunDir,vec3 sunColor,vec3 top,vec3 horizon,vec4 cloudA,vec4 cloudB,float angular){float y=max(d.y,0.),a=max(dot(d,sunDir),0.);vec3 sky=mix(horizon*.30,mix(horizon,top,pow(y,.45)),smoothstep(-.2,0.,d.y));float opening=pow(a,14.)*exp(-3.5*y)*clamp(cloudB.w,0.,1.);vec3 warm=mix(horizon,vec3(.39,.30,.21),.8);sky=mix(sky,warm,opening*.85);if(d.y<=0.||cloudA.x<=0.)return sky;float denom=max(.14,y+.09),elev=abs(cloudA.z),scale=elev*cloudA.y*1.7;vec2 axis=vec2(cos(cloudB.z),sin(cloudB.z)),side=vec2(-axis.y,axis.x);vec2 q=vec2(dot(d.xz,axis),dot(d.xz,side))*scale/denom*vec2(.82,1.24)+cloudB.xy;float fp=angular*scale*1.24/(denom*denom);vec2 litDir=vec2(dot(sunDir.xz,axis),dot(sunDir.xz,side));litDir*=inversesqrt(max(dot(litDir,litDir),.05));vec2 q2=q*.57+vec2(6.7,-3.3);float f2=stormField(q2,fp*.57),f1=stormField(q,fp);float threshold=mix(.76,.30,cloudA.x)+.20*opening;float mask2=smoothstep(threshold-.12,threshold+.10,f2)*smoothstep(0.,.16,cloudA.x);float mask1=smoothstep(threshold-.065,threshold+.11,f1)*smoothstep(0.,.16,cloudA.x);float shade2=clamp(.5+(cirrusNoise(q2+litDir*.42)-cirrusNoise(q2))*.95,0.,1.);float shade1=clamp(.5+(cirrusNoise(q+litDir*.45)-cirrusNoise(q))*1.45,0.,1.);float p2=clamp((f2-threshold+.08)/.32,0.,1.);float p1=clamp((f1-threshold+.08)/.32,0.,1.);vec3 dark=mix(vec3(.024,.033,.044),top*.25,.45),light=mix(vec3(.125,.151,.184),horizon*.30,.32);vec3 c2=mix(dark,light,clamp(.68-.55*p2+.40*shade2,0.,1.));vec3 c1=mix(dark,light,clamp(.60-.65*p1+.58*shade1,0.,1.));c2=mix(c2,warm,opening*(1.-p2)*.40);c1=mix(c1,warm,opening*(1.-p1)*.52);float fade=smoothstep(.008,.10,y);vec3 clouded=mix(mix(sky,c2,mask2*.76*fade),c1,mask1*.96*fade);float haze=cloudA.w*exp(-7.*y);return mix(clouded,horizon*.72,haze*.42);}
-vec3 waterSky(vec3 d,float angular){float strength=max(.08,clamp(uAmbient,.15,1.)*1.45),a=max(dot(d,normalize(uLight)),0.);if(uCloudA.z<0.)return stormSky(d,normalize(uLight),uSunColor,uSkyTop,uHorizon,uCloudA,uCloudB,angular)*strength;vec3 sky=mix(uHorizon*.30,mix(uHorizon,uSkyTop,pow(clamp(d.y,0.,1.),.45)),smoothstep(-.2,0.,d.y));if(uCloudA.z<=0.)return (sky+uSunColor*pow(a,18.)*.25)*strength;float opacity=cirrusOpacity(d,uCloudA,uCloudB,angular),haze=uCloudA.w*exp(-6.*max(0.,d.y))*smoothstep(-.1,0.,d.y);vec3 hazeTint=mix(vec3(.63,.72,.82),vec3(.93,.83,.65),pow(a,14.)*.58);vec3 cloudTint=mix(vec3(.64,.73,.86),vec3(.96,.94,.89),.43+.57*pow(a,16.));vec3 radiance=mix(mix(sky,hazeTint,haze),cloudTint,opacity);float solar=(.16*pow(a,20.)+.48*pow(a,150.)+.90*pow(a,1000.))*uCloudB.w;return (radiance+uSunColor*solar*clamp(uSunIntensity*.99,0.,8.))*strength;}
+vec3 waterSky(vec3 d,float angular){if(uVacuum.w>0.)return uVacuum.rgb*max(0.,uAmbient)*1.45;float strength=max(.08,clamp(uAmbient,.15,1.)*1.45),a=max(dot(d,normalize(uLight)),0.);if(uCloudA.z<0.)return stormSky(d,normalize(uLight),uSunColor,uSkyTop,uHorizon,uCloudA,uCloudB,angular)*strength;vec3 sky=mix(uHorizon*.30,mix(uHorizon,uSkyTop,pow(clamp(d.y,0.,1.),.45)),smoothstep(-.2,0.,d.y));if(uCloudA.z<=0.)return (sky+uSunColor*pow(a,18.)*.25)*strength;float opacity=cirrusOpacity(d,uCloudA,uCloudB,angular),haze=uCloudA.w*exp(-6.*max(0.,d.y))*smoothstep(-.1,0.,d.y);vec3 hazeTint=mix(vec3(.63,.72,.82),vec3(.93,.83,.65),pow(a,14.)*.58);vec3 cloudTint=mix(vec3(.64,.73,.86),vec3(.96,.94,.89),.43+.57*pow(a,16.));vec3 radiance=mix(mix(sky,hazeTint,haze),cloudTint,opacity);float solar=(.16*pow(a,20.)+.48*pow(a,150.)+.90*pow(a,1000.))*uCloudB.w;return (radiance+uSunColor*solar*clamp(uSunIntensity*.99,0.,8.))*strength;}
 vec3 skyRadiance(vec3 direction,float rough,vec3 sun){
+  if(uVacuum.w>0.)return uVacuum.rgb;
   if(uCloudA.z<0.)return stormSky(direction,normalize(uLight),uSunColor,uSkyTop,uHorizon,uCloudA,uCloudB,max(2./max(1.,uResolution.y),rough*.12));
   float up=max(direction.y,0.);
   vec3 top=linearize(uSkyTop)*1.5+.045;
@@ -721,6 +723,7 @@ void main(){
   vec3 envF=f0+(max(vec3(1.-rough),f0)-f0)*pow(1.-ndv,5.);
   vec3 reflection=env*envF*(.22+.95*m)*(1.-rough*.62)*max(.28,uAmbient);
   float rimLight=pow(1.-ndv,2.4)*max(dot(n,fillDir),0.)*(.06+.13*m);
+  if(uVacuum.w>0.){amb=base*(1.-m)*.96*uVacuum.rgb*clamp(uAmbient,0.,1.)*1.45;reflection=env*envF*(.22+.95*m)*(1.-rough*.62)*clamp(uAmbient,0.,1.)*1.45;rimLight=0.;}
   // Analytic sky fill is deliberately reduced for ice cave surfaces. The
   // raster pass has no indirect visibility, transmission or local shadows;
   // treating the enclosing ice as exposed sky washed out its depth.
@@ -825,9 +828,9 @@ precision highp float;
 in vec2 vUV;
 out vec4 fragColor;
 uniform vec3 uForward,uRight,uUp,uSun,uSunColor,uSkyTop,uHorizon;
-uniform vec4 uCloudA,uCloudB;
+uniform vec4 uCloudA,uCloudB,uVacuum;
 uniform float uToneShadows,uToneHighlights;
-uniform float uAspect,uTanHalf,uExposure,uIntensity,uAmbient;
+uniform float uAspect,uTanHalf,uExposure,uIntensity,uAmbient,uVacuumSunCos;
 uniform int uSkyParity;
 vec3 linearize(vec3 c){return pow(max(c,vec3(0.)),vec3(2.2));}
 float cirrusHash(vec2 x){
@@ -895,6 +898,7 @@ void main(){
   float solar=(.16*pow(a,20.)+.48*pow(a,150.)+.90*pow(a,1000.)+smoothstep(.999982,.999993,a)*5.5*(1.-opacity*.75))*uCloudB.w;
   x=(radiance+uSunColor*solar*clamp(uIntensity*.99,0.,8.))*uExposure;
  }
+ if(uVacuum.w>0.){float disk=(uVacuumSunCos<1.&&a>=uVacuumSunCos)?1.:0.;x=(uVacuum.rgb+uSunColor*max(0.,uIntensity)*2.2*disk)*uExposure;}
  if(uToneShadows>0.||uToneHighlights>0.)x=dynamicTone(max(x,vec3(0.)),uToneShadows,uToneHighlights);
  else x=clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);
  fragColor=vec4(pow(x,vec3(1./2.2)),1.);
@@ -1048,6 +1052,7 @@ export class Renderer {
   this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:shadowSize};
   this._shadow(shadowSize);
   const objects=frame.objects||[],camera=frame.camera||{},env=frame.environment||{},sun=frame.sun||{};
+  const vacuum=vacuumUniforms(env,sun);
   const eye=vec(camera.eye,[6,4,8]),target=vec(camera.target,zero);
   const light=norm(vec(sun.direction,[.7,1,.4]));
   const sunColor=srgb(sun.color,[1,.86,.67]),skyTop=srgb(env.skyTop,[.14,.28,.46]),horizon=srgb(env.skyHorizon,[.64,.70,.77]);
@@ -1085,14 +1090,15 @@ export class Renderer {
   g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.disable(g.DEPTH_TEST);g.depthMask(false);g.disable(g.CULL_FACE);g.useProgram(this.sky.p);
   for(const [name,value] of Object.entries({uForward:forward,uRight:right,uUp:up,uSun:light,uSunColor:sunColor,uSkyTop:skyTop,uHorizon:horizon}))this._u(this.sky,name,'v',value);
   for(const [name,value] of Object.entries({uAspect:aspect,uTanHalf:Math.tan(fov/2),uExposure:exposure,uIntensity:intensity}))this._u(this.sky,name,'f',value);
+  this._u(this.sky,'uVacuum','v4',vacuum.rgba);this._u(this.sky,'uVacuumSunCos','f',vacuum.cosRadius);
   const clouds=cloudUniforms(env,frame.time);this._u(this.sky,'uCloudA','v4',clouds.a);this._u(this.sky,'uCloudB','v4',clouds.b);const tone=toneMapUniforms(env);this._u(this.sky,'uToneShadows','f',tone.shadows);this._u(this.sky,'uToneHighlights','f',tone.highlights);this._u(this.sky,'uSkyParity','i',env.rasterSkyMode==='physical-approx'?1:0);this._u(this.sky,'uAmbient','f',ambient);
   g.bindVertexArray(this.skyVAO);g.drawArrays(g.TRIANGLES,0,3);this.stats.drawCalls++;
   g.depthMask(true);g.enable(g.DEPTH_TEST);g.useProgram(this.program.p);
-  const p=this.program;this._u(p,'uVP','m',vp);this._u(p,'uLightVP','m',lightVP);this._u(p,'uCloudA','v4',clouds.a);this._u(p,'uCloudB','v4',clouds.b);this._u(p,'uToneShadows','f',tone.shadows);this._u(p,'uToneHighlights','f',tone.highlights);
+  const p=this.program;this._u(p,'uVacuum','v4',vacuum.rgba);this._u(p,'uVP','m',vp);this._u(p,'uLightVP','m',lightVP);this._u(p,'uCloudA','v4',clouds.a);this._u(p,'uCloudB','v4',clouds.b);this._u(p,'uToneShadows','f',tone.shadows);this._u(p,'uToneHighlights','f',tone.highlights);
   for(const [name,value] of Object.entries({uEye:eye,uLight:light,uSunColor:sunColor,uFogColor:fogColor,uHorizon:horizon,uSkyTop:skyTop,uResolution:[this.canvas.width,this.canvas.height,0]}))this._u(p,name,'v',value);
-  for(const [name,value] of Object.entries({uShadowTexel:1/Math.max(1,this.shadowSize),uSunIntensity:intensity,uAmbient:ambient,uFogDensity:finite(env.fogDensity,.014),uExposure:exposure}))this._u(p,name,'f',value);
+  for(const [name,value] of Object.entries({uShadowTexel:1/Math.max(1,this.shadowSize),uSunIntensity:intensity,uAmbient:ambient,uFogDensity:vacuum.rgba[3]?0:finite(env.fogDensity,.014),uExposure:exposure}))this._u(p,name,'f',value);
   this._u(p,'uLightingParity','i',env.rasterLightingMode==='physical-approx'?1:0);
-  this._u(p,'uSunDiskTangent','f',Number.isFinite(sun.angularRadius)?Math.tan(Math.max(0,Math.min(.6,sun.angularRadius))):0);this._u(p,'uShadowDepthToUv','f',(rad*5-.1)/Math.max(1e-5,rad*2));
+  this._u(p,'uSunDiskTangent','f',vacuum.rgba[3]?Math.tan(vacuum.angularRadius):Number.isFinite(sun.angularRadius)?Math.tan(Math.max(0,Math.min(.6,sun.angularRadius))):0);this._u(p,'uShadowDepthToUv','f',(rad*5-.1)/Math.max(1e-5,rad*2));
   this._u(p,'uFogParity','i',env.rasterFogMode==='physical-approx'?1:0);this._u(p,'uPointParity','i',env.rasterPointMode==='physical-approx'?1:0);
   const localLights=rasterPointLights(frame.lights);
   this._u(p,'uPointCount','i',localLights.length);

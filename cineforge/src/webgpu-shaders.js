@@ -823,6 +823,15 @@ fn cirrusOpacity(d:vec3f)->f32{
 fn stormField(q0:vec2f,fp:f32)->f32{let warp=vec2f(cirrusNoise(q0*.67+vec2f(4.7,1.3)),cirrusNoise(q0*.67+vec2f(-3.1,7.2)))-vec2f(.5);let q=q0+warp*1.1;return .48*cirrusNoise(q)+.29*mix(.5,cirrusNoise(q*2.03+vec2f(2.7,-1.7)),band(2.03,fp))+.16*mix(.5,cirrusNoise(q*4.07+vec2f(-5.3,1.4)),band(4.07,fp))+.07*mix(.5,cirrusNoise(q*8.15+vec2f(3.2,9.1)),band(8.15,fp));}
 fn stormSky(d:vec3f,sunDir:vec3f,sunColor:vec3f,top:vec3f,horizon:vec3f,cloudA:vec4f,cloudB:vec4f,angular:f32)->vec3f{let y=max(d.y,0.);let a=max(dot(d,sunDir),0.);var sky=mix(horizon*.30,mix(horizon,top,pow(y,.45)),smoothstep(-.2,0.,d.y));let opening=pow(a,14.)*exp(-3.5*y)*clamp(cloudB.w,0.,1.);let warm=mix(horizon,vec3f(.39,.30,.21),.8);sky=mix(sky,warm,opening*.85);if(d.y<=0.||cloudA.x<=0.){return sky;}let denom=max(.14,y+.09);let elev=abs(cloudA.z);let scale=elev*cloudA.y*1.7;let axis=vec2f(cos(cloudB.z),sin(cloudB.z));let side=vec2f(-axis.y,axis.x);let q=vec2f(dot(d.xz,axis),dot(d.xz,side))*scale/denom*vec2f(.82,1.24)+cloudB.xy;let fp=angular*scale*1.24/(denom*denom);var litDir=vec2f(dot(sunDir.xz,axis),dot(sunDir.xz,side));litDir*=inverseSqrt(max(dot(litDir,litDir),.05));let q2=q*.57+vec2f(6.7,-3.3);let f2=stormField(q2,fp*.57);let f1=stormField(q,fp);let threshold=mix(.76,.30,cloudA.x)+.20*opening;let mask2=smoothstep(threshold-.12,threshold+.10,f2)*smoothstep(0.,.16,cloudA.x);let mask1=smoothstep(threshold-.065,threshold+.11,f1)*smoothstep(0.,.16,cloudA.x);let shade2=clamp(.5+(cirrusNoise(q2+litDir*.42)-cirrusNoise(q2))*.95,0.,1.);let shade1=clamp(.5+(cirrusNoise(q+litDir*.45)-cirrusNoise(q))*1.45,0.,1.);let p2=clamp((f2-threshold+.08)/.32,0.,1.);let p1=clamp((f1-threshold+.08)/.32,0.,1.);let dark=mix(vec3f(.024,.033,.044),top*.25,.45);let light=mix(vec3f(.125,.151,.184),horizon*.30,.32);var c2=mix(dark,light,clamp(.68-.55*p2+.40*shade2,0.,1.));var c1=mix(dark,light,clamp(.60-.65*p1+.58*shade1,0.,1.));c2=mix(c2,warm,opening*(1.-p2)*.40);c1=mix(c1,warm,opening*(1.-p1)*.52);let fade=smoothstep(.008,.10,y);let clouded=mix(mix(sky,c2,mask2*.76*fade),c1,mask1*.96*fade);let haze=cloudA.w*exp(-7.*y);return mix(clouded,horizon*.72,haze*.42);}
 fn sky(d: vec3f,primary:bool) -> vec3f {
+  // Explicit vacuum: no atmospheric halo, terrestrial bounce or duplicate
+  // sun via secondary sky rays (the direct BRDF already samples the disk).
+  if(p.pointLights[4].color.w>0.0){
+    let radiance=vec3f(p.pointLights[5].color.w,p.pointLights[6].color.w,p.pointLights[7].color.w);
+    if(!primary){return radiance*p.misc.x;}
+    let tangent=p.pointLights[3].color.w;
+    let disk=tangent>0.0 && dot(d,p.sun.xyz)>=inverseSqrt(1.0+tangent*tangent);
+    return radiance+select(vec3f(0.0),p.sunColor.xyz*p.sun.w,disk);
+  }
   let t=pow(clamp(d.y,0.0,1.0),0.45);
   let upper=mix(p.skyHorizon.xyz,p.skyTop.xyz,t);
   let lower=p.skyHorizon.xyz*0.30;

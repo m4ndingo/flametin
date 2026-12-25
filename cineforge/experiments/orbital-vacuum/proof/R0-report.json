@@ -1,0 +1,73 @@
+{
+  "traversal": "stack-bvh",
+  "traversalDetail": "stack-near-first",
+  "tileSize": null,
+  "tilesPerSample": 1,
+  "tileBatch": 1,
+  "postTileBatch": 1,
+  "computeWaits": 16,
+  "postPasses": 2,
+  "geometryProbe": {
+    "pixelCount": 144,
+    "expectedHitPixels": 28,
+    "gpuHitPixels": 28,
+    "matches": 144
+  },
+  "backend": "wgpu-native (not web browser)",
+  "adapter": {
+    "vendor": "",
+    "architecture": "",
+    "device": "llvmpipe (LLVM 19.1.7, 256 bits)",
+    "description": "4.5 (Core Profile) Mesa 25.0.7-2+deb13u1",
+    "stackgroup_min_size": 4,
+    "stackgroup_max_size": 128,
+    "vendor_id": 65541,
+    "device_id": 0,
+    "adapter_type": "CPU",
+    "backend_type": "OpenGL"
+  },
+  "film": "vacuum-legacy",
+  "time": 0.0,
+  "resolution": [
+    640,
+    360
+  ],
+  "samples": 16,
+  "scene": {
+    "triangleCount": 5964,
+    "nodeCount": 2575,
+    "materialCount": 2,
+    "buildMs": 37.1204029999999,
+    "animation": false,
+    "updateMs": null,
+    "parameterMode": "A",
+    "parameterKey": "[]"
+  },
+  "pack_seconds": 2.937519133999558,
+  "sample_seconds": [
+    29.291573244000574,
+    0.10252338699956454,
+    0.08430970799963688,
+    0.0955108130001463,
+    0.07262990700019145,
+    0.08027194399983273,
+    0.06834881099985068,
+    1.7100553919999584,
+    0.06605063000006339,
+    0.08462811300069006,
+    0.0632789880000928,
+    0.13245667699993646,
+    0.11294974599968555,
+    0.10782109400042827,
+    0.07939447299941094,
+    0.1215584020001188
+  ],
+  "presentation_batch": 8,
+  "finite_accum": true,
+  "accum_sha256": "92db39e694f4dfa78044b7b196922cab41e1ce52d4fcb60ff4c8e39fd531b2bd",
+  "exact_sample_count": true,
+  "hit_fraction": 0.18783854166666666,
+  "image_std": 48.15070114398136,
+  "image": "frame.png",
+  "physical_gpu_user_verified": false
+}

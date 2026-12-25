@@ -1,0 +1,91 @@
+{
+  "traversal": "threaded-compat",
+  "traversalDetail": "directional-xz-ropes",
+  "tileSize": 32,
+  "tilesPerSample": 40,
+  "tileBatch": 2,
+  "postTileBatch": 1,
+  "computeWaits": 20,
+  "postPasses": 40,
+  "geometryProbe": {
+    "pixelCount": 144,
+    "expectedHitPixels": 28,
+    "gpuHitPixels": 28,
+    "matches": 144,
+    "compactMatches": 144
+  },
+  "backend": "wgpu-native (not web browser)",
+  "adapter": {
+    "vendor": "",
+    "architecture": "",
+    "device": "llvmpipe (LLVM 19.1.7, 256 bits)",
+    "description": "4.5 (Core Profile) Mesa 25.0.7-2+deb13u1",
+    "stackgroup_min_size": 4,
+    "stackgroup_max_size": 128,
+    "vendor_id": 65541,
+    "device_id": 0,
+    "adapter_type": "CPU",
+    "backend_type": "OpenGL"
+  },
+  "film": "vacuum-opt-in",
+  "time": 0.0,
+  "resolution": [
+    256,
+    144
+  ],
+  "samples": 1,
+  "scene": {
+    "triangleCount": 5964,
+    "nodeCount": 2575,
+    "materialCount": 2,
+    "buildMs": 38.808892000000014,
+    "animation": false,
+    "updateMs": null,
+    "parameterMode": "A",
+    "parameterKey": "[]"
+  },
+  "pack_seconds": 3.1719099860001734,
+  "sample_seconds": [
+    29.26149122300012
+  ],
+  "presentation_batch": 1,
+  "finite_accum": true,
+  "accum_sha256": "3efbf9cd560535ccddb64e1340cfb4cebc8eae69bbcc500c0fd6ae2111514b14",
+  "exact_sample_count": true,
+  "hit_fraction": 0.1886935763888889,
+  "image_std": 48.24873130894696,
+  "image": "frame.png",
+  "physical_gpu_user_verified": false,
+  "diagnostics": {
+    "auxLayers": 6,
+    "guidesShape": [
+      144,
+      256,
+      4
+    ],
+    "auxShape": [
+      6,
+      144,
+      256,
+      4
+    ],
+    "finite": true,
+    "guides": "guides.bin",
+    "aux": "aux.bin",
+    "radiance": "radiance.bin",
+    "encoding": "little-endian float32, row-major, layer-major aux",
+    "auxSha256": "4a2f30639c3fb0dad0b6ddb32a3f99de4a3abc16a308248e70b2bb8716225f50",
+    "hitPixels": 6956,
+    "missPixels": 29908,
+    "layers": [
+      "albedo RGB / luminance moment",
+      "shading normal XYZ / roughness",
+      "metallic / material kind / ray count / triangle tests",
+      "direct RGB / node tests",
+      "indirect RGB / 0",
+      "remaining RGB / primary direct specular luminance"
+    ],
+    "radianceSumMaxAbsError": 5.960464477539063e-08,
+    "specularExcessMax": 0.0
+  }
+}

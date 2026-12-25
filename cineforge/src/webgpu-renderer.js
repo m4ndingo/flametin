@@ -1,6 +1,7 @@
 import { buildGpuScene } from './gpu-scene.js';
 import {cloudUniforms} from './clouds.js';
 import {toneMapUniforms} from './tone-map.js';
+import {vacuumUniforms} from './vacuum.js';
 import {validatePointLights,MAX_POINT_LIGHTS} from './engine.js';
 import { traceWGSL, traceCompatibilityWGSL, traceDirectionalCompatibilityWGSL, presentWGSL } from './webgpu-shaders.js';
 import {buildBvhEscapes,buildBvhDirectionalEscapes,chooseGpuTraversal,probePackedScene,probePixels,cameraProbeKey} from './gpu-compat.js';
@@ -62,6 +63,9 @@ export function packGpuParams(frame,width,height,nodeCount){
     p[71]=Math.min(1,Math.max(0,finite(env.reconstructionDetail,0)));
     // Directional disk tangent, 0 retains old .013; -1 is explicit zero radius.
     if(Number.isFinite(sun.angularRadius))p[79]=sun.angularRadius<=0?-1:Math.tan(Math.min(.6,sun.angularRadius));
+    // Vacuum consumes only remaining color.w padding of light slots 4..7.
+    const vacuum=vacuumUniforms(env,sun);
+    if(vacuum.rgba[3]){p[87]=1;p[95]=vacuum.rgba[0];p[103]=vacuum.rgba[1];p[111]=vacuum.rgba[2];p[35]=0;p[40]=Math.max(0,Math.min(1,finite(env.ambient,.38)))*1.45;p[79]=vacuum.angularRadius>0?Math.tan(vacuum.angularRadius):-1;}
     return {f32:p,u32:u};
   }
 

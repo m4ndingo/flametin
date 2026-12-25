@@ -36,6 +36,10 @@ node scripts/register_project.mjs --module estacion-orbital.js --port 8000
 
 Sustituye el módulo/puerto si corresponde. Recarga el navegador. El control de calidad de imagen también es obligatorio: compara P y R, conserva contraste, color y detalle, y diagnostica antes de cambiar luces o exposición. `scripts/image_quality_review.py` genera una hoja y un informe regional auditable, con o sin referencia, sin asignar puntuaciones de calidad falsas.
 
+## Escenas orbitales
+
+La opción `environment.vacuum: {}` elimina el relleno terrestre implícito, la niebla y el halo atmosférico en P y R. Mira [capacidades, pruebas y límites orbitales](./docs/orbital-capabilities.md). Aún no incluye nubes volumétricas ni una atmósfera planetaria real.
+
 ## Qué incluye
 
 - `src/`: API de escena, geometría procedural, materiales, preview WebGL2, render físico experimental WebGPU, comparación A/B y diagnósticos.
@@ -53,4 +57,4 @@ Python wgpu, Blender/Cycles, ffmpeg y Playwright son opcionales para flujos offl
 
 **Límites:** el agente genera código, no el motor automáticamente a partir de texto. El render físico está en desarrollo; el rendimiento depende del hardware, la escena y la calidad. El repositorio público es código y ejemplos: no contiene el archivo privado, fotos de referencia o vídeos históricos; algunas pruebas de comparación/clip están disponibles solo al renderizarlas nuevamente.
 
-Versión 0.5.36.
+Versión 0.5.38.

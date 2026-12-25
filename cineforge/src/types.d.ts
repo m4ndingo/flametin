@@ -73,6 +73,8 @@ export interface Environment {
   rasterSkyMode?: "legacy" | "physical-approx";
   rasterFogMode?: "legacy" | "physical-approx";
   rasterPointMode?: "legacy" | "physical-approx";
+  /** Opt-in vacuum: constant linear RGB radiance, no terrestrial fill, global fog or halo. Default black. */
+  vacuum?: {radiance?: Vec3};
   /** Optional directional cirrus field (procedural, no image textures). */
   clouds?: {mode?:"cirrus"|"storm";enabled?:boolean;coverage?:number;scale?:number;elevation?:number;wind?:readonly [number,number];haze?:number;azimuth?:number;sunDisk?:number};
 }

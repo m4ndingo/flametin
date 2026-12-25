@@ -72,7 +72,7 @@ def color(c,default):
 def render(frame,meshes,programs,target,width,height,size,pcf=2):
  p,depth,sky,skyvao=programs;tex,fbo=target;camera=frame['camera'];env=frame['environment'];sun=frame['sun']
  eye=camera['eye'];light=frame['light'];suncolor=color(sun.get('color'),[1,.86,.67]);top=color(env.get('skyTop'),[.14,.28,.46]);horizon=color(env.get('skyHorizon'),[.64,.7,.77])
- intensity=sun.get('intensity',3);exposure=env.get('exposure',1.05)
+ intensity=sun.get('intensity',3);exposure=env.get('exposure',1.05);vacuum=frame.get('vacuumUniforms',{'rgba':[0,0,0,0],'angularRadius':0,'cosRadius':1})
  # Shadow pass.
  G('BindFramebuffer',None,U,U)(0x8d40,fbo);G('Viewport',None,I,I,I,I)(0,0,size,size)
  G('Enable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0b44);G('ColorMask',None,*([C.c_ubyte]*4))(0,0,0,0);G('Clear',None,U)(0x100)
@@ -84,17 +84,18 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
  G('BindFramebuffer',None,U,U)(0x8d40,0);G('Viewport',None,I,I,I,I)(0,0,width,height);G('Clear',None,U)(0x4100)
  G('Disable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(0)
  G('UseProgram',None,U)(sky)
+ uniform(sky,'uVacuum',vacuum['rgba'],'v4');uniform(sky,'uVacuumSunCos',vacuum['cosRadius'])
  for k,v in dict(uForward=frame['forward'],uRight=frame['right'],uUp=frame['up'],uSun=light,uSunColor=suncolor,uSkyTop=top,uHorizon=horizon).items():uniform(sky,k,v,'v')
  import math
  for k,v in dict(uAspect=frame['aspect'],uTanHalf=math.tan(frame['fov']/2),uExposure=exposure,uIntensity=intensity).items():uniform(sky,k,v)
  clouds=frame.get('cloudUniforms',{'a':[0,0,0,0],'b':[0,0,0,0]});uniform(sky,'uCloudA',clouds['a'],'v4');uniform(sky,'uCloudB',clouds['b'],'v4');tone=frame.get('toneMapUniforms',{'shadows':0,'highlights':0});uniform(sky,'uToneShadows',tone['shadows']);uniform(sky,'uToneHighlights',tone['highlights']);uniform(sky,'uSkyParity',int(env.get('rasterSkyMode')=='physical-approx'),'i');uniform(sky,'uAmbient',env.get('ambient',.7))
  G('BindVertexArray',None,U)(skyvao);G('DrawArrays',None,U,I,I)(4,0,3)
  G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71);G('UseProgram',None,U)(p)
- uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
+ uniform(p,'uVacuum',vacuum['rgba'],'v4');uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
  for k,v in dict(uEye=eye,uLight=light,uSunColor=suncolor,uFogColor=color(env.get('fogColor'),horizon),uHorizon=horizon,uSkyTop=top,uResolution=[width,height,0]).items():uniform(p,k,v,'v')
- for k,v in dict(uShadowTexel=1/size,uSunIntensity=intensity,uAmbient=env.get('ambient',.7),uFogDensity=env.get('fogDensity',.014),uExposure=exposure).items():uniform(p,k,v)
+ for k,v in dict(uShadowTexel=1/size,uSunIntensity=intensity,uAmbient=env.get('ambient',.7),uFogDensity=0 if vacuum['rgba'][3] else env.get('fogDensity',.014),uExposure=exposure).items():uniform(p,k,v)
  uniform(p,'uLightingParity',int(env.get('rasterLightingMode')=='physical-approx'),'i')
- uniform(p,'uSunDiskTangent',math.tan(max(0,min(.6,sun.get('angularRadius',0)))));rad=frame.get('shadowRadius',8);uniform(p,'uShadowDepthToUv',(5*rad-.1)/max(1e-5,2*rad))
+ uniform(p,'uSunDiskTangent',math.tan(vacuum['angularRadius'] if vacuum['rgba'][3] else max(0,min(.6,sun.get('angularRadius',0)))));rad=frame.get('shadowRadius',8);uniform(p,'uShadowDepthToUv',(5*rad-.1)/max(1e-5,2*rad))
  uniform(p,'uFogParity',int(env.get('rasterFogMode')=='physical-approx'),'i');uniform(p,'uPointParity',int(env.get('rasterPointMode')=='physical-approx'),'i')
  lights=frame.get('lights',[])[:8];uniform(p,'uPointCount',len(lights),'i')
  for i,local in enumerate(lights):

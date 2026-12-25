@@ -43,6 +43,8 @@ Make a neutral frontal or matched-camera render first (same scale/pose and simpl
 
 Acceptance gate: the final result must retain the distinctive visible features, shape, relative dimensions, color palette and pose to a recognizable degree. It must not be approved because it is beautiful, has a high aesthetic score, or passes engine tests. If the identity is still recognizably wrong, keep it as a draft, report the exact mismatches and continue within the requested budget. If the user asks for an exact match and the reference is too ambiguous, ask a focused question or request an additional view instead of inventing major identity details. This is automatic and does not need to be included in the user's prompt.
 
+For orbital/airless scenes, use the actual supported vacuum environment profile (see `docs/orbital-capabilities.md`), not just an artificially dark terrestrial sky. Keep planet surface, atmosphere, volumetric clouds, lighting and contact independently reviewable; report missing engine capabilities honestly rather than disguising them with opaque rings or flat color patches.
+
 ## Locate the engine and make a plan
 
 - From the project containing this skill, read its `README.md`, `src/types.d.ts`, `src/engine.js`, and `examples/films.js`. If installed outside the project, find the actual Cineforge checkout first; do not generate against invented APIs or install an unrelated engine.

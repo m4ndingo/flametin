@@ -1,0 +1,500 @@
+{
+  "status": "reviewed_partial",
+  "pose_note": "Same two spheres, camera, black authored sky and sun; only opt-in vacuum mode changes. R16, P native GLES llvmpipe. No photo F.",
+  "reference_geometry_truth": false,
+  "sources": {
+    "P0": {
+      "file": "vacuum-legacy.png",
+      "sha256": "8a236d4522326e58f23febca59d1cc7ef379849620ffed777a32c6c9a49bf33c",
+      "size": [
+        640,
+        360
+      ]
+    },
+    "R0": {
+      "file": "frame.png",
+      "sha256": "aab59339071a8dfc28875468ed5a701a54bd648ba5e9ff5f55a4804b37e0fdef",
+      "size": [
+        640,
+        360
+      ]
+    },
+    "P": {
+      "file": "vacuum-opt-in.png",
+      "sha256": "fda304f69ba96aa1d3ad134911e2109a75db66d8a5c1bd028b7b89629fb72bfd",
+      "size": [
+        640,
+        360
+      ]
+    },
+    "R": {
+      "file": "frame.png",
+      "sha256": "9668e293ad6952f20624b5f403519548ee780bda2c881bff147699b2ba0bb726",
+      "size": [
+        640,
+        360
+      ]
+    }
+  },
+  "regions": [
+    {
+      "label": "Full image",
+      "box": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            640,
+            360
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0,
+            0.0,
+            0.0,
+            0.60985,
+            0.79752
+          ],
+          "contrast_p95_p5": 0.60985,
+          "dark_fraction": 0.82646,
+          "bright_fraction": 0.00068,
+          "any_channel_near_white_fraction": 0.0005,
+          "mean_saturation": 0.01914,
+          "median_saturation": 0.0
+        },
+        "R0": {
+          "size": [
+            640,
+            360
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0,
+            0.0,
+            0.0,
+            0.602,
+            0.79134
+          ],
+          "contrast_p95_p5": 0.602,
+          "dark_fraction": 0.82219,
+          "bright_fraction": 0.00069,
+          "any_channel_near_white_fraction": 0.00052,
+          "mean_saturation": 0.01621,
+          "median_saturation": 0.0
+        },
+        "P": {
+          "size": [
+            640,
+            360
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0,
+            0.0,
+            0.0,
+            0.60985,
+            0.79554
+          ],
+          "contrast_p95_p5": 0.60985,
+          "dark_fraction": 0.86212,
+          "bright_fraction": 0.00066,
+          "any_channel_near_white_fraction": 0.0005,
+          "mean_saturation": 0.00691,
+          "median_saturation": 0.0
+        },
+        "R": {
+          "size": [
+            640,
+            360
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0,
+            0.0,
+            0.0,
+            0.59808,
+            0.7877
+          ],
+          "contrast_p95_p5": 0.59808,
+          "dark_fraction": 0.82359,
+          "bright_fraction": 0.00069,
+          "any_channel_near_white_fraction": 0.00051,
+          "mean_saturation": 0.01644,
+          "median_saturation": 0.0
+        }
+      }
+    },
+    {
+      "label": "Matte shadow",
+      "box": [
+        0.363,
+        0.465,
+        0.425,
+        0.61
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            40,
+            53
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.01148,
+            0.01148,
+            0.01176,
+            0.27413,
+            0.39086
+          ],
+          "contrast_p95_p5": 0.26265,
+          "dark_fraction": 0.75849,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.10397,
+          "median_saturation": 0.06667
+        },
+        "R0": {
+          "size": [
+            40,
+            53
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0165,
+            0.02381,
+            0.07032,
+            0.27706,
+            0.38891
+          ],
+          "contrast_p95_p5": 0.25325,
+          "dark_fraction": 0.03208,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.15604,
+          "median_saturation": 0.16667
+        },
+        "P": {
+          "size": [
+            40,
+            53
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0,
+            0.0,
+            0.0,
+            0.27412,
+            0.39033
+          ],
+          "contrast_p95_p5": 0.27412,
+          "dark_fraction": 0.84009,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.01394,
+          "median_saturation": 0.0
+        },
+        "R": {
+          "size": [
+            40,
+            53
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0079,
+            0.01569,
+            0.06949,
+            0.27314,
+            0.38557
+          ],
+          "contrast_p95_p5": 0.25745,
+          "dark_fraction": 0.09104,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.15616,
+          "median_saturation": 0.17391
+        }
+      }
+    },
+    {
+      "label": "Metal lower reflection",
+      "box": [
+        0.599,
+        0.525,
+        0.68,
+        0.647
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            53,
+            44
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.14283,
+            0.14675,
+            0.17,
+            0.2154,
+            0.23988
+          ],
+          "contrast_p95_p5": 0.06865,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.12601,
+          "median_saturation": 0.13636
+        },
+        "R0": {
+          "size": [
+            53,
+            44
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.01292,
+            0.03137,
+            0.07142,
+            0.54662,
+            0.60544
+          ],
+          "contrast_p95_p5": 0.51524,
+          "dark_fraction": 0.01844,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.06154,
+          "median_saturation": 0.05
+        },
+        "P": {
+          "size": [
+            53,
+            44
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.0,
+            0.01961,
+            0.05966,
+            0.11536,
+            0.14331
+          ],
+          "contrast_p95_p5": 0.09575,
+          "dark_fraction": 0.05232,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.04363,
+          "median_saturation": 0.05
+        },
+        "R": {
+          "size": [
+            53,
+            44
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.01205,
+            0.03137,
+            0.07087,
+            0.54381,
+            0.60152
+          ],
+          "contrast_p95_p5": 0.51244,
+          "dark_fraction": 0.0193,
+          "bright_fraction": 0.0,
+          "any_channel_near_white_fraction": 0.0,
+          "mean_saturation": 0.06186,
+          "median_saturation": 0.05263
+        }
+      }
+    },
+    {
+      "label": "Metal highlight",
+      "box": [
+        0.6,
+        0.4,
+        0.65,
+        0.48
+      ],
+      "metrics": {
+        "P0": {
+          "size": [
+            32,
+            29
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.25297,
+            0.28434,
+            0.74052,
+            1.0,
+            1.0
+          ],
+          "contrast_p95_p5": 0.71566,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.1681,
+          "any_channel_near_white_fraction": 0.12392,
+          "mean_saturation": 0.04032,
+          "median_saturation": 0.04145
+        },
+        "R0": {
+          "size": [
+            32,
+            29
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.1956,
+            0.24185,
+            0.74976,
+            1.0,
+            1.0
+          ],
+          "contrast_p95_p5": 0.75815,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.17134,
+          "any_channel_near_white_fraction": 0.12931,
+          "mean_saturation": 0.03815,
+          "median_saturation": 0.04082
+        },
+        "P": {
+          "size": [
+            32,
+            29
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.19267,
+            0.23401,
+            0.73113,
+            1.0,
+            1.0
+          ],
+          "contrast_p95_p5": 0.76599,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.16487,
+          "any_channel_near_white_fraction": 0.12392,
+          "mean_saturation": 0.03719,
+          "median_saturation": 0.04113
+        },
+        "R": {
+          "size": [
+            32,
+            29
+          ],
+          "luma_p1_p5_p50_p95_p99": [
+            0.19161,
+            0.23209,
+            0.73113,
+            1.0,
+            1.0
+          ],
+          "contrast_p95_p5": 0.76791,
+          "dark_fraction": 0.0,
+          "bright_fraction": 0.17134,
+          "any_channel_near_white_fraction": 0.12716,
+          "mean_saturation": 0.03869,
+          "median_saturation": 0.04124
+        }
+      }
+    }
+  ],
+  "review": {
+    "exposure_highlight_rolloff": {
+      "status": "pass",
+      "observation": "Same exposure/tonemap; bright direct hotspot retained without raising all shadow pixels.",
+      "action": ""
+    },
+    "shadow_legibility": {
+      "status": "partial",
+      "observation": "P removes fake fill; R retains physical bounce from the support and can see more shadow detail. P does not simulate indirect bounce.",
+      "action": ""
+    },
+    "local_contrast_volume": {
+      "status": "pass",
+      "observation": "Artificial brown lower metal reflection has been removed; physical R still shows the support reflection.",
+      "action": ""
+    },
+    "color_identity": {
+      "status": "pass",
+      "observation": "Unchanged material and illumination; neutral metal loses warm skin-like cast.",
+      "action": ""
+    },
+    "material_response": {
+      "status": "pass",
+      "observation": "Two materials preserved; matte/metal distinct.",
+      "action": ""
+    },
+    "microdetail_edges_noise": {
+      "status": "partial",
+      "observation": "R16 has some stochastic grain on indirect shadow, P/R share 5964 triangles; no final cinematic-quality claim.",
+      "action": ""
+    },
+    "P_R_consistency": {
+      "status": "partial",
+      "observation": "Metal lower reflection median P/R luma .170/.071 -> .060/.071; slight direct light hit difference; shape and reflection from adjacent object remain R-only.",
+      "action": ""
+    }
+  },
+  "note": "Display RGB measurements only: not a quality score, physical ground truth or F pixel correspondence. Intentional blacks/highlights are not automatic failures. Inspect actual sources and complete review before approval.",
+  "legacy_ALTA_exact": {
+    "P_png": true,
+    "R_png": true,
+    "R_accum": true
+  },
+  "geometryProbe": {
+    "R0": {
+      "pixelCount": 144,
+      "expectedHitPixels": 28,
+      "gpuHitPixels": 28,
+      "matches": 144
+    },
+    "R1": {
+      "pixelCount": 144,
+      "expectedHitPixels": 28,
+      "gpuHitPixels": 28,
+      "matches": 144
+    }
+  },
+  "compatibility": {
+    "native_directional_tiled": true,
+    "resolution": [
+      256,
+      144
+    ],
+    "samples": 1,
+    "geometryProbe": {
+      "pixelCount": 144,
+      "expectedHitPixels": 28,
+      "gpuHitPixels": 28,
+      "matches": 144,
+      "compactMatches": 144
+    },
+    "finite_AOV": true,
+    "not_mobile_benchmark": true
+  },
+  "visible_sun_test": {
+    "P": {
+      "resolution": [
+        384,
+        216
+      ],
+      "upper_sky_bright_pixels": 759,
+      "ordinary_sky_corner_RGB": [
+        0,
+        0,
+        0
+      ],
+      "disk_center_RGB": [
+        251,
+        250,
+        250
+      ]
+    },
+    "R": {
+      "resolution": [
+        384,
+        216
+      ],
+      "upper_sky_bright_pixels": 760,
+      "ordinary_sky_corner_RGB": [
+        0,
+        0,
+        0
+      ],
+      "disk_center_RGB": [
+        250,
+        250,
+        250
+      ]
+    },
+    "note": "Authored .045 rad sun enlarged only for the test. Actual screen-space disk matches in native raster and physical 1-spp sky. No atmospheric halo. Not lens bloom."
+  }
+}
