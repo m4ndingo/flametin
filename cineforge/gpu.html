@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090c12">
+  <title>CineForge · Mi GPU</title>
+  <link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./gpu.css">
+  <script type="module" src="./src/gpu-player.js"></script>
+</head>
+<body>
+  <main class="app gpu-app">
+    <header class="masthead">
+      <a class="brand" id="gpu-brand-link" href="./index.html" aria-label="Volver a CineForge"><span class="logo">◈</span><span>CINEFORGE<small>PROCEDURAL CINEMA · 0.5.36 · MI GPU</small></span></a>
+      <div class="header-actions"><a class="gpu-link" id="gpu-research-nav" href="./research.html">Estudios · 100 escenas</a><a class="back-link" id="gpu-back-link" href="./index.html">← Volver a este proyecto</a></div>
+    </header>
+    <section class="gpu-intro">
+      <div><p class="eyebrow">MOTOR LOCAL / WEBGPU</p><h1>Tu dispositivo, tu render.</h1><p class="description">Render progresivo de geometría procedural mediante WebGPU. Cada muestra se calcula en el dispositivo donde abres esta página. No se envían fotogramas a un servidor.</p></div>
+      <span class="chip" id="gpu-compat" aria-live="polite">Comprobando API…</span>
+    </section>
+    <section class="gpu-layout">
+      <div class="gpu-main">
+        <div class="theater gpu-theater">
+          <div class="gpu-viewport">
+            <canvas id="gpu-live-canvas" width="640" height="360" aria-label="Vista previa 3D rasterizada en directo" hidden></canvas>
+            <canvas id="gpu-live-physical-canvas" width="640" height="360" aria-label="Prueba de luz física WebGPU a baja resolución" hidden></canvas>
+            <canvas id="gpu-canvas" width="640" height="360" aria-label="Fotograma procedural WebGPU" hidden></canvas>
+            <img id="gpu-preview-still" alt="Último fotograma conservado mientras se prepara el render" hidden>
+            <div class="empty-stage" id="gpu-empty"><span class="empty-icon">◈</span><strong>Render bajo demanda</strong><p>Elige escena, resolución y muestras. Pulsa Iniciar para usar el adaptador local.</p></div>
+            <div class="ab-wipe" id="ab-wipe" hidden aria-label="Comparador raster A y B">
+              <div class="ab-wipe-stage" id="ab-wipe-stage">
+                <canvas id="ab-wipe-b" class="ab-wipe-image ab-wipe-b" aria-label="Vista raster B editada"></canvas>
+                <canvas id="ab-wipe-a" class="ab-wipe-image ab-wipe-a" aria-label="Vista raster A base"></canvas>
+                <span class="ab-wipe-side ab-wipe-side-a">A · Base</span><span class="ab-wipe-side ab-wipe-side-b">B · Editado</span>
+                <div class="ab-wipe-divider" aria-hidden="true"><span>↔</span></div>
+                <input type="range" min="0" max="100" step="1" value="50" id="ab-wipe-range" aria-label="Deslizar divisor de A y B">
+                <span class="ab-wipe-status" id="ab-wipe-status">Vista 3D aproximada · A / B</span>
+              </div>
+            </div>
+            <div class="ab-wipe" id="pb-wipe" hidden aria-label="Comparador previsualización y render físico">
+              <div class="ab-wipe-stage" id="pb-wipe-stage">
+                <img id="pb-wipe-b" class="ab-wipe-image ab-wipe-b" alt="B · Render físico comprobado">
+                <img id="pb-wipe-p" class="ab-wipe-image ab-wipe-a" alt="P · Vista raster aproximada">
+                <span class="ab-wipe-side ab-wipe-side-a" id="pb-wipe-p-label">P · Previsualización</span><span class="ab-wipe-side ab-wipe-side-b" id="pb-wipe-b-label">B · Render físico</span>
+                <div class="ab-wipe-divider" aria-hidden="true"><span>↔</span></div>
+                <input type="range" min="0" max="100" step="1" value="50" id="pb-wipe-range" aria-label="Deslizar divisor de previsualización y render físico">
+                <span class="ab-wipe-status" id="pb-wipe-status">P / B · Capturas del mismo fotograma</span>
+              </div>
+            </div>
+            <div class="ab-wipe" id="ar-wipe" hidden aria-label="Comparador físico rápido A y R">
+              <div class="ab-wipe-stage" id="ar-wipe-stage">
+                <img id="ar-wipe-r" class="ab-wipe-image ab-wipe-b" alt="R · Ajustes B, render físico de una muestra">
+                <img id="ar-wipe-a" class="ab-wipe-image ab-wipe-a" alt="A · Base, render físico de una muestra">
+                <span class="ab-wipe-side ab-wipe-side-a">A · Base física</span><span class="ab-wipe-side ab-wipe-side-b">R · Ajustes B</span>
+                <div class="ab-wipe-divider" aria-hidden="true"><span>↔</span></div>
+                <input type="range" min="0" max="100" step="1" value="50" id="ar-wipe-range" aria-label="Deslizar divisor de A base y R ajustes B">
+                <span class="ab-wipe-status" id="ar-wipe-status">A|R · Luz física rápida · 1 spp por lado</span>
+              </div>
+            </div>
+            <section class="gpu-diagnostic-view" id="gpu-diagnostic-view" aria-label="Diagnóstico visual del trazado" hidden>
+              <header class="gpu-diagnostic-header"><span class="pill gpu-diagnostic-badge" id="gpu-diagnostic-label" hidden>DIAGNÓSTICO FÍSICO</span><strong id="gpu-diagnostic-heading"></strong><span id="gpu-diagnostic-stale" class="gpu-diagnostic-stale" role="status" hidden></span></header>
+              <div id="gpu-diagnostic-grid" class="gpu-diagnostic-grid" aria-label="Canales del diagnóstico"></div>
+              <div class="gpu-diagnostic-footer"><p id="gpu-diagnostic-detail"></p><small id="gpu-diagnostic-stats"></small></div>
+            </section>
+            <canvas id="gpu-diagnostic-render-canvas" hidden aria-label="Superficie WebGPU de diagnóstico"></canvas>
+            <span class="pill gpu-mode-badge gpu-live-badge" id="gpu-live-label" hidden>VISTA 3D · RASTER APROXIMADO</span>
+            <span class="pill gpu-mode-badge" id="gpu-badge" hidden>WEBGPU · LOCAL</span>
+          </div>
+          <div class="gpu-preview-controls">
+            <label class="gpu-preview-toggle"><input type="checkbox" id="gpu-live-toggle" role="switch" checked aria-controls="gpu-live-canvas"> <span>Vista previa 3D en directo</span></label>
+            <button id="gpu-live-physical" class="gpu-preview-physical" type="button" aria-controls="gpu-live-physical-canvas">Probar luz física rápida</button>
+            <button id="gpu-live-ar" class="gpu-preview-physical gpu-ar-toggle" type="button" aria-controls="ar-wipe" aria-pressed="false">A|R · Física 1 spp</button>
+            <button type="button" class="gpu-pb-toggle" id="gpu-pb-toggle" aria-pressed="false" aria-controls="pb-wipe" hidden>P|B · Comparar con render físico</button>
+            <button type="button" class="gpu-preview-physical" id="gpu-triple-toggle" aria-controls="gpu-triple-dialog" hidden>Análisis P/R/F</button>
+            <button type="button" class="gpu-preview-physical gpu-diagnostic-toggle" id="gpu-diagnostic-toggle" aria-controls="gpu-diagnostic-view">Diagnóstico · 1 spp</button>
+            <button type="button" class="gpu-preview-physical" id="gpu-diagnostic-close" hidden>Cerrar diagnóstico</button>
+            <select id="gpu-diagnostic-channel" class="gpu-diagnostic-channel" aria-label="Canal del diagnóstico" hidden></select>
+            <span class="gpu-pb-status" id="gpu-pb-status" role="status" hidden></span>
+            <span class="gpu-preview-status" id="gpu-live-status" role="status" aria-live="polite">Rasterizado aproximado en directo. La prueba física usa el mismo motor WebGPU a baja resolución y 1 muestra; no es el render final.</span>
+            <a class="muted" href="./proof/lighting-ab/comparison.png" target="_blank" rel="noopener">Ver prueba real de luz A/B ↗</a>
+          </div>
+          <div class="gpu-timeline">
+            <label for="gpu-time" class="eyebrow">TIEMPO DE ESCENA</label>
+            <output id="gpu-time-label" for="gpu-time">0.00 s</output>
+            <input id="gpu-time" type="range" min="0" max="10" value="2.8" step="any">
+          </div>
+          <div class="gpu-render-status" aria-label="Estado del render WebGPU">
+            <div class="gpu-render-progress-row"><span class="gpu-render-samples">Muestras WebGPU <strong id="gpu-samples-stat">0 / 16</strong></span><progress id="gpu-progress" value="0" max="16" aria-label="Progreso de muestras"></progress></div>
+            <div class="gpu-message" id="gpu-status" role="status">No se ha iniciado el render. El navegador solicitará acceso al adaptador al pulsar Iniciar.</div>
+            <div class="gpu-diagnostics-slot" id="gpu-diagnostics-home"><div class="gpu-diagnostics-extra" id="gpu-diagnostics-extra">
+            <section class="gpu-performance" id="gpu-perf-summary" aria-label="Diagnóstico del rendimiento de este fotograma" hidden>
+              <p id="gpu-perf-config" class="gpu-perf-config"></p>
+              <p id="gpu-perf-times" class="gpu-perf-times"></p>
+              <details id="gpu-perf-details"><summary>Desglose de tiempos</summary><p id="gpu-perf-details-text"></p></details>
+            </section>
+            <p class="gpu-frame-check" id="gpu-frame-check" role="status" hidden></p><details class="gpu-frame-detail" id="gpu-frame-detail" hidden><summary>Detalle técnico del fallo</summary><p id="gpu-frame-detail-text"></p></details>
+            <div class="gpu-frame-recovery" id="gpu-frame-recovery" hidden><button type="button" id="gpu-recovery-raster">Volver a vista 3D</button><button type="button" id="gpu-recovery-retry">Reintentar WebGPU</button><button type="button" id="gpu-recovery-quick">Prueba física rápida</button></div>
+            <button type="button" class="gpu-readback-button" id="gpu-readback-view" hidden>Ver imagen GPU leída ↗</button>
+            </div></div>
+          </div>
+        </div>
+        <section class="gpu-card gpu-output" id="gpu-output" hidden aria-label="Resultado de exportación">
+          <div class="gpu-output-title"><div><p class="eyebrow">RESULTADO LOCAL · RENDER COMPLETADO</p><h2 id="gpu-output-title">Película WebGPU</h2></div><a id="gpu-output-download" class="gpu-download-link" href="" download>Descargar archivo ↓</a></div>
+          <p class="muted" id="gpu-output-summary"></p>
+          <video id="gpu-output-video" controls playsinline preload="metadata" hidden></video>
+          <div id="gpu-output-video-controls" class="gpu-media-controls" hidden><label><input id="gpu-output-loop" type="checkbox"> Repetir</label><span>Vídeo renderizado localmente · no interactivo</span></div>
+          <p id="gpu-output-zip" class="muted" hidden>Tu navegador no dispone de un codificador de vídeo compatible. El archivo ZIP contiene los fotogramas PNG ordenados; no es una película reproducible aquí.</p>
+          <p id="gpu-output-storage" class="muted" role="status">Sin copia local aún.</p><a id="gpu-output-main-link" class="project-gpu-link" href="./index.html" hidden>Ver en la aplicación principal ↗</a>
+          <p id="gpu-output-error" class="muted" hidden>El navegador no ha podido reproducir este archivo WebM. Puedes descargarlo y abrirlo en un reproductor compatible.</p>
+        </section>
+      </div>
+      <aside class="gpu-sidebar">
+        <section id="parameter-panel" class="parameter-panel" aria-label="Ajustes artísticos A/B" hidden></section>
+        <section class="gpu-card gpu-scene-card">
+          <p class="eyebrow">01 · ESCENA Y CALIDAD</p><p class="workspace-note">El panel derecho se puede desplazar para acceder a la película, métricas completas y pruebas.</p>
+          <label>Proyecto<select id="gpu-film"></select></label>
+          <a class="study-link" id="gpu-study-link" href="./research.html">Ver estudio comparativo de este proyecto ↗</a>
+          <div class="gpu-input-grid">
+            <label>Resolución<select id="gpu-resolution"><option value="854x480" selected>480p · 854×480</option><option value="1280x720">720p · 1280×720</option><option value="1920x1080">1080p · 1920×1080</option><option value="480x640">Vertical 3:4 · 480×640</option><option value="640x480">Horizontal 4:3 · 640×480</option></select></label>
+            <label>Muestras<select id="gpu-samples"><option value="1">1 spp · borrador</option><option value="4">4 spp</option><option value="8">8 spp</option><option value="16" selected>16 spp</option><option value="32">32 spp</option><option value="64">64 spp</option><option value="128">128 spp</option><option value="256">256 spp</option></select></label>
+          </div>
+          <label class="gpu-workload-label">Carga GPU<select id="gpu-mobile-mode"><option value="auto" selected>Auto · equilibrada en móvil</option><option value="balanced">Equilibrada móvil</option><option value="safe">Segura móvil</option></select><small id="gpu-mobile-mode-status" class="muted">Equilibrada agrupa más trabajo; segura limita la carga por bloque. Ambas conservan resolución y muestras.</small></label>
+          <div class="gpu-presets gpu-sample-presets" aria-label="Muestras por píxel"><button id="gpu-spp-1" type="button" aria-pressed="false">1 · física</button><button id="gpu-spp-8" type="button" aria-pressed="false">8 · prueba</button><button id="gpu-spp-16" type="button" aria-pressed="true">16 · rápida</button><button id="gpu-spp-32" type="button" aria-pressed="false">32 · refinado</button></div>
+          <details class="gpu-project-info"><summary>Información del proyecto y calidad</summary>
+          <p class="muted" id="gpu-catalog-info">Catálogo compartido con el reproductor 3D. Puedes añadir proyectos mediante módulos procedurales del motor.</p>
+          <p class="muted" id="gpu-desc"></p>
+          <p class="muted">Más muestras por píxel (spp) pueden reducir el ruido, pero no aumentan el detalle geométrico ni corrigen materiales, iluminación o artefactos de escena. Se conserva exactamente la resolución y el número que elijas.</p>
+          </details>
+        </section>
+        <section class="gpu-card gpu-action-strip" aria-label="Controles del render">
+          <div class="gpu-actions"><button class="primary" id="gpu-start">▶ Iniciar</button><button id="gpu-pause" disabled>Ⅱ Pausar</button><button id="gpu-cancel" disabled>Cancelar</button></div>
+          <button id="gpu-download" class="wide" disabled>Guardar fotograma PNG</button>
+        </section>
+        <details class="gpu-card gpu-metrics-card"><summary>Mediciones completas y estimación</summary>
+          <div class="gpu-summary">
+            <div><p class="eyebrow">TIEMPO MEDIDO</p><strong id="gpu-elapsed">—</strong></div>
+            <div><p class="eyebrow">RESOLUCIÓN ACTUAL</p><strong id="gpu-res-stat">—</strong></div>
+            <div><p class="eyebrow">CADENCIA</p><strong id="gpu-rate">—</strong></div>
+          </div>
+          <p class="muted gpu-timings" id="gpu-timing">Preparación de escena: — · Cálculo y presentación de muestras: —</p><p class="muted gpu-timings" id="gpu-still-estimate" role="status">Estimación: disponible cuando se midan las primeras muestras.</p>
+        </details>
+        <div class="gpu-diagnostics-slot gpu-workspace-diagnostics-home" id="gpu-workspace-diagnostics-home" aria-label="Diagnóstico detallado WebGPU"></div>
+        <section class="gpu-card">
+          <p class="eyebrow">02 · ADAPTADOR Y PRUEBA</p>
+          <p class="muted" id="gpu-adapter">Pendiente. El navegador puede no revelar el nombre exacto de la GPU.</p>
+          <button id="gpu-adapter-test" class="wide">Comprobar adaptador</button>
+          <button id="gpu-benchmark" class="wide">Medir configuración actual</button>
+          <p id="gpu-bench-config" class="muted"></p><p id="gpu-bench-result" class="muted">Sin mediciones aún. Compara solo pruebas del mismo proyecto, instante, resolución y muestras.</p><p class="muted">Prueba previa del mismo shader en CPU software: <a href="./proof/alta-webgpu-native-test.png" target="_blank" rel="noopener">ver fotograma</a>. No es una medición de tu GPU.</p><p class="muted"><a href="./proof/diagnostics/grua/overview.jpg" target="_blank" rel="noopener">Ver prueba física real de diagnóstico ↗</a></p><p class="muted">Pruebas del nuevo filtro: <a href="./proof/webgpu-noise-comparison.png" target="_blank" rel="noopener">comparativa 8/16 muestras</a> y <a href="./proof/webgpu-kinema-16-comparison.png" target="_blank" rel="noopener">KINEMA, 16 muestras</a>. Renders reales CPU software.</p>
+        </section>
+        <section class="gpu-card">
+          <p class="eyebrow">03 · PELÍCULA LOCAL</p>
+          <p class="muted">Elige una parte o la película completa. Renderiza y mira el resultado aquí, sin tener que descargarlo primero si tu navegador admite WebM.</p>
+          <label>Qué renderizar<select id="gpu-export-mode"><option value="full">Película completa</option><option value="interval" selected>Intervalo personalizado</option><option value="cursor">Desde cursor actual</option></select></label>
+          <div class="gpu-presets" aria-label="Duraciones rápidas"><button id="gpu-preset-1" type="button">1 s</button><button id="gpu-preset-2" type="button">2 s</button><button id="gpu-preset-5" type="button">5 s</button><button id="gpu-preset-all" type="button">Todo</button></div>
+          <div class="gpu-input-grid"><label>Inicio en la escena (s)<input id="gpu-export-start" type="number" min="0" step=".01" value="0"></label><label>Duración del clip (s)<input id="gpu-export-duration" type="number" min=".04" step=".01" value="1"></label></div>
+          <label>FPS de salida<select id="gpu-export-fps"><option value="12">12</option><option value="24" selected>24</option><option value="25">25</option><option value="30">30</option></select></label>
+          <p class="gpu-export-spec" id="gpu-export-spec">—</p>
+          <div class="gpu-actions"><button id="gpu-export" class="primary">▶ Renderizar y ver</button><button id="gpu-export-cancel" disabled>Cancelar</button></div>
+          <p id="gpu-export-result" class="muted" role="status">Sin exportación activa.</p>
+          <progress id="gpu-export-progress" max="1" value="0" hidden aria-label="Progreso de exportación"></progress>
+        </section>
+      </aside>
+    </section>
+    <footer>Render progresivo y exportación local <span>El tiempo medido incluye espera y presentación · Sin audio</span></footer>
+  </main>
+  <dialog id="gpu-triple-dialog" class="gpu-triple-dialog" aria-labelledby="gpu-triple-title">
+    <header class="gpu-triple-header"><div><p class="eyebrow">LABORATORIO · P / R / F</p><h2 id="gpu-triple-title">Análisis visual del fotograma</h2><p id="gpu-triple-meta" class="muted"></p></div><button id="gpu-triple-close" type="button" autofocus>Cerrar análisis</button></header>
+    <p id="gpu-triple-status" role="status"></p>
+    <div id="gpu-triple-controls" class="gpu-triple-controls" hidden><label>Región de análisis <select id="gpu-triple-region"></select></label><button type="button" id="gpu-triple-reset">Imagen completa</button><span class="muted">Arrastra un rectángulo en cada imagen por separado. También puedes editar las coordenadas.</span></div>
+    <div id="gpu-triple-grid" class="gpu-triple-grid"></div>
+    <section id="gpu-triple-results" class="gpu-triple-results"></section>
+    <p class="muted">Las mediciones describen píxeles RGB de salida. No son mediciones de luz física ni permiten inferir albedo, rugosidad o normales de una foto o imagen generada. La referencia no está calibrada; los encuadres son aproximados.</p>
+  </dialog>
+</body>
+</html>

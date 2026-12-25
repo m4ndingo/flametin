@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {film as current} from '../examples/research-lithos-fractured.js';
+import {films as framing} from '../examples/research-lithos-framing.js';
+import {films as composed} from '../examples/research-lithos-composed.js';
+import {createLithosWoodland} from '../src/lithos-woodland.js';
+import {buildGpuScene} from '../src/gpu-scene.js';
+const d=framing.find(f=>f.id==='lithos-framing-d'),wood=composed[0],both=composed[1];
+test('all framing variants alter camera only, all existing mesh/material references retained',()=>{for(const t of [0,4,10])for(const f of framing){const {camera:ca,objects:a,...p}=current.frame(t),{camera:cb,objects:b,...q}=f.frame(t);assert.deepEqual(p,q);assert.notDeepEqual(ca,cb);assert.equal(a.length,b.length);for(let i=0;i<a.length;i++)assert.equal(a[i],b[i]);}});
+test('woodland-only and combined append actual background objects, existing scene immutable and same lighting',()=>{for(const t of [0,4,10])for(const [f,g] of [[current,wood],[d,both]]){const {objects:a,...p}=f.frame(t),{objects:b,...q}=g.frame(t);assert.deepEqual(p,q);assert.equal(b.length,a.length+70);for(let i=0;i<a.length;i++)assert.equal(a[i],b[i]);assert(b.slice(a.length).every(o=>o.category==='woodland'));}});
+test('woodland distribution uses genuine unique branch/leaf surfaces, deterministic and no discarded triangles',()=>{const a=createLithosWoodland({seed:9711,treeCount:14}),b=createLithosWoodland({seed:9711,treeCount:14});assert.equal(a.inventory.length,14);assert.deepEqual(a.inventory,b.inventory);assert.equal(a.objects.length,70);assert.ok(a.inventory.every((p,i)=>!i||p.position[0]>a.inventory[i-1].position[0]));for(let i=0;i<a.objects.length;i++){assert.deepEqual(a.objects[i].mesh,b.objects[i].mesh);assert.ok(a.objects[i].mesh.positions.every(Number.isFinite));}const scene=buildGpuScene({objects:a.objects});assert.equal(scene.triangleCount,a.objects.reduce((s,o)=>s+o.mesh.indices.length/3,0));});

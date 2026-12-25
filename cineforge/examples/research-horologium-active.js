@@ -1,0 +1,2 @@
+import {film as current} from './research-horologium-smooth-cock.js';
+export const film={...current,id:'horologium',title:'HOROLOGIUM · Corazón mecánico',description:'Estudio macro: engranajes de involuta, seis orificios y recortes de puente continuo, tornillos ranurados, volante con espiral física y reducción inferior. Geometría editable y relaciones cinemáticas de ruedas; no simulación del escape, par, lubricación ni óptica real de rubí. Materiales y cámara calibrados. F referencia independiente fuera del motor, no textura.',frame:t=>current.frame(t)};export default film;

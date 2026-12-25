@@ -1,0 +1,6 @@
+import {createDryStone} from '../src/lithos-geometry.js';
+const specimen=createDryStone({size:[1.3,.51,.73],seed:722,revision:'refined'});
+const base={color:[.53,.50,.46],roughness:.83,metallic:0,grain:.82,kind:'weathered-masonry'};
+function make(id,title,kind){return{id,title,description:'Material-only diagnostic on a single real welded procedural stone. Identical mesh, same camera/light by time, no change to physical silhouette or other material values.',duration:10,fps:24,frame(t){const grazing=t>=6;return{time:t,objects:[{id:'sedimentary-specimen',groupId:'sedimentary',category:'stone',part:'single-ashlar',mesh:specimen,material:{...base,kind},position:[0,0,0],rotation:[0,0,0],scale:[1,1,1],castShadow:true}],camera:{eye:grazing?[1.65,.42,.72]:[.25,.25,1.55],target:[0,0,0],fov:51,near:.01,far:12},sun:{direction:[-.8,.58,.35],color:[1,.93,.84],intensity:3.0},environment:{skyTop:[.22,.25,.28],skyHorizon:[.36,.37,.38],fogColor:[.1,.1,.1],fogDensity:0,ambient:.46,exposure:1.04},shadowTarget:[0,0,0],shadowRadius:2}}};}
+export const films=[make('lithos-material-before','LITHOS · Material anterior','weathered-masonry'),make('lithos-material-sedimentary','LITHOS · Sedimento erosionado','sedimentary-rock')];
+export const film=films[1];export default film;

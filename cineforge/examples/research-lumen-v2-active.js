@@ -1,0 +1,3 @@
+import {film as current} from './research-lumen-far-swell.js';
+import {applyCoastalFlakesFeather} from './research-lumen-flakes-feather.js';
+export const film={...current,id:'lumen',title:'LUMEN · Faro y tormenta atlántica',description:'Revisión geométrica: láminas de roca fracturadas multiescala con transición local en costa, pie del faro y corte del agua preservados. Oleaje offshore LOD dispersivo con unión continua y región cercana/espuma exactas. La luz, cielo y materiales permanecen de la versión anterior; sólo mejora parcial del horizonte y la roca.',frame:t=>applyCoastalFlakesFeather(current.frame(t))};export default film;

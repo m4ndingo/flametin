@@ -1,0 +1,362 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {WebGpuRenderer,packGpuParams} from '../src/webgpu-renderer.js';
+import {prepareGpuAnimation} from '../src/gpu-animation.js';
+import {box} from '../src/geometry.js';
+
+// Host-side mock: asserts queue ordering and lifecycle, not GPU rendering.
+function mockGpu(traversal='auto',mobileMode='auto',format='rgba8unorm',diagnostics=false){
+  globalThis.GPUTextureUsage={COPY_DST:2,RENDER_ATTACHMENT:16,COPY_SRC:1};
+  globalThis.GPUBufferUsage={STORAGE:128,COPY_DST:8,COPY_SRC:4,UNIFORM:64,MAP_READ:1};
+  globalThis.GPUMapMode={READ:1};
+  let created=[],writes=[],submitted=[],uniformIndex=-1,completion=0,render=0,validation=null,pending=0,peakPending=0,copies=0,dispatches=0,readbackCopies=0;
+  const tileDispatches=[],scissors=[],textureReadbacks=[];let tileOrigin=[0,0],swapchainReads=0;
+  const scopes=[];let failureScope=null;
+  const noop=()=>{},pass=()=>({setPipeline:noop,setBindGroup:noop,dispatchWorkgroups(x,y){dispatches++;tileDispatches.push({origin:tileOrigin.slice(),groups:[x,y],sample:uniformIndex});},setScissorRect(x,y,w,h){scissors.push([x,y,w,h]);},draw:noop,end:noop});
+  const dev={
+    limits:{maxStorageBufferBindingSize:2**27,maxBufferSize:2**28,maxTextureDimension2D:8192,maxComputeWorkgroupsPerDimension:65535},
+    lost:new Promise(()=>{}),
+    queue:{
+      writeBuffer(buffer,offset,data){
+        writes.push([buffer.label,offset,data.byteLength]);
+        const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data);
+        buffer.bytes.set(bytes,offset);
+        if(buffer.label==='frame parameters'){uniformIndex=new Uint32Array(buffer.bytes.buffer)[38];tileOrigin=Array.from(new Float32Array(buffer.bytes.buffer).slice(42,44));}
+      },
+      submit(){submitted.push(uniformIndex);peakPending=Math.max(peakPending,++pending);},
+      async onSubmittedWorkDone(){completion++;pending=0;}
+    },
+    createBuffer(o){const b={...o,bytes:new Uint8Array(o.size),destroy(){this.destroyed=true;},async mapAsync(){},getMappedRange(){return this.bytes.buffer;},unmap:noop};created.push(b);return b;},
+    createTexture(o){return {...o,createView(){return {};},destroy:noop};},
+    createBindGroup(){return {};},
+    createCommandEncoder(){return {beginComputePass:pass,beginRenderPass(){render++;return pass();},copyTextureToTexture(){copies++;},copyTextureToBuffer(src,dst,size){textureReadbacks.push({label:src.texture.label,bytesPerRow:dst.bytesPerRow,size});dst.buffer.bytes.fill(99);for(let y=0;y<size[1];y++)for(let x=0;x<size[0];x++)dst.buffer.bytes.set([10+x,20+y,30+x+y,42],y*dst.bytesPerRow+x*4);},copyBufferToBuffer(src,from,dst,to,size){readbackCopies++;dst.bytes.set(src.bytes.slice(from,from+size),to);},finish(){return {};}};},
+    pushErrorScope(filter){scopes.push(filter);},async popErrorScope(){const filter=scopes.pop();if(failureScope&&failureScope.filter===filter){const e=failureScope.error;failureScope=null;return e;}const e=validation;validation=null;return e;},destroy:noop
+  };
+  const ctx={configure:noop,unconfigure:noop,getCurrentTexture(){swapchainReads++;return {};}},canvas={width:64,height:32};
+  const r=new WebGpuRenderer(canvas,{info:{}},dev,ctx,format,noop,traversal,mobileMode,{diagnostics});
+  r.tracePipeline=r.presentPipeline={getBindGroupLayout(){return {};}};
+  return {r,created,writes,submitted,get completion(){return completion;},get render(){return render;},get peakPending(){return peakPending;},get copies(){return copies;},get dispatches(){return dispatches;},get readbackCopies(){return readbackCopies;},tileDispatches,scissors,textureReadbacks,get swapchainReads(){return swapchainReads;},get scopeDepth(){return scopes.length;},failScope(filter,message){failureScope={filter,error:{message}};},failValidation(){validation={message:'mock validation error'};}};
+}
+const mesh=box();
+function pose(x){return {objects:[{mesh,position:[0,0,0]},{mesh,position:[x,1,0]}],camera:{eye:[0,1,3],target:[0,0,0]}};}
+
+test('WebGPU host path: static scene retained, updates copied, sample indices ordered, fallback safe',async()=>{
+  const mock=mockGpu(),{r,created,submitted}=mock;
+  const plan=prepareGpuAnimation([pose(2),pose(3)]);
+  assert(plan.optimized);
+  await r.setAnimationFrame(plan,0,{width:64,height:32});
+  const allocated=created.length;
+  assert(r.info.animationOptimized);
+  await r.sample(10);
+  assert.deepEqual(submitted,[0,1,2,3,4,5,6,7,8,9]);
+  assert.equal(mock.render,1);
+  assert.equal(mock.completion,2);
+  assert.equal(mock.peakPending,8);
+  assert.equal(r.samples,10);
+  const expected=plan.update(1);
+  await r.setAnimationFrame(plan,1,{width:64,height:32});
+  assert.equal(created.length,allocated);
+  assert.equal(r.samples,0);
+  assert.equal(r.info.animationWriteBytes,expected.writes.reduce((n,w)=>n+w.data.byteLength,0));
+  const names={triangles:'triangles',nodes:'BVH',materials:'materials'};
+  for(const w of expected.writes){
+    const src=ArrayBuffer.isView(w.data)?new Uint8Array(w.data.buffer,w.data.byteOffset,w.data.byteLength):new Uint8Array(w.data);
+    const target=created.find(x=>x.label===names[w.buffer]);
+    assert.deepEqual(target.bytes.slice(w.offset,w.offset+src.byteLength),src);
+  }
+  await r.sample(2);
+  assert.deepEqual(submitted.slice(-2),[0,1]);assert.equal(mock.render,2);
+  // A changed slot count must use full geometry, not stale static buffers.
+  const unopt=prepareGpuAnimation([pose(2),{...pose(3),objects:[]}]);
+  assert(!unopt.optimized);
+  await r.setAnimationFrame(unopt,0,{width:64,height:32});
+  assert.equal(created.length,allocated*2);assert.equal(r.info.animationOptimized,false);
+  r.dispose();
+});
+
+test('WebGPU host path: failed asynchronous validation rejects and resets accumulator',async()=>{
+  const mock=mockGpu(),{r,submitted}=mock;
+  await r.setFrame(pose(2),{width:64,height:32});
+  await r.sample(2);assert.equal(r.samples,2);
+  mock.failValidation();
+  await assert.rejects(r.sample(3),/mock validation error/);
+  assert.equal(r.samples,0);
+  await r.sample(2);
+  assert.deepEqual(submitted.slice(-2),[0,1]);
+  assert.equal(r.samples,2);
+  r.dispose();
+});
+
+test('WebGPU keyed geometry reuse: identical explicit pose key keeps buffers and resets all samples',async()=>{
+  const mock=mockGpu(),{r,created,writes,submitted}=mock;
+  const options={width:64,height:32,reuseKey:'film-a/pose-2/materials-v1'};
+  await r.setFrame(pose(2),options);
+  const allocated=created.length,initialWrites=writes.length;
+  assert.equal(r.info.geometryReused,false);
+  await r.sample(3);
+  const newFrame={...pose(2),camera:{eye:[4,2,7],target:[0,0,0]},sun:{direction:[1,1,1],intensity:3}};
+  await r.setFrame(newFrame,options);
+  assert.equal(created.length,allocated);
+  assert.equal(writes.length,initialWrites+3,'Only prior sample uniform writes; no geometry writes on reuse');
+  assert.equal(r.info.geometryReused,true);
+  assert.equal(r.info.buildMs,0);
+  assert.equal(r.samples,0);
+  await r.sample(2);
+  assert.deepEqual(submitted.slice(-2),[0,1]);
+  const uniform=created.find(x=>x.label==='frame parameters');
+  assert.deepEqual(Array.from(new Float32Array(uniform.bytes.buffer).slice(0,3)),[4,2,7]);
+  // New pose/material key reconstructs even at identical resolution.
+  await r.setFrame(pose(3),{...options,reuseKey:'film-a/pose-3/materials-v1'});
+  assert.equal(created.length,allocated*2);assert.equal(r.info.geometryReused,false);
+  // Missing/empty keys and resize cannot hit the cache.
+  await r.setFrame(pose(3),{width:64,height:32});
+  assert.equal(created.length,allocated*3);
+  await r.setFrame(pose(3),{...options,width:80});
+  assert.equal(created.length,allocated*4);
+  await r.setFrame(pose(3),options);
+  assert.equal(created.length,allocated*5);
+  r.dispose();
+});
+
+test('WebGPU keyed geometry reuse invalidates on animation and rejected GPU operation',async()=>{
+  const mock=mockGpu(),{r,created}=mock;
+  const options={width:64,height:32,reuseKey:'pose'};
+  await r.setFrame(pose(2),options);
+  const allocated=created.length;
+  mock.failValidation();
+  await assert.rejects(r.sample(2),/mock validation error/);
+  await r.setFrame(pose(2),options);
+  assert.equal(created.length,allocated*2,'Failed GPU operation invalidates reuse');
+  const plan=prepareGpuAnimation([pose(2),pose(3)]);
+  await r.setAnimationFrame(plan,1,{width:64,height:32});
+  assert.equal(created.length,allocated*3);
+  await r.setFrame(pose(2),options);
+  assert.equal(created.length,allocated*4,'Animation invalidates prior key');
+  r.dispose();
+  await assert.rejects(r.setFrame(pose(2),options),/disposed/);
+});
+
+test('WebGPU hidden canvas can accumulate and present retained image separately without retracing',async()=>{
+  const mock=mockGpu(),{r}=mock;
+  await r.setFrame(pose(2),{width:64,height:32});
+  await r.sample(2,{present:false});
+  assert.equal(r.samples,2);assert.equal(mock.dispatches,2);assert.equal(mock.render,1);assert.equal(mock.copies,0);
+  await r.present();
+  assert.equal(r.samples,2);assert.equal(mock.dispatches,2);assert.equal(mock.render,1);assert.equal(mock.copies,1);
+  mock.failScope('internal','mock compositor failure');
+  await assert.rejects(r.present(),/mock compositor failure/);
+  assert.equal(r.samples,2,'A failed swapchain copy must not discard the retained physical frame');
+  assert.equal(mock.scopeDepth,0);
+  await r.present();assert.equal(mock.copies,3);
+  r.dispose();
+});
+
+test('WebGPU catches out-of-memory allocation and internal sample failures; never reports false samples',async()=>{
+  const mock=mockGpu(),{r}=mock;
+  mock.failScope('out-of-memory','mock GPU allocation exhausted');
+  await assert.rejects(r.setFrame(pose(2),{width:64,height:32}),/mock GPU allocation exhausted/);
+  assert.equal(r.samples,0);assert.equal(mock.scopeDepth,0);
+  await assert.rejects(r.sample(),/setFrame before sample/);
+  await r.setFrame(pose(2),{width:64,height:32});
+  assert.equal(r.info.frameStorageBytes,64*32*52);assert(r.info.sceneBytes>0);
+  mock.failScope('internal','mock GPU internal failure');
+  await assert.rejects(r.sample(2),/mock GPU internal failure/);
+  assert.equal(r.samples,0);assert.equal(mock.scopeDepth,0);
+  await r.sample();assert.equal(r.samples,1);
+  r.dispose();
+});
+
+test('point-light uniform ABI preserves original camera/sample offsets, validates and linearizes sRGB',()=>{
+  const base=packGpuParams(pose(2),64,32,10);
+  const lights=[{position:[1,2,3],color:[1,.5,0],intensity:12},{position:[-2,0,1],color:[.2,.7,1],intensity:5}];
+  const lit=packGpuParams({...pose(2),lights},64,32,10);
+  assert.equal(lit.f32.byteLength,448);
+  assert.deepEqual(lit.u32.slice(0,44),base.u32.slice(0,44));
+  assert.equal(lit.u32[38],0);assert.equal(base.u32[44],0);assert.equal(lit.u32[44],2);
+  assert.deepEqual(Array.from(lit.f32.slice(48,52)),[1,2,3,12]);
+  assert(Math.abs(lit.f32[53]-.21404114)<1e-6);
+  assert.deepEqual(Array.from(lit.f32.slice(56,60)),[-2,0,1,5]);
+  assert(lit.u32.slice(64).every(x=>x===0));
+  assert.throws(()=>packGpuParams({...pose(2),lights:Array(9).fill(lights[0])},64,32,10),/at most 8/);
+  assert.throws(()=>packGpuParams({...pose(2),lights:[{...lights[0],intensity:-1}]},64,32,10),/Invalid point light/);
+});
+test('point-light changes reuse existing geometry and upload the new light uniforms only',async()=>{
+  const mock=mockGpu(),{r,created,writes}=mock;
+  const opts={width:64,height:32,reuseKey:'same-pose'};
+  await r.setFrame(pose(2),opts);const allocated=created.length,initialWrites=writes.length;
+  const lights=[{position:[0,2,0],color:[1,.6,.25],intensity:20}];
+  await r.setFrame({...pose(2),lights},opts);
+  assert.equal(r.info.pointLightCount,1);assert(r.info.geometryReused);
+  assert.equal(created.length,allocated);assert.equal(writes.length,initialWrites);
+  await r.sample();
+  const uniform=created.find(x=>x.label==='frame parameters');
+  assert.equal(uniform.size,448);assert.equal(new Uint32Array(uniform.bytes.buffer)[44],1);
+  assert.deepEqual(Array.from(new Float32Array(uniform.bytes.buffer).slice(48,52)),[0,2,0,20]);
+  await r.setFrame(pose(2),opts);assert.equal(r.info.pointLightCount,0);
+  await r.sample();assert.equal(new Uint32Array(uniform.bytes.buffer)[44],0);
+  r.dispose();
+});
+
+test('geometry verification detects a false all-sky GPU frame, accepts actual geometry and intentional sky',async()=>{
+ const mock=mockGpu('compat'),{r,created}=mock;
+ await r.setFrame(pose(2),{width:64,height:32,reuseKey:'same'});
+ const escapes=created.find(x=>x.label==='threaded BVH directional ropes');assert(escapes);
+ await r.sample();
+ let guide=created.find(x=>x.label==='normal/depth guides');
+ const depths=new Float32Array(guide.bytes.buffer);
+ for(let i=3;i<depths.length;i+=4)depths[i]=-1;
+ const verdict=await r.verifyFrame();assert.equal(verdict.status,'empty-geometry');
+ assert(verdict.expectedHitPixels>0);assert.equal(verdict.hitPixels,0);assert.equal(verdict.traversal,'threaded-compat');
+ assert.equal(await r.verifyFrame(),verdict,'verification is cached for the same first-hit guide');
+ await r.setFrame(pose(2),{width:64,height:32,reuseKey:'same'});await r.sample();
+ for(let i=3;i<depths.length;i+=4)depths[i]=2;
+ assert.equal((await r.verifyFrame()).status,'ok');
+ const sky={...pose(2),camera:{eye:[0,2,7],target:[0,10,7]}};
+ await r.setFrame(sky,{width:64,height:32,reuseKey:'same'});await r.sample();
+ for(let i=3;i<depths.length;i+=4)depths[i]=-1;
+ const skyResult=await r.verifyFrame();assert.equal(skyResult.status,'sky-only');assert.equal(skyResult.expectedHitPixels,0);
+ r.dispose();
+});
+
+test('compatibility animation intentionally uses a complete pose rather than stale threaded links',async()=>{
+ const {r,created}=mockGpu('compat');
+ const plan=prepareGpuAnimation([pose(2),pose(3)]);
+ await r.setAnimationFrame(plan,0,{width:64,height:32});
+ const first=created.length;assert.equal(r.info.animationOptimized,false);
+ await r.setAnimationFrame(plan,1,{width:64,height:32});
+ assert.equal(created.length,first*2);assert.equal(r.info.animationOptimized,false);
+ assert.equal(created.filter(x=>x.label==='threaded BVH directional ropes').length,2);
+ r.dispose();
+});
+
+test('mobile compatibility dispatches bounded complete tiles, compact probes use one copy',async()=>{
+ const mock=mockGpu('compat','safe'),{r,created}=mock;
+ await r.setFrame(pose(2),{width:260,height:130});
+ const guide=created.find(x=>x.label==='normal/depth guides');
+ assert.equal(guide.size,(260*130+144)*16);
+ assert.equal(r.info.tileSize,128);
+ await r.sample(2,{present:false});
+ assert.equal(r.samples,2);assert.equal(mock.peakPending,1);
+ assert.equal(mock.dispatches,12);assert.equal(mock.render,6);
+ const origins=[[0,0],[128,0],[256,0],[0,128],[128,128],[256,128]];
+ assert.deepEqual(mock.tileDispatches.slice(0,6).map(t=>t.origin),origins);
+ assert.deepEqual(mock.tileDispatches.slice(6).map(t=>t.origin),origins);
+ assert.deepEqual(mock.tileDispatches.slice(0,6).map(t=>t.groups),[[16,16],[16,16],[1,16],[16,1],[16,1],[1,1]]);
+ assert.deepEqual(mock.tileDispatches.map(t=>t.sample),[0,0,0,0,0,0,1,1,1,1,1,1]);
+ assert.deepEqual(mock.scissors,[[0,0,128,128],[128,0,128,128],[256,0,4,128],[0,128,128,2],[128,128,128,2],[256,128,4,2]]);
+ const values=new Float32Array(guide.bytes.buffer);
+ // Fill only the compact tail. The full guide region remains zero:
+ // a verification using old sparse copies would fail this test.
+ for(let i=260*130*4+3;i<values.length;i+=4)values[i]=3;
+ const result=await r.verifyFrame();assert.equal(result.status,'ok');assert.equal(result.readback,'compact');
+ assert.equal(result.hitPixels,144);assert.equal(mock.readbackCopies,1);
+ await r.verifyFrame();assert.equal(mock.readbackCopies,1,'cached verification');
+ r.dispose();
+});
+
+test('balanced mobile scheduling reduces queue waits and groups post tiles without changing sample indices',async()=>{
+ const mock=mockGpu('compat','balanced'),{r}=mock;
+ await r.setFrame(pose(2),{width:854,height:480});
+ assert.equal(r.info.mobileMode,'balanced');assert.equal(r.info.traversalDetail,'directional-xz-ropes');assert.equal(r.info.tileSize,256);
+ assert.equal(r.info.tileBatch,2);assert.equal(r.info.postTileBatch,2);
+ await r.sample(2,{present:false});
+ assert.equal(r.samples,2);assert.equal(mock.peakPending,2);
+ assert.equal(mock.dispatches,16);assert.equal(mock.render,4);assert.equal(mock.completion,12);
+ assert.equal(r.info.lastComputeTiles,16);assert.equal(r.info.lastComputeWaits,8);assert.equal(r.info.lastPostTiles,8);assert.equal(r.info.lastPostPasses,4);
+ assert.deepEqual(mock.tileDispatches.map(t=>t.sample),[...Array(8).fill(0),...Array(8).fill(1)]);
+ assert.deepEqual(mock.scissors,[[0,0,256,256],[256,0,256,256],[512,0,256,256],[768,0,86,256],
+ [0,256,256,224],[256,256,256,224],[512,256,256,224],[768,256,86,224]]);
+ r.dispose();
+});
+test('automatic compat chooses balanced while desktop fast remains unchanged',()=>{
+ const mobile=mockGpu('compat','auto').r,desktop=mockGpu('fast','auto').r;
+ assert.equal(mobile.info.mobileMode,'balanced');assert.equal(mobile.info.mobileModeRequested,'auto');assert.equal(mobile.info.traversalDetail,'directional-xz-ropes');
+ assert.equal(desktop.info.mobileMode,null);assert.equal(desktop.info.tileSize,null);
+ mobile.dispose();desktop.dispose();
+});
+
+test('accumulation-only batches preserve exact samples and reject stale output until explicitly filtered',async()=>{
+ for(const mode of ['fast','compat']){
+  const mock=mockGpu(mode),{r}=mock;
+  await r.setFrame(pose(2),{width:64,height:32});
+  await r.sample(1,{present:false});assert.equal(r.outputSamples,1);
+  const oldRender=mock.render,oldDispatch=mock.dispatches;
+  await r.sample(3,{filter:false,present:false});
+  assert.equal(r.samples,4);assert.equal(r.outputSamples,1);
+  assert.equal(mock.render,oldRender);assert.equal(mock.dispatches,oldDispatch+3);
+  await assert.rejects(r.present(),/stale/);await assert.rejects(r.captureCanvas(),/stale/);
+  await r.filterAccumulation({present:false});
+  assert.equal(r.samples,4);assert.equal(r.outputSamples,4);
+  assert.equal(mock.dispatches,oldDispatch+3);assert.equal(mock.render,oldRender+1);
+  await r.present();assert.equal(r.outputSamples,4);
+  await r.sample(2,{filter:false,present:false});
+  await r.sample(1,{present:false});assert.equal(r.samples,7);assert.equal(r.outputSamples,7);
+  r.dispose();
+ }
+});
+
+test('durable physical snapshot reads retained output (not swapchain), strips row padding and remains independent after disposal',async()=>{
+ const originalDocument=globalThis.document,originalImageData=globalThis.ImageData;
+ globalThis.ImageData=class{constructor(data,width,height){Object.assign(this,{data,width,height});}};
+ globalThis.document={createElement(type){
+  assert.equal(type,'canvas');
+  return {width:0,height:0,image:null,getContext(){return {putImageData:im=>{this.image=new Uint8ClampedArray(im.data);}};},
+   toBlob(callback,type){callback(new Blob([this.image],{type}));}};
+ }};
+ try{
+  for(const format of ['rgba8unorm','bgra8unorm']){
+   const mock=mockGpu('fast','auto',format),{r}=mock,width=65,height=3;
+   await r.setFrame(pose(2),{width,height});
+   await assert.rejects(r.capture(),/No rendered sample/);
+   await r.sample(2,{present:false});
+   const before=mock.dispatches,blob=await r.capture();
+   assert.equal(blob.type,'image/png');
+   assert.equal(mock.swapchainReads,0,'Readback must not access the visible canvas current texture');
+   assert.deepEqual(mock.textureReadbacks,[{label:'persistent rendered frame',bytesPerRow:512,size:[65,3]}]);
+   assert.equal(mock.dispatches,before,'Capture must not render additional samples');
+   const expected=[];
+   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    expected.push(...(format.startsWith('bgra')?[30+x+y,20+y,10+x,255]:[10+x,20+y,30+x+y,255]));
+   }
+   await r.setFrame(pose(3),{width,height});
+   await assert.rejects(r.capture(),/No rendered sample/,'Changed pose cannot capture the retained previous output');
+   r.dispose();
+   await assert.rejects(r.capture(),/disposed/);
+   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),Uint8Array.from(expected),'Snapshot bytes are independent of later pose and device disposal');
+  }
+ }finally{
+  if(originalDocument===undefined)delete globalThis.document;else globalThis.document=originalDocument;
+  if(originalImageData===undefined)delete globalThis.ImageData;else globalThis.ImageData=originalImageData;
+ }
+});
+
+
+test('diagnostic opt-in host: exact six layers, one same-pose sample, verified readback; legacy path unchanged',async()=>{
+ const legacy=mockGpu();await legacy.r.setFrame(pose(2),{width:64,height:32});
+ const ordinary=legacy.created.find(x=>x.label==='linear albedo and luminance squared moment');assert.equal(ordinary.size,64*32*16);assert.equal(ordinary.usage&GPUBufferUsage.COPY_SRC,0);
+ await assert.rejects(legacy.r.captureDiagnosticBuffers(),/not enabled/);legacy.r.dispose();
+ for(const [traversal,mobileMode] of [['auto','auto'],['compat','safe'],['compat','balanced']]){
+  const mock=mockGpu(traversal,mobileMode,'rgba8unorm',true),{r,created}=mock;
+  const width=64,height=32,n=width*height;await r.setFrame(pose(2),{width,height,reuseKey:'one'});
+  const g=created.find(x=>x.label==='normal/depth guides'),a=created.find(x=>x.label==='diagnostic aux layers');
+  assert.equal(g.size,n*16+(traversal==='compat'?144*16:0));assert.equal(a.size,n*96);assert.equal(a.usage&GPUBufferUsage.COPY_SRC,GPUBufferUsage.COPY_SRC);
+  assert.equal(r.info.frameStorageBytes,n*132+(traversal==='compat'?144*16:0));
+  await assert.rejects(r.captureDiagnosticBuffers(),/exactly one/);await assert.rejects(r.sample(2),/exactly one sample/);
+  await r.sample(1,{present:false});assert.equal(mock.swapchainReads,0);assert.equal(r.outputSamples,1);
+  await assert.rejects(r.captureDiagnosticBuffers(),/verifyFrame/);await assert.rejects(r.sample(1),/exactly one sample/);
+  const gv=new Float32Array(g.bytes.buffer),av=new Float32Array(a.bytes.buffer);for(let i=3;i<gv.length;i+=4)gv[i]=2;
+  for(let k=0;k<6;k++)av.fill(k+.25,k*n*4,(k+1)*n*4);
+  assert.equal((await r.verifyFrame()).status,'ok');const res=await r.captureDiagnosticBuffers();
+  assert.equal(res.width,width);assert.equal(res.height,height);assert.equal(res.samples,1);assert.equal(res.auxLayers,6);assert.equal(res.guides.length,n*4);assert.equal(res.aux.length,n*24);assert.equal(res.guides[3],2);
+  for(let k=0;k<6;k++)assert.equal(res.aux[k*n*4],k+.25);
+  const readbacks=created.filter(x=>x.label?.startsWith('diagnostic ')&&x.label.endsWith('readback'));assert.equal(readbacks.length,2);assert(readbacks.every(x=>x.destroyed));assert.equal(mock.scopeDepth,0);
+  av[0]=NaN;await assert.rejects(r.captureDiagnosticBuffers(),/invalid or incomplete/);assert(readbacks.every(x=>x.destroyed));assert.equal(mock.scopeDepth,0);av[0]=.25;
+  mock.failScope('internal','mock diagnostic readback failure');await assert.rejects(r.captureDiagnosticBuffers(),/mock diagnostic readback failure/);assert.equal(mock.scopeDepth,0);
+  await r.setFrame(pose(2),{width,height,reuseKey:'one'});assert.equal(r.samples,0);await assert.rejects(r.captureDiagnosticBuffers(),/exactly one/);r.dispose();
+  assert.equal(res.aux[0],.25,'CPU result remains independent of staging/source after disposal');
+ }
+});
+test('diagnostic allocation limit checks six-layer memory before allocation',async()=>{
+ const {r,created}=mockGpu('auto','auto','rgba8unorm',true);
+ await assert.rejects(r.setFrame(pose(2),{width:1536,height:1536}),/storage exceeds/);assert.equal(created.length,0);r.dispose();
+});

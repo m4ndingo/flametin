@@ -1,0 +1,2 @@
+import {film as current} from './research-papilio-thin-wing.js';
+export const film={...current,id:'papilio-thin-soft',title:'PAPILIO · Ala delgada y luz lateral',description:'Ensamble experimental de materiales seleccionados: respuesta delgada difusa para pigmento/escama, cutícula dieléctrica proxy y luz lateral intermedia. Mismos objetos, cámara y pose en comparación de luz.',frame(t){const f=current.frame(t);return {...f,sun:{...f.sun,direction:[-.64,.76,-.30],color:[1,.84,.55]}};}};export default film;

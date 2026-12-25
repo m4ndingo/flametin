@@ -1,0 +1,2 @@
+import {film as current,compositionFrame} from './research-lumen-composition.js';
+export const film={...current,id:'lumen-wash',title:'LUMEN · Espuma de contacto litoral',description:'Experimento: sólo franja estrecha de lavado en línea de costa según altura y pendiente de ola, unión con encaje y contacto real, no salpicadura física.',frame:t=>compositionFrame(t,{foamProfile:'wash',coastalThreshold:.18})};export default film;

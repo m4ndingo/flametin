@@ -1,0 +1,898 @@
+{
+  "schemaVersion": 1,
+  "snapshot": {
+    "release": "0.5.36",
+    "cataloguePublished": 12,
+    "noteEs": "Código público. Las pruebas visuales históricas se omiten; recrea especímenes con la API."
+  },
+  "entries": [
+    {
+      "id": "fractured-solid",
+      "titleEs": "Sólido geológico fracturado",
+      "family": "geology",
+      "kind": "geometry",
+      "status": "experimental",
+      "source": "src/geological-solids.js",
+      "tests": [
+        "tests/geological-solids.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "fractured-solid",
+          "descriptionEs": "Identificador del elemento.",
+          "type": "id"
+        },
+        "size": {
+          "default": [
+            1,
+            0.75,
+            0.9
+          ],
+          "descriptionEs": "Dimensiones XYZ en metros.",
+          "type": "vector3",
+          "min": 0.001,
+          "max": 10000
+        },
+        "seed": {
+          "default": 1,
+          "descriptionEs": "Semilla reproducible de 32 bits.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "kind": {
+          "default": "rock",
+          "descriptionEs": "Perfil de fractura.",
+          "type": "enum",
+          "values": [
+            "rock",
+            "ice"
+          ]
+        },
+        "detail": {
+          "default": 2,
+          "descriptionEs": "Nivel de tessellación.",
+          "type": "integer",
+          "min": 1,
+          "max": 5
+        },
+        "fractures": {
+          "default": 10,
+          "descriptionEs": "Planos de corte adicionales.",
+          "type": "integer",
+          "min": 4,
+          "max": 30
+        },
+        "roughness": {
+          "default": 0.1,
+          "descriptionEs": "Amplitud fraccional del desgaste geométrico (no rugosidad de shader).",
+          "type": "number",
+          "min": 0,
+          "max": 0.25
+        }
+      },
+      "limitationsEs": [
+        "Sólido cerrado con apoyo plano y concavidades superficiales; no simula rotura o resistencia.",
+        "CRYOS oficial conserva la revisión elegida por el usuario; variante geológica no promovida."
+      ],
+      "publishedUsage": [],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "snow-drift",
+      "titleEs": "Montículo de nieve irregular",
+      "family": "geology",
+      "kind": "geometry",
+      "status": "experimental",
+      "source": "src/geological-solids.js",
+      "tests": [
+        "tests/geological-solids.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "snow-drift",
+          "descriptionEs": "Identificador del elemento.",
+          "type": "id"
+        },
+        "size": {
+          "default": [
+            1,
+            0.25,
+            0.8
+          ],
+          "descriptionEs": "Dimensiones XYZ en metros.",
+          "type": "vector3",
+          "min": 0.001,
+          "max": 10000
+        },
+        "seed": {
+          "default": 1,
+          "descriptionEs": "Semilla reproducible de 32 bits.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "detail": {
+          "default": 2,
+          "descriptionEs": "Tessellación.",
+          "type": "integer",
+          "min": 1,
+          "max": 5
+        },
+        "lobes": {
+          "default": 9,
+          "descriptionEs": "Lóbulos de envolvente viento.",
+          "type": "integer",
+          "min": 3,
+          "max": 24
+        }
+      },
+      "limitationsEs": [
+        "Envolvente cerrada de montículos; no túnel/voladizo, no física de nieve."
+      ],
+      "publishedUsage": [],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "botanical-fruit",
+      "titleEs": "Fruto botánico con tallo y cáliz",
+      "family": "botany",
+      "kind": "geometry",
+      "status": "production",
+      "source": "src/botanical-fruit.js",
+      "tests": [
+        "tests/fructus-botanical.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "botanical-fruit",
+          "descriptionEs": "Raíz de IDs de piezas.",
+          "type": "id"
+        },
+        "type": {
+          "default": "apple",
+          "descriptionEs": "Especie.",
+          "type": "enum",
+          "values": [
+            "apple",
+            "pear",
+            "orange"
+          ]
+        },
+        "width": {
+          "default": 0.1,
+          "descriptionEs": "Anchura en metros.",
+          "type": "number",
+          "min": 0.001,
+          "max": 4
+        },
+        "height": {
+          "default": 0.1,
+          "descriptionEs": "Altura corporal en metros; tallo sobresale.",
+          "type": "number",
+          "min": 0.001,
+          "max": 4
+        },
+        "depth": {
+          "default": 0.1,
+          "descriptionEs": "Profundidad en metros.",
+          "type": "number",
+          "min": 0.001,
+          "max": 4
+        },
+        "seed": {
+          "default": 1,
+          "descriptionEs": "Semilla reproducible de 32 bits.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        }
+      },
+      "limitationsEs": [
+        "La piel, cáliz y tallo se devuelven separados; el adaptador usa material neutro si no se asigna otro.",
+        "El soporte se estima mediante muestreo de secciones; no es certificación de colisiones ni un solver físico."
+      ],
+      "publishedUsage": [
+        "fructus"
+      ],
+      "output": "scene-objects+support-functions",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "ceramic-vase",
+      "titleEs": "Vasija cerámica hueca",
+      "family": "ceramics",
+      "kind": "geometry",
+      "status": "production",
+      "source": "src/ceramic-geometry.js",
+      "tests": [
+        "tests/ceramic-geometry.test.js",
+        "tests/ceramic-shape.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "ceramic-vase",
+          "descriptionEs": "Identificador de grupo.",
+          "type": "id"
+        },
+        "seed": {
+          "default": 1,
+          "descriptionEs": "Semilla reproducible de 32 bits.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "position": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "descriptionEs": "Posición XYZ en metros.",
+          "type": "vector3"
+        },
+        "yaw": {
+          "default": 0,
+          "descriptionEs": "Giro alrededor de Y en radianes.",
+          "type": "number"
+        },
+        "height": {
+          "default": 0.29,
+          "descriptionEs": "Altura en metros.",
+          "type": "number",
+          "min": 0.005,
+          "max": 4
+        },
+        "radius": {
+          "default": 0.105,
+          "descriptionEs": "Radio en metros.",
+          "type": "number",
+          "min": 0.005,
+          "max": 4
+        },
+        "wall": {
+          "default": 0.007,
+          "descriptionEs": "Espesor nominal en metros.",
+          "type": "number",
+          "min": 1e-05,
+          "max": 0.5
+        },
+        "segments": {
+          "default": 96,
+          "descriptionEs": "Muestras angulares; múltiplo de cuatro.",
+          "type": "integer",
+          "min": 48,
+          "max": 192,
+          "multipleOf": 4
+        },
+        "profile": {
+          "default": "full-belly",
+          "descriptionEs": "Perfil de silueta.",
+          "type": "enum",
+          "values": [
+            "classic",
+            "full-belly"
+          ]
+        }
+      },
+      "limitationsEs": [
+        "La malla total está cerrada; las piezas de material body/inner/foot separan índices, no objetos sólidos autónomos.",
+        "El espesor y la altura del asiento deben respetar las restricciones del generador. No simula cocción ni fragilidad."
+      ],
+      "publishedUsage": [
+        "ceramica"
+      ],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "ceramic-cup",
+      "titleEs": "Taza hueca con asa soldada",
+      "family": "ceramics",
+      "kind": "geometry",
+      "status": "production",
+      "source": "src/ceramic-geometry.js",
+      "tests": [
+        "tests/ceramic-geometry.test.js",
+        "tests/ceramic-shape.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "ceramic-cup",
+          "descriptionEs": "Identificador de grupo.",
+          "type": "id"
+        },
+        "seed": {
+          "default": 1,
+          "descriptionEs": "Semilla reproducible de 32 bits.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "position": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "descriptionEs": "Posición XYZ en metros.",
+          "type": "vector3"
+        },
+        "yaw": {
+          "default": 0,
+          "descriptionEs": "Giro alrededor de Y en radianes.",
+          "type": "number"
+        },
+        "height": {
+          "default": 0.095,
+          "descriptionEs": "Altura en metros.",
+          "type": "number",
+          "min": 0.005,
+          "max": 4
+        },
+        "radius": {
+          "default": 0.06,
+          "descriptionEs": "Radio en metros.",
+          "type": "number",
+          "min": 0.005,
+          "max": 4
+        },
+        "wall": {
+          "default": 0.005,
+          "descriptionEs": "Espesor nominal en metros.",
+          "type": "number",
+          "min": 1e-05,
+          "max": 0.5
+        },
+        "segments": {
+          "default": 96,
+          "descriptionEs": "Muestras angulares; múltiplo de cuatro.",
+          "type": "integer",
+          "min": 48,
+          "max": 192,
+          "multipleOf": 4
+        },
+        "profile": {
+          "default": "classic",
+          "descriptionEs": "Perfil de silueta.",
+          "type": "enum",
+          "values": [
+            "classic"
+          ]
+        }
+      },
+      "limitationsEs": [
+        "La malla total está cerrada; las piezas de material body/inner/foot separan índices, no objetos sólidos autónomos.",
+        "El espesor y la altura del asiento deben respetar las restricciones del generador. No simula cocción ni fragilidad."
+      ],
+      "publishedUsage": [
+        "ceramica"
+      ],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "ceramic-saucer",
+      "titleEs": "Platillo de cerámica",
+      "family": "ceramics",
+      "kind": "geometry",
+      "status": "production",
+      "source": "src/ceramic-geometry.js",
+      "tests": [
+        "tests/ceramic-geometry.test.js",
+        "tests/ceramic-shape.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "ceramic-saucer",
+          "descriptionEs": "Identificador de grupo.",
+          "type": "id"
+        },
+        "seed": {
+          "default": 1,
+          "descriptionEs": "Semilla reproducible de 32 bits.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "position": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "descriptionEs": "Posición XYZ en metros.",
+          "type": "vector3"
+        },
+        "yaw": {
+          "default": 0,
+          "descriptionEs": "Giro alrededor de Y en radianes.",
+          "type": "number"
+        },
+        "height": {
+          "default": 0.018,
+          "descriptionEs": "Altura en metros.",
+          "type": "number",
+          "min": 0.005,
+          "max": 4
+        },
+        "radius": {
+          "default": 0.09,
+          "descriptionEs": "Radio en metros.",
+          "type": "number",
+          "min": 0.005,
+          "max": 4
+        },
+        "wall": {
+          "default": 0.005,
+          "descriptionEs": "Espesor nominal en metros.",
+          "type": "number",
+          "min": 1e-05,
+          "max": 0.5
+        },
+        "segments": {
+          "default": 96,
+          "descriptionEs": "Muestras angulares; múltiplo de cuatro.",
+          "type": "integer",
+          "min": 48,
+          "max": 192,
+          "multipleOf": 4
+        },
+        "profile": {
+          "default": "broad-dish",
+          "descriptionEs": "Perfil de silueta.",
+          "type": "enum",
+          "values": [
+            "classic",
+            "broad-dish"
+          ]
+        },
+        "seatHeight": {
+          "default": null,
+          "descriptionEs": "Altura del asiento; nulo usa 4/9 de altura.",
+          "type": "nullable-number",
+          "min": 0.001,
+          "max": 4
+        }
+      },
+      "limitationsEs": [
+        "La malla total está cerrada; las piezas de material body/inner/foot separan índices, no objetos sólidos autónomos.",
+        "El espesor y la altura del asiento deben respetar las restricciones del generador. No simula cocción ni fragilidad."
+      ],
+      "publishedUsage": [
+        "ceramica"
+      ],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "organic-linen",
+      "titleEs": "Lino de mesa con dobladillo e hilo",
+      "family": "textile",
+      "kind": "geometry",
+      "status": "production",
+      "source": "src/linen-organic-geometry.js",
+      "tests": [
+        "tests/linen-organic.test.js",
+        "tests/linen-geometry.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "organic-linen",
+          "descriptionEs": "ID de grupo.",
+          "type": "id"
+        },
+        "center": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "descriptionEs": "Centro del tablero XYZ en metros.",
+          "type": "vector3"
+        },
+        "width": {
+          "default": 0.52,
+          "descriptionEs": "Anchura de tejido en metros; >0.10.",
+          "type": "number",
+          "min": 0.101,
+          "max": 4
+        },
+        "length": {
+          "default": 0.48,
+          "descriptionEs": "Longitud de tejido en metros; >0.10.",
+          "type": "number",
+          "min": 0.101,
+          "max": 4
+        },
+        "seed": {
+          "default": 285,
+          "descriptionEs": "Semilla reproducible.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "thickness": {
+          "default": 0.0009,
+          "descriptionEs": "Espesor en metros.",
+          "type": "number",
+          "min": 0.0003,
+          "max": 0.004
+        },
+        "revision": {
+          "default": "refined",
+          "descriptionEs": "Resolución de la malla, no cambio de simulador.",
+          "type": "enum",
+          "values": [
+            "baseline",
+            "refined"
+          ]
+        },
+        "stitches": {
+          "default": true,
+          "descriptionEs": "Incluir costura 3D separada.",
+          "type": "boolean"
+        },
+        "flatZones": {
+          "default": [
+            {
+              "center": [
+                0,
+                0
+              ],
+              "radius": 0.145,
+              "fade": 0.048
+            }
+          ],
+          "descriptionEs": "Áreas XZ locales sin pliegue, en metros.",
+          "type": "zones2d"
+        },
+        "protectedZones": {
+          "default": [],
+          "descriptionEs": "Apoyos XZ locales adicionales.",
+          "type": "zones2d"
+        }
+      },
+      "limitationsEs": [
+        "Aproximación geométrica de altura, no solver dinámico de tela.",
+        "Los apoyos tienen zonas planas protegidas; la tela no se resuelve contra otros objetos de forma automática."
+      ],
+      "publishedUsage": [
+        "ceramica"
+      ],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "natural-sandstone-arch",
+      "titleEs": "Arco de arenisca erosionado",
+      "family": "geology",
+      "kind": "geometry",
+      "status": "production",
+      "source": "src/sandstone-arch.js",
+      "tests": [
+        "tests/sandstone-arch.test.js",
+        "tests/arcus-scene.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "id": {
+          "default": "natural-sandstone-arch",
+          "descriptionEs": "ID editable.",
+          "type": "id"
+        },
+        "seed": {
+          "default": 7441,
+          "descriptionEs": "Semilla de erosión.",
+          "type": "integer",
+          "min": -2147483648,
+          "max": 2147483647
+        },
+        "detail": {
+          "default": "localized-ledges",
+          "descriptionEs": "Variante de geometría; fractured no fue elegida.",
+          "type": "enum",
+          "values": [
+            "baseline",
+            "eroded",
+            "fractured",
+            "localized-ledges"
+          ]
+        }
+      },
+      "limitationsEs": [
+        "Se usa en ARCUS 0.5.36 con geometría de estratos y detrito; revisión 34/60, no aprobación del elemento ni de la escena.",
+        "La macroforma y dimensiones son fijas; no anunciarlo como generador universal de arcos ni estabilidad estructural. La variante de fracturas fue rechazada en revisión visual.",
+        "El componente debe integrarse con suelo/apoyos y pruebas de intersección propias."
+      ],
+      "publishedUsage": [
+        "arcus"
+      ],
+      "output": "scene-objects",
+      "isolation": "neutral-same-camera",
+      "qualityApproval": null
+    },
+    {
+      "id": "mineral-microfacet",
+      "titleEs": "Microfacetas minerales de piedra",
+      "family": "stone",
+      "kind": "material",
+      "status": "production",
+      "source": "src/webgpu-shaders.js",
+      "tests": [
+        "tests/mineral-microfacet.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.44,
+            0.42,
+            0.38
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.84,
+          "descriptionEs": "Rugosidad nominal de microfaceta; no mide relieve geométrico.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "grain": {
+          "default": 0.77,
+          "descriptionEs": "Intensidad del perfil de superficie procedural; cero es control neutro.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Fracción metálica nominal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Microfacetado y pigmento analítico; no añade espesor ni cambia silueta.",
+        "No hay cupón independiente de geometría arbitraria guardado aquí; pruebas visuales en LITHOS con geometría, luz y cámara fijas."
+      ],
+      "publishedUsage": [
+        "lithos"
+      ],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "sedimentary-rock-grain",
+      "titleEs": "Estratos y grano sedimentario",
+      "family": "stone",
+      "kind": "material",
+      "status": "production",
+      "source": "src/webgpu-shaders.js",
+      "tests": [
+        "tests/sedimentary-rock.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.56,
+            0.34,
+            0.215
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.86,
+          "descriptionEs": "Rugosidad nominal de microfaceta; no mide relieve geométrico.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "grain": {
+          "default": 0.72,
+          "descriptionEs": "Intensidad del perfil de superficie procedural; cero es control neutro.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Fracción metálica nominal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Los estratos no cambian una forma geométrica.",
+        "Experimento material LITHOS de malla, cámara y luz fijas, y componente activo en el litoral de LUMEN; las pruebas no certifican todas las escalas ni un cupón universal.",
+        "ARCUS es una aplicación fuente-only pendiente, no aprobación del material."
+      ],
+      "publishedUsage": [
+        "lumen",
+        "arcus"
+      ],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "tactile-glaze",
+      "titleEs": "Esmalte mineral táctil",
+      "family": "ceramics",
+      "kind": "material",
+      "status": "production",
+      "source": "src/webgpu-shaders.js",
+      "tests": [
+        "tests/tactile-glaze.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.38,
+            0.39,
+            0.2
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.24,
+          "descriptionEs": "Rugosidad nominal de microfaceta; no mide relieve geométrico.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "grain": {
+          "default": 0.68,
+          "descriptionEs": "Intensidad del perfil de superficie procedural; cero es control neutro.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Fracción metálica nominal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Pigmento y microfacetas de óxido filtrados; no modifica la malla ni es un modelo de cocción.",
+        "P/R no idénticos: raster conserva aproximaciones a iluminación y sombras."
+      ],
+      "publishedUsage": [
+        "ceramica"
+      ],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "brushed-metal",
+      "titleEs": "Metal cepillado anisótropo",
+      "family": "metal",
+      "kind": "material",
+      "status": "production",
+      "source": "src/webgpu-shaders.js",
+      "tests": [
+        "tests/brushed-metal.test.js",
+        "tests/machining-phase.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.69,
+            0.75,
+            0.8
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.27,
+          "descriptionEs": "Rugosidad nominal de microfaceta; no mide relieve geométrico.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "grain": {
+          "default": 0.4,
+          "descriptionEs": "Intensidad del perfil de superficie procedural; cero es control neutro.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0.95,
+          "descriptionEs": "Fracción metálica nominal.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "mode": {
+          "default": "parallel",
+          "descriptionEs": "Coordenada local de mecanizado.",
+          "type": "enum",
+          "values": [
+            "parallel",
+            "radial"
+          ]
+        },
+        "axis": {
+          "default": [
+            1,
+            0,
+            0
+          ],
+          "descriptionEs": "Eje local no nulo; se normaliza.",
+          "type": "vector3"
+        },
+        "pitch": {
+          "default": 0.075,
+          "descriptionEs": "Separación física nominal de fase por unidad local.",
+          "type": "number",
+          "min": 1e-06,
+          "max": 10
+        },
+        "center": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "descriptionEs": "Centro local del campo.",
+          "type": "vector3"
+        },
+        "offset": {
+          "default": 0,
+          "descriptionEs": "Desfase en radianes.",
+          "type": "number"
+        }
+      },
+      "limitationsEs": [
+        "Requiere malla real con surfacePhase continua generada por withMachiningPhase. No altera posiciones/índices/base nominal; grano regula elipse GGX.",
+        "La fase radial es aproximada por teselación; distinguir relieve óptico de geometría. Preview conserva su aproximación de ambiente/sombras."
+      ],
+      "publishedUsage": [
+        "horologium"
+      ],
+      "output": "material+mesh-with-phase",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    }
+  ]
+}

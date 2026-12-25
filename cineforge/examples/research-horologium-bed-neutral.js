@@ -1,0 +1,7 @@
+import {film as current} from './research-horologium-smooth-cock.js';
+import {applyWatchBed} from './research-horologium-bed.js';
+import {applyExpandedWatchBed} from './research-horologium-bed-expanded.js';
+const neutral={kind:'default',color:[.49,.49,.49],roughness:.82,metallic:0,grain:0};
+const baseParts=o=>o.id==='horologium-base-drilled-mainplate'||o.id==='horologium-case-annular-bezel'||o.part==='support-column'||o.id==='h-gear-reduction-seat-collar'||o.id==='h-balance-cock-support'||o.id.includes('base-fasteners');
+function study(variant){return {...current,id:'horologium-bed-neutral-'+variant,title:'HOROLOGIUM · Base neutra '+variant,description:'Aislamiento de cama, perímetro, columnas y tornillos con material gris neutro, cámara y luz fijas.',frame(t){const base=current.frame(t),f=variant==='milled'?applyWatchBed(base):variant==='expanded'?applyExpandedWatchBed(base):base;return {...f,objects:f.objects.filter(baseParts).map(o=>({...o,material:neutral})),camera:{eye:[-2.0,12.6,6.0],target:[0,.0,0],fov:36,near:.06,far:80},sun:{direction:[-.70,.80,.15],color:[1,1,1],intensity:2.1,angularRadius:.13},environment:{skyTop:[.38,.38,.38],skyHorizon:[.42,.42,.42],fogColor:[.4,.4,.4],fogDensity:0,ambient:.55,exposure:1,rasterLightingMode:'physical-approx'},lights:[]};}};}
+export const films=['original','milled','expanded'].map(study);export const film=films[0];export default film;

@@ -1,0 +1,8 @@
+// Technical demo, no change to any registered research scene.
+import {rock,plane} from '../src/geometry.js';
+import {fracturedChunk,snowDrift} from '../src/geological-solids.js';
+const gray={color:[.58,.59,.61],roughness:.65,metallic:0,grain:0};
+function grounded(m,x,z,size){let min=Infinity;for(let i=1;i<m.positions.length;i+=3)min=Math.min(min,m.positions[i]);const y=Array.isArray(size)?size[1]:size;return {mesh:m,material:gray,position:[x,-min*y+.015,z],rotation:[0,0,0],scale:Array.isArray(size)?size:[size,size,size]};}
+const old=rock(301,2),newIce=fracturedChunk({size:[1.7,.95,1.3],seed:301,kind:'ice',detail:3,fractures:14,roughness:.12}),newRock=fracturedChunk({size:[1.5,.9,1.1],seed:601,kind:'rock',detail:3,fractures:13,roughness:.16}),snow=snowDrift({size:[1.8,.4,1.35],seed:901,detail:3,lobes:12});
+const objects=[grounded(old,-2.7,.55,[.9,.55,.72]),grounded(newIce,-.85,.55,1),grounded(newRock,.95,.55,1),grounded(snow,2.7,.55,1),{mesh:plane(12,6,1,1),material:{color:[.20,.23,.26],roughness:.85,grain:0,metallic:0},position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]}];
+export const film={id:'geometry-solid-comparison',title:'Comparativa de sólidos geológicos',description:'Roca anterior, fragmentos fracturados y nieve, con material neutro idéntico.',duration:6,fps:24,frame(t){return {objects,camera:{eye:[Math.sin(t*.25)*.35,2.5,7.9],target:[0,.55,.4],fov:48,near:.06,far:50},sun:{direction:[-.65,.70,.42],color:[1,.97,.94],intensity:3.3},environment:{skyTop:[.14,.20,.27],skyHorizon:[.48,.53,.58],fogColor:[.35,.39,.45],fogDensity:.002,ambient:.45,exposure:1.04},time:t,shadowRadius:8}},cues:[]};

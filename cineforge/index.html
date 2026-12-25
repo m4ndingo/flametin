@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090c12">
+  <title>Cineforge | Cine procedural</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./src/player.js"></script>
+</head>
+<body>
+  <main class="app">
+    <header class="masthead">
+      <a class="brand" href="./" aria-label="Cineforge"><span class="logo">◈</span><span>CINEFORGE<small>PROCEDURAL CINEMA · 0.5.36</small></span></a>
+      <div class="header-actions"><a class="gpu-link" href="./research.html">Estudios · 100 escenas</a><a class="gpu-link" id="gpu-nav" href="./gpu.html">◈ Mi GPU · WebGPU</a><span class="chip" id="engine-status"><i></i> COMPROBANDO GRÁFICOS</span></div>
+    </header>
+    <section class="intro">
+      <div><p class="eyebrow">LABORATORIO CINEMATOGRÁFICO / 01</p><h1 id="film-title">Cargando escena…</h1><p id="film-desc" class="description"></p></div>
+      <div class="project-actions"><label class="picker">Proyecto <select id="film-select" aria-label="Seleccionar película"></select></label>
+        <a id="project-gpu-link" class="project-gpu-link" href="./gpu.html">◈ Renderizar este proyecto con mi GPU</a>
+        <a class="study-link" id="project-study-link" href="./research.html">Comparar este proyecto con una referencia ↗</a><small id="project-link-info">Se conserva el proyecto y su instante. El render no empieza hasta que tú lo inicies.</small>
+      </div>
+    </section>
+    <section class="study-strip" id="project-study-strip" hidden aria-label="Estudios registrados">
+      <div class="study-strip-heading"><strong id="project-study-count">Estudios registrados</strong><a href="./research.html">Ver todos y comparar ↗</a></div>
+      <nav id="project-study-list" class="study-strip-list" aria-label="Abrir un estudio"></nav>
+      <div class="research-cycle research-cycle-compact" id="main-cycle-box" aria-label="Próximo ciclo de investigación"><div class="research-cycle-head"><div><strong id="main-cycle-headline">Consultando calendario…</strong> <span id="main-cycle-countdown" class="research-countdown"></span></div><span class="research-cycle-counts" id="main-cycle-counts"></span></div><p id="main-cycle-next"></p><p id="main-cycle-last" class="research-cycle-last"></p><small id="main-cycle-updated" class="research-cycle-updated"></small></div>
+
+    </section>
+    <section class="theater" aria-label="Reproductor cinematográfico">
+      <div class="main-preview-slot"><div id="viewport" class="viewport">
+        <canvas id="canvas" aria-label="Escena 3D procedural"></canvas>
+        <img id="offline-preview" alt="Fotograma de prueba generado por el motor" hidden>
+            <div class="ab-wipe" id="ab-wipe" hidden aria-label="Comparador raster A y B">
+              <div class="ab-wipe-stage" id="ab-wipe-stage">
+                <canvas id="ab-wipe-b" class="ab-wipe-image ab-wipe-b" aria-label="Vista raster B editada"></canvas>
+                <canvas id="ab-wipe-a" class="ab-wipe-image ab-wipe-a" aria-label="Vista raster A base"></canvas>
+                <span class="ab-wipe-side ab-wipe-side-a">A · Base</span><span class="ab-wipe-side ab-wipe-side-b">B · Editado</span>
+                <div class="ab-wipe-divider" aria-hidden="true"><span>↔</span></div>
+                <input type="range" min="0" max="100" step="1" value="50" id="ab-wipe-range" aria-label="Deslizar divisor de A y B">
+                <span class="ab-wipe-status" id="ab-wipe-status">Vista 3D aproximada · A / B</span>
+              </div>
+            </div>
+        <span id="offline-label" hidden>FOTOGRAMA DE PRUEBA · NO INTERACTIVO</span>
+        <div class="top-hud">
+          <span class="pill" id="quality-badge">RASTER · ALTA</span>
+          <span class="pill" id="fps-badge">— FPS</span>
+          <span class="pill" id="inspect-badge" hidden>INSPECCIÓN</span>
+        </div>
+        <div id="captions-panel" class="captions" hidden><span class="cap-title">CÓMO SE HIZO</span><p id="caption"></p></div>
+        <aside id="formula-panel" class="formula" hidden><span class="cap-title">ƒ(t) · PROCEDURAL</span><pre id="formula"></pre></aside>
+        <div id="status" class="status" aria-live="polite" hidden></div>
+      </div></div>
+      <div class="controls">
+        <div id="transport" class="transport">
+          <button id="play" class="play" title="Reproducir / pausar" aria-label="Reproducir">▶</button>
+          <span class="time" id="time">00.00</span>
+          <input id="scrub" type="range" min="0" max="1" step="any" value="0" aria-label="Posición en la película">
+          <span class="time" id="duration">00.00</span>
+          <button id="fullscreen" class="icon" title="Pantalla completa" aria-label="Pantalla completa">⛶</button>
+        </div>
+        <div id="static-info" class="static-info" hidden>
+          <div><strong id="static-title">Fotograma procedural</strong><span id="static-details">Imagen fija · no interactiva</span></div>
+          <button id="retry-live" type="button" hidden>Reintentar vista 3D</button><a id="open-still" href="./proof/alta-cycles.png" target="_blank" rel="noopener" hidden>Ver imagen original ↗</a>
+        </div>
+        <div class="options">
+          <div class="option-group">
+            <label class="small-select">Calidad raster<select id="quality" aria-label="Calidad de la vista rasterizada"><option value="draft">Borrador</option><option value="auto">Auto</option><option value="cine" selected>Alta</option></select></label>
+            <button id="reset-camera" title="Restaurar cámara original">↺ Cámara</button><button id="mode-live" class="mode-button" aria-pressed="true" hidden>3D · WebGL2</button><button id="mode-physical" class="mode-button" aria-pressed="false" hidden>Cine físico offline</button><button id="watch-render" class="render-button" aria-expanded="false" aria-controls="recorded-film" hidden>▶ Película WebGL2 exportada</button><button id="watch-physical-fixed" class="render-button" aria-controls="physical-fixed-film" aria-expanded="false" hidden>▶ Clip físico revisado</button><button id="watch-physical" class="render-button" aria-controls="physical-film" aria-expanded="false" hidden>▶ Diagnóstico anterior · baja resolución</button>
+          </div>
+          <div class="option-group">
+            <button id="caption-toggle" aria-pressed="true" title="Subtítulos técnicos">CC</button>
+            <button id="lang" title="Cambiar idioma" aria-label="Cambiar idioma de subtítulos">ES</button>
+            <button id="formula-toggle" aria-pressed="false" title="Mostrar fórmula">ƒ(t)</button>
+            <button id="mesh-toggle" aria-pressed="false" title="Inspeccionar malla">△ Malla</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="parameter-panel" class="parameter-panel" aria-label="Ajustes artísticos A/B" hidden></section>
+    <section id="local-render-panel" class="proof-panel local-render-panel" hidden aria-label="Último vídeo local">
+      <div class="proof-heading">
+        <div><p class="eyebrow">MI GPU / RESULTADO GUARDADO EN ESTE NAVEGADOR</p><h2 id="local-render-title">Último vídeo local</h2></div>
+        <span class="chip">WEBM · RENDER EXPORTADO</span>
+      </div>
+      <p class="proof-desc" id="local-render-meta"></p>
+      <video id="local-render-video" controls playsinline preload="metadata"></video>
+      <div class="local-render-actions">
+        <label><input id="local-render-loop" type="checkbox"> Repetir</label>
+        <a id="local-render-download" href="" download>Descargar opcionalmente ↓</a>
+        <button id="local-render-delete" type="button">Eliminar copia local</button>
+      </div>
+      <p class="proof-desc">Puedes ver esta película sin descargarla. Es una grabación renderizada, no una vista 3D interactiva. Se guarda únicamente en este navegador y dispositivo; no se sincroniza.</p>
+      <p id="local-render-error" role="status" class="proof-desc" hidden></p>
+    </section>
+    <p id="local-render-status" class="proof-desc" role="status" hidden></p>
+    <section id="proof-panel" class="proof-panel" hidden aria-label="Comparación de calidad">
+      <div class="proof-heading">
+        <div><p class="eyebrow">ALTA / MISMO INSTANTE · 2,8 s</p><h2>CineForge: tres imágenes, dos técnicas</h2></div>
+        <span class="chip">COMPARACIÓN VISUAL</span>
+      </div>
+      <p class="proof-desc">El render rasterizado anterior y el nuevo render físico offline utilizan geometría procedural. La referencia aspiracional es una imagen generativa independiente, no una captura del motor ni una textura de la escena. No es una comparación de FPS.</p>
+      <div class="compare-grid compare-three">
+        <figure><img src="./proof/alta-fullhd.png" alt="ALTA: render procedural WebGL2 CineForge 0.2 a 2,8 segundos" loading="lazy"><figcaption><span>01</span> CineForge v0.2 · rasterizado</figcaption><p>Shaders WebGL2 ejecutados en GLES nativo · 2,8 s</p></figure>
+        <figure><img id="physical-comparison" src="./proof/alta-cycles.png" alt="ALTA: render físico Cycles de geometría procedural a 2,8 segundos" loading="lazy"><figcaption><span>02</span> CineForge · Cine físico offline</figcaption><p id="physical-comparison-label">Cycles · imagen renderizada · 2,8 s</p></figure>
+        <figure><img src="./proof/alta-ai-reference.png" alt="Reinterpretación cinematográfica de referencia generada por IA" loading="lazy"><figcaption><span>03</span> Referencia aspiracional · IA</figcaption><p>Guía de arte externa · no render 3D</p></figure>
+      </div>
+      <div id="recorded-film" class="recorded-film" hidden>
+        <p class="eyebrow">PELÍCULA EXPORTADA · ARCHIVO MP4</p>
+        <h2>ALTA · render cinematográfico v0.2</h2>
+        <video id="rendered-video" controls playsinline preload="metadata" poster="./proof/alta.png">
+          <source src="./proof/alta-cine.mp4" type="video/mp4">
+          Tu navegador no permite reproducir este archivo de vídeo.
+        </video>
+        <p class="proof-desc">Esta película fue renderizada previamente. No es el motor 3D en directo; aquí no se puede orbitar ni inspeccionar la malla. <a href="./proof/alta-cine.mp4" download>Descargar MP4</a></p>
+      </div>
+      <div id="physical-fixed-film" class="recorded-film" hidden>
+        <p class="eyebrow">CINE FÍSICO OFFLINE · CLIP REVISADO</p>
+        <h2>ALTA · render físico revisado</h2>
+        <video id="physical-fixed-video" controls playsinline preload="metadata">Tu navegador no permite reproducir este archivo de vídeo.</video>
+        <p class="proof-desc">Prueba revisada de 1 segundo, con 24 fotogramas calculados y 12 muestras de luz por píxel. Filtrado guiado por geometría, sin interpolación ni niebla volumétrica. No es el corto completo. <span id="physical-fixed-duration">Duración y resolución pendientes de verificar.</span> <a href="./proof/alta-physical-fixed.mp4" download>Descargar MP4</a></p>
+      </div>
+      <div id="physical-film" class="recorded-film" hidden>
+        <p class="eyebrow">DIAGNÓSTICO DE MOVIMIENTO · NO ES EL RESULTADO FINAL</p>
+        <h2>ALTA · microprueba Cycles</h2>
+        <video id="physical-video" controls playsinline preload="metadata">Tu navegador no permite reproducir este archivo de vídeo.</video>
+        <p class="proof-desc">Prueba de movimiento del segundo 2,8 al 3,8 de ALTA, renderizada a propósito a baja resolución. No representa la calidad de la imagen fija ni una película completa. <span id="physical-duration">Duración y resolución pendientes de verificar.</span> <a href="./proof/alta-cycles-motion.mp4" download>Descargar MP4</a></p>
+      </div>
+    </section>
+    <section class="notes">
+      <div><p class="eyebrow">CONTROL CREATIVO</p><p><strong>Arrastra</strong> para orbitar. Usa la rueda o dos dedos para acercarte. Restaura la cámara cinematográfica con ↺ Cámara.</p></div>
+      <div><p class="eyebrow">HECHO CON MATEMÁTICAS</p><p>Geometría calculada, materiales y tiempo de escena. Activa la malla y las fórmulas para inspeccionarlos.</p></div>
+      <div id="scene-details"><p class="eyebrow">PELÍCULA</p><p id="stats">—</p></div>
+    </section>
+    <footer>CINEFORGE · Motor procedural independiente <span>Sin audio · Reproductor 3D y pruebas exportadas</span></footer>
+  </main>
+  <noscript>Activa JavaScript para ver el reproductor.</noscript>
+</body>
+</html>

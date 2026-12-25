@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {film as current} from '../examples/research-ceramica-active.js';
+import {film as candidate,films,applyTactileLinen} from '../examples/research-ceramica-tactile-linen.js';
+import {buildGpuScene,MATERIAL_KIND} from '../src/gpu-scene.js';
+import {rasterMaterialKind} from '../src/renderer.js';
+import {traceWGSL} from '../src/webgpu-shaders.js';
+function compare(a,b,sameRef=false){const {objects:A,...p}=a,{objects:B,...q}=b;assert.deepEqual(p,q);assert.equal(A.length,B.length);let hits=0;for(let i=0;i<A.length;i++){if(A[i].id==='ceramica-linen-fabric'){hits++;assert.equal(A[i].mesh,B[i].mesh);assert.deepEqual(B[i],{...A[i],material:{...A[i].material,kind:'tactile-linen'}});}else if(sameRef)assert.equal(A[i],B[i]);else assert.deepEqual(A[i],B[i]);}assert.equal(hits,1);}
+test('tactile linen candidate modifies only fabric kind (not stitches, scalars, phase or geometry) across all poses and macro cameras',()=>{for(const t of [0,4,8]){const a=current.frame(t);compare(a,applyTactileLinen(a),true);compare(films[1].frame(t),films[2].frame(t));}});
+test('physical36/P39 preserve packed geometry/BVH, only material kind31→36 changes, original metric weave retained',()=>{assert.equal(MATERIAL_KIND['tactile-linen'],36);assert.equal(rasterMaterialKind('tactile-linen'),39);assert(traceWGSL.includes('let fu=720.0;let fv=655.0;'));assert(traceWGSL.includes('if(u32(m.props.w)==36u)'));const a=buildGpuScene(current.frame(4)),b=buildGpuScene(candidate.frame(4));assert.equal(a.triangleCount,b.triangleCount);assert.equal(a.materialCount,b.materialCount);assert.equal(Buffer.compare(Buffer.from(a.nodes),Buffer.from(b.nodes)),0);assert.equal(Buffer.compare(Buffer.from(a.triangles.buffer,a.triangles.byteOffset,a.triangles.byteLength),Buffer.from(b.triangles.buffer,b.triangles.byteOffset,b.triangles.byteLength)),0);let changes=0;for(let k=0;k<a.materials.length;k++)if(a.materials[k]!==b.materials[k]){changes++;assert.equal(k%8,7);assert.equal(a.materials[k],31);assert.equal(b.materials[k],36);}assert.equal(changes,1);});

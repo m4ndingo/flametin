@@ -1,0 +1,44 @@
+# CineForge · Procedural Cinema
+
+Motor de cine procedural para agentes de código. Convierte una descripción en una escena 3D editable: el agente escribe geometría matemática, materiales, iluminación, cámara y animación sobre una API común. El motor lo renderiza en WebGL2 o WebGPU en tu dispositivo. No requiere modelos 3D descargados, difusión como resultado ni una API de pago para ejecutar los ejemplos.
+
+## Probarlo en dos minutos
+
+1. Clona o descarga este repositorio y abre una terminal en su carpeta.
+2. Necesitas Python 3, Node.js y un navegador moderno con WebGL2/WebGPU y aceleración gráfica.
+3. Sirve los ficheros localmente:
+
+```bash
+python -m http.server 8000
+```
+
+En Windows: `py -m http.server 8000`. Abre [el visor](http://localhost:8000/) y [Mi GPU](http://localhost:8000/gpu.html). Prueba [ARCUS](http://localhost:8000/?film=arcus&module=research-arcus-active.js&t=4). No abras el HTML mediante `file://`. Empieza con 480p/1 spp en el trazador para ajustar iluminación, después sube resolución y muestras.
+
+## Usar la skill con un agente
+
+Abre la carpeta del proyecto en tu agente de código. `AGENTS.md` le indica que lea `skills/procedural-cinema/SKILL.md`, el contrato `src/types.d.ts`, `src/engine.js` y los ejemplos. Si tu cliente admite skills de proyecto, puedes copiar `skills/procedural-cinema/` a `.agents/skills/procedural-cinema/`.
+
+Ejemplo de prompt:
+
+> Usa la skill procedural-cinema. Crea un corto de 12 segundos a 24 fps, con una estación científica rodeada de una tormenta de arena y tres planos cinematográficos. Usa el motor existente, no modelos ni texturas externas. Crea un módulo editable independiente en examples/. Genera un fotograma pronto, mejora por partes y comprueba el movimiento antes de exportar.
+
+El agente produce el código y comprueba las imágenes; no tiene que reescribir el renderer. Cada proyecto nuevo exporta `film` o `films[]`, con `frame(t)`, cámara, luz, materiales y objetos. Abre `/?module=mi-escena.js&film=mi-escena`.
+
+## Qué incluye
+
+- `src/`: API de escena, geometría procedural, materiales, preview WebGL2, render físico experimental WebGPU, comparación A/B y diagnósticos.
+- `examples/`: código de los doce estudios y generadores de prueba.
+- `skills/procedural-cinema/`: instrucciones reutilizables para agentes.
+- `experiments/component-library/`: registro y API de componentes reutilizables.
+- `scripts/`, `docs/`, `tests/`: render, exportación, evaluación y pruebas.
+
+```bash
+npm run test:quick
+npm test
+```
+
+Python wgpu, Blender/Cycles, ffmpeg y Playwright son opcionales para flujos offline/exportación, no necesarios para el visor con GPU. Consulta los `--help` de los scripts y `docs/`. La skill describe cómo verificar la calidad visual: geometría, materiales, luz, plausibilidad, composición y limpieza; no confundir más muestras o tests de código con realismo.
+
+**Límites:** el agente genera código, no el motor automáticamente a partir de texto. El render físico está en desarrollo; el rendimiento depende del hardware, la escena y la calidad. El repositorio público es código y ejemplos: no contiene el archivo privado, fotos de referencia o vídeos históricos; algunas pruebas de comparación/clip están disponibles solo al renderizarlas nuevamente.
+
+Versión 0.5.36.

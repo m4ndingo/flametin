@@ -1,0 +1,317 @@
+/** Public frame contract. Coordinates Y-up, angles radians except camera FOV. */
+export type Vec3 = [number, number, number] | readonly [number, number, number];
+export type Mesh = {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  /** Optional continuous procedural surface phase (radians), one per vertex.
+   * Generic mesh attribute; only materials that opt in interpret it. */
+  surfacePhase?: Float32Array;
+  /** Backward compatible alias for surfacePhase. */
+  growth?: Float32Array;
+};
+export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal";
+export interface Material {
+  kind?: MaterialKind;
+  color: Vec3;
+  roughness?: number;
+  metallic?: number;
+  emissive?: number;
+  grain?: number;
+}
+export interface SceneObject {
+  /** Optional semantic instance identity for diagnostics and inventory. */
+  id?:string;
+  groupId?:string;
+  category?:string;
+  part?:string;
+  mesh: Mesh;
+  material: Material;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  castShadow?: boolean;
+}
+export interface Camera {
+  eye: Vec3;
+  target: Vec3;
+  /** Vertical field of view, in degrees. */
+  fov: number;
+  near?: number;
+  far?: number;
+}
+export interface Sun {
+  /** Vector from object toward light. */
+  direction: Vec3;
+  color: Vec3;
+  intensity: number;
+  /** Optional directional-light angular radius in radians. A disk approximation, not nearby area-light geometry. */
+  angularRadius?: number;
+}
+export interface PointLight {
+  /** World position, Y-up. Attenuates with distance. */
+  position: Vec3;
+  /** Normalized sRGB RGB components. */
+  color: Vec3;
+  /** Nonnegative intensity in engine-relative units. */
+  intensity: number;
+}
+export interface Environment {
+  skyTop: Vec3;
+  skyHorizon: Vec3;
+  fogColor: Vec3;
+  fogDensity: number;
+  ambient: number;
+  exposure?: number;
+  /** Optional optical/display response; 0 preserves the legacy grade. */
+  toneMap?: {shadows?:number;highlights?:number};
+  /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
+  reconstructionDetail?: number;
+  /** Optional raster-only radiometric parity approximation; not a path tracer. */
+  rasterLightingMode?: "legacy" | "physical-approx";
+  /** Independent preview-only approximate parity controls; point lights still omit local shadows. */
+  rasterSkyMode?: "legacy" | "physical-approx";
+  rasterFogMode?: "legacy" | "physical-approx";
+  rasterPointMode?: "legacy" | "physical-approx";
+  /** Optional directional cirrus field (procedural, no image textures). */
+  clouds?: {mode?:"cirrus"|"storm";enabled?:boolean;coverage?:number;scale?:number;elevation?:number;wind?:readonly [number,number];haze?:number;azimuth?:number;sunDisk?:number};
+}
+export interface Frame {
+  shadowTarget?: Vec3;
+  shadowRadius?: number;
+  time: number;
+  objects: SceneObject[];
+  camera: Camera;
+  sun: Sun;
+  /** Optional explicit point lights (maximum 8). */
+  lights?: readonly PointLight[];
+  environment: Environment;
+}
+export interface Cue {
+  start: number;
+  end: number;
+  es: string;
+  en: string;
+  formula: string;
+}
+export interface FilmInventoryItem {id:string;type:string;label:string;objectIds:string[];position:Vec3;supportIds?:string[];dimensions?:Vec3;seed?:number;}
+export interface FilmDefinition {
+  id: string;
+  title: string;
+  description: string;
+  duration: number;
+  fps: number;
+  /** Advertises point-light controls without evaluating scene geometry. */
+  hasLocalLights?: boolean;
+  /** Advertises the optional live cloud controls. */
+  hasClouds?: boolean;
+  /** Optional preview-only dielectric water response control. */
+  hasWater?: boolean;
+  /** Optional stable semantic inventory, not inferred from pixels. */
+  inventory?:FilmInventoryItem[];
+  frame(time: number): Frame;
+  cues: Cue[];
+}
+export type Quality = 'draft' | 'auto' | 'cine';
+export interface RenderOptions {
+  quality?: Quality;
+  mesh?: boolean;
+  aspect?: number;
+}
+export interface RendererContract {
+  render(frame: Frame, options?: RenderOptions): void | unknown;
+  dispose(): void;
+}
+export type HeightFn = (x: number, z: number) => number;
+export type ParametricFn = (u: number, v: number) => Vec3;
+
+export type Temporal<T> = T | ((time: number) => T);
+export interface EntityOptions {
+  position?: Temporal<Vec3>;
+  rotation?: Temporal<Vec3>;
+  scale?: Temporal<Vec3 | number>;
+  material?: Temporal<Material>;
+  castShadow?: boolean;
+}
+export interface EntityContract {
+  animate(fn: (time: number) => EntityOptions): EntityContract;
+  at(time: number): SceneObject;
+}
+export interface WorldContract {
+  sun: Temporal<Sun>;
+  lights?: Temporal<readonly PointLight[]>;
+  environment: Temporal<Environment>;
+  add(mesh: Mesh, material: Material, options?: EntityOptions): EntityContract;
+  generate(fn: (time: number) => SceneObject[]): WorldContract;
+  at(time: number): SceneObject[];
+}
+export interface FilmOptions {
+  id?: string;
+  title?: string;
+  description?: string;
+  duration?: number;
+  fps?: number;
+  seed?: number;
+  resolution?: [number, number];
+}
+export interface FilmContract {
+  readonly world: WorldContract;
+  readonly duration: number;
+  readonly fps: number;
+  shot(start: number, end: number, camera: Temporal<Camera>): FilmContract;
+  cue(start: number, end: number, es: string, en: string, formula?: string): FilmContract;
+  validate(): FilmContract;
+  frame(time: number): Frame;
+  descriptor(): FilmDefinition;
+}
+export interface SphereBody {
+  radius: number;
+  mass: number;
+  position: Vec3;
+  velocity?: Vec3;
+  friction?: number;
+  restitution?: number;
+}
+export interface BakedSpheres {
+  duration: number;
+  hz: number;
+  contacts: Array<{time: number; a: number; b: number | 'ground'; impulse: number}>;
+  sample(time: number): Array<{position: number[]; velocity: number[]}>;
+}
+
+export function box(w?: number, h?: number, d?: number): Mesh;
+export function sphere(r?: number, segments?: number, rings?: number): Mesh;
+export function cylinder(r1?: number, r2?: number, h?: number, segments?: number): Mesh;
+export function torus(radius?: number, tube?: number, segments?: number, sides?: number): Mesh;
+export function plane(w?: number, d?: number, n?: number, m?: number, heightFn?: HeightFn): Mesh;
+export function parametric(fn: ParametricFn, uSegments?: number, vSegments?: number, options?: {wrapU?:boolean;wrapV?:boolean;poleVStart?:boolean;poleVEnd?:boolean}): Mesh;
+export function mesh(positions: ArrayLike<number>, indices: ArrayLike<number>, normals?: ArrayLike<number>): Mesh;
+export function roundedBox(w?:number,h?:number,d?:number,radius?:number,segments?:number):Mesh;
+export function rock(seed?:number,detail?:number):Mesh;
+export function terrain(w?:number,d?:number,subdivisions?:number,options?:{seed?:number;amplitude?:number;frequency?:number;octaves?:number}):Mesh;
+export function lathe(profile: ReadonlyArray<readonly [number, number]>, segments?: number): Mesh;
+export function sweep(path: ReadonlyArray<Vec3>, radius?: number, sides?: number): Mesh;
+export function noise2(x:number,y:number,seed?:number):number;
+export function fbm(x:number,y:number,octaves?:number,seed?:number):number;
+export const geometry: {
+  box: typeof box; sphere: typeof sphere; cylinder: typeof cylinder;
+  roundedBox:typeof roundedBox;rock:typeof rock;terrain:typeof terrain;
+  torus: typeof torus; plane: typeof plane; parametric: typeof parametric; mesh: typeof mesh;
+  lathe(profile: ReadonlyArray<readonly [number, number]>, segments?: number): Mesh;
+  sweep(path: ReadonlyArray<Vec3>, radius?: number, sides?: number): Mesh;
+  noise2(x: number, y: number, seed?: number): number;
+  fbm(x: number, y: number, octaves?: number, seed?: number): number;
+};
+export function palette(hex: string): Vec3;
+export function material(color: string | Vec3, options?: Partial<Material>): Material;
+export function seeded(seed?: number): () => number;
+export function clamp(x: number, lo?: number, hi?: number): number;
+export function smooth(t: number): number;
+export function mix<T extends number | number[]>(a: T, b: T, t: number): T;
+export function keyframes<T extends number | number[]>(
+  keys: ReadonlyArray<readonly [number, T]>,
+  options?: {ease?: 'linear' | 'smooth' | ((value: number) => number)}
+): (time: number) => T;
+export const MAX_POINT_LIGHTS: 8;
+export function validatePointLights<T extends readonly PointLight[]>(lights:T):T;
+export const defaultSun: Sun;
+export const defaultEnvironment: Environment;
+export class World implements WorldContract {
+  geometry: typeof geometry;
+  sun: Temporal<Sun>;
+  lights?: Temporal<readonly PointLight[]>;
+  environment: Temporal<Environment>;
+  add(mesh: Mesh, material: Material, options?: EntityOptions): EntityContract;
+  generate(fn: (time: number) => SceneObject[]): this;
+  at(time: number): SceneObject[];
+}
+export class Film implements FilmContract {
+  constructor(options?: FilmOptions);
+  id: string;
+  title: string;
+  description: string;
+  duration: number;
+  fps: number;
+  seed: number;
+  resolution: [number, number];
+  world: World;
+  cues: Cue[];
+  shot(start: number, end: number, camera: Temporal<Camera>): this;
+  cue(start: number, end: number, es: string, en: string, formula?: string): this;
+  validate(): this;
+  frame(time: number): Frame;
+  descriptor(): FilmDefinition;
+}
+export class Renderer implements RendererContract {
+  constructor(canvas: HTMLCanvasElement);
+  render(frame: Frame, options?: RenderOptions): unknown;
+  dispose(): void;
+}
+
+export {appendLeaf,leafMesh,appendFernFrond} from './organic-geometry.js';
+export type {MeshBatch,LeafOptions,FernOptions} from './organic-geometry.js';
+
+export {iceCaveShell,iceStalactite} from './ice-geometry.js';
+export type {CaveSectionField,CaveShellOptions,IcicleOptions} from './ice-geometry.js';
+
+export {sculptNoise3,createMultiscaleField,scatterSculptFeatures,sculptMesh,implicitSurface} from './multiscale-geometry.js';
+export type {SculptField,SculptFeatureKind,AnisotropicLayer,StrataField,SculptFeature,MultiscaleFieldOptions,ScatterSculptOptions,SculptOptions,SculptStats,ImplicitSurfaceOptions} from './multiscale-geometry.js';
+
+export {fracturedChunk,snowDrift} from './geological-solids.js';
+export type {GeologicalSolidOptions,FracturedChunkOptions,SnowDriftOptions} from './geological-solids.js';
+
+export {createFruit,createBasket,createStall} from './fruit-geometry.js';
+export type {FruitType,GeometryRevision,MarketPartRole,MarketPart,FruitOptions,FruitGeometry,BasketOptions,BasketGeometry,StallOptions} from './fruit-geometry.js';
+
+export {createBotanicalFruit,sectionSupports} from './botanical-fruit.js';
+export type {BotanicalFruitOptions,BotanicalFruitGeometry} from './botanical-fruit.js';
+export {createNautilusShell,createBeachPebble,createBeachGrains} from './nautilus-geometry.js';
+export type {NautilusShellOptions,NautilusShellPart,NautilusShell,BeachPebbleOptions,BeachGrainsOptions,BeachGrainGroup} from './nautilus-geometry.js';
+
+export {withSurfacePhase} from './surface-phase.js';
+
+export {createHarborCrane} from './harbor-crane.js';
+export type {HarborCraneOptions,HarborCraneGeometry,HarborCraneInventoryItem} from './harbor-crane.js';
+export {createHarborBench,createHarborRailing,createMooringBollard,createHarborBin,createHarborPerson,createFishingRod,createHarborGull,createHarborBuoy,createLifebuoyStand} from './harbor-props.js';
+export type {HarborPropOptions,HarborBenchOptions,HarborRailingOptions,HarborBinOptions,HarborPersonOptions,FishingRodOptions,HarborGullOptions,LifebuoyStandOptions} from './harbor-props.js';
+
+/** Generic roughness calibration for an opaque dielectric; preserves other fields. */
+export function calibrateDielectricMaterial(material:Material,options?:{offset?:number;scale?:number}):Material;
+
+export {createBryophyteCarpet,makeMossSurfaceSampler} from "./bryophyte-carpet.js";
+export type {BryophyteCarpetOptions,MossSurfaceHit} from "./bryophyte-carpet.js";
+
+export {expandMossCanopy} from "./bryophyte-canopy.js";
+export {dampWaterGeometry} from './water-geometry.js';
+export {createCeramicVase,createCeramicCup,createCeramicSaucer,createCeramicWholeMesh,ceramicSaucerSeat} from './ceramic-geometry.js';
+export type {CeramicOptions} from './ceramic-geometry.js';
+export {createLinenCloth,createLinenSurface,linenContactHeight} from './linen-geometry.js';
+export {createOrganicLinenLift,deformOrganicLinen,createOrganicLinenCloth} from './linen-organic-geometry.js';
+export type {OrganicLinenOptions} from './linen-organic-geometry.js';
+export {createLighthouse,createLighthouseAssembly,createLighthouseWallMesh,lighthouseInfo} from './lighthouse-geometry.js';
+export type {LighthouseOptions,LighthouseInfo} from './lighthouse-geometry.js';
+export {createCoastalRock,coastalRockHeight,createCoastalShoreSampler,coastalShoreDistance} from './coastal-rock-geometry.js';
+export type {CoastalRockOptions} from './coastal-rock-geometry.js';
+export {createStormOcean} from './storm-ocean-geometry.js';
+export type {StormOceanOptions,OceanFrameOptions,OceanSample,OceanStats,OceanFoamProfile} from './storm-ocean-geometry.js';
+export {createCoastalSlate} from './coastal-slate-geometry.js';
+export {createCoastalSlatePlates} from './coastal-slate-plates.js';
+export {widenCoastalForeground,createShoreSamplerFromMesh} from './coastal-foreground-geometry.js';
+export type {CoastalForegroundOptions} from './coastal-foreground-geometry.js';
+export {refineCoastalFlakes} from './coastal-flake-geometry.js';
+export type {CoastalFlakeOptions} from './coastal-flake-geometry.js';
+export {involuteGearOutline,createInvoluteSpurGear,watchGearAngles,createWatchGearTrain} from './watch-gears.js';
+export type {GearOptions,GearOutlineOptions} from './watch-gears.js';
+export {perforatedMechanicalPlate,turnedMechanicalProfile,slottedMechanicalScrew,createWatchHousing} from './watch-housing.js';
+export type {WatchPlateOptions,WatchScrewOptions,WatchHousingOptions} from './watch-housing.js';
+export {createBalanceWheelMesh,createHairspringMesh,createPivotJewelMesh,createWatchBalance} from './watch-balance.js';
+export type {WatchBalanceRevision,WatchPivot} from './watch-balance.js';
+export {withMachinedGearNormals} from './machined-gear-normals.js';
+export {withMachiningPhase} from './machining-phase.js';
+export type {MachiningPhaseOptions} from './machining-phase.js';
+export {reductionLayout,reductionAngles,createAuxiliaryReduction} from './watch-reduction.js';
+export type {ReductionOptions,ReductionLayout} from './watch-reduction.js';
+export {contouredMechanicalPlate,createJoinedWatchHousing} from './watch-housing-joined.js';
+export type {ContouredMechanicalPlateOptions} from './watch-housing-joined.js';
+export {sampleMonotoneContour,createJoinedWatchHousingSmooth} from './watch-housing-joined-smooth.js';
+export {createSmoothBalanceCockMesh} from './watch-balance-cock-v2.js';

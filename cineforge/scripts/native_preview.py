@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Offline verification bridge: same GLSL + deterministic JS frames, native Mesa EGL.
+Requires Linux EGL/GLES3, Pillow, Node. This is NOT a WebGL/browser benchmark.
+"""
+import ctypes as C, subprocess, json, re, os, pathlib, base64, time, argparse
+from PIL import Image
+os.environ.setdefault('EGL_PLATFORM','surfaceless')
+os.environ.setdefault('MESA_SHADER_CACHE_DIR','/tmp')
+P=C.c_void_p; I=C.c_int; U=C.c_uint; F=C.c_float; S=C.c_char_p
+egl=C.CDLL('libEGL.so.1'); g=C.CDLL('libGLESv2.so.2')
+def bind(lib,name,result,*args):
+ fn=getattr(lib,name);fn.restype=result;fn.argtypes=args;return fn
+def E(name,res,*args): return bind(egl,name,res,*args)
+def G(name,res,*args): return bind(g,'gl'+name,res,*args)
+# GLES constants are specified explicitly to avoid extra Python dependencies.
+def init(width,height):
+ d=E('eglGetDisplay',P,P)(None);a,b=I(),I()
+ assert E('eglInitialize',U,P,C.POINTER(I),C.POINTER(I))(d,C.byref(a),C.byref(b))
+ assert E('eglBindAPI',U,U)(0x30a0)
+ attrs=(I*15)(0x3033,1,0x3040,0x40,0x3025,24,0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3038)
+ config=P();n=I();assert E('eglChooseConfig',U,P,C.POINTER(I),C.POINTER(P),I,C.POINTER(I))(d,attrs,C.byref(config),1,C.byref(n)) and n.value
+ ctx=E('eglCreateContext',P,P,P,P,C.POINTER(I))(d,config,None,(I*3)(0x3098,3,0x3038))
+ surf=E('eglCreatePbufferSurface',P,P,P,C.POINTER(I))(d,config,(I*5)(0x3057,width,0x3056,height,0x3038))
+ assert ctx and surf and E('eglMakeCurrent',U,P,P,P,P)(d,surf,surf,ctx)
+ print('GPU:',G('GetString',S,U)(0x1f01).decode(),flush=True)
+def gen(name):
+ n=U();G('Gen'+name,None,I,C.POINTER(U))(1,C.byref(n));return n.value
+def shader(source,typ):
+ sh=G('CreateShader',U,U)(typ);s=S(source.encode());G('ShaderSource',None,U,I,C.POINTER(S),C.POINTER(I))(sh,1,C.byref(s),None);G('CompileShader',None,U)(sh)
+ st=I();G('GetShaderiv',None,U,U,C.POINTER(I))(sh,0x8b81,C.byref(st))
+ if not st.value:
+  log=C.create_string_buffer(8192);G('GetShaderInfoLog',None,U,I,C.POINTER(I),P)(sh,8192,None,log);raise RuntimeError(log.value.decode())
+ return sh
+def program(v,f):
+ p=G('CreateProgram',U)()
+ for src,t in [(v,0x8b31),(f,0x8b30)]:G('AttachShader',None,U,U)(p,shader(src,t))
+ G('LinkProgram',None,U)(p)
+ st=I();G('GetProgramiv',None,U,U,C.POINTER(I))(p,0x8b82,C.byref(st))
+ if not st.value:
+  log=C.create_string_buffer(8192);G('GetProgramInfoLog',None,U,I,C.POINTER(I),P)(p,8192,None,log);raise RuntimeError(log.value.decode())
+ return p
+loccache={}
+def uniform(p,n,value,kind='f'):
+ loc=loccache.setdefault((p,n),G('GetUniformLocation',I,U,S)(p,n.encode()))
+ if loc<0:return
+ if kind=='m':G('UniformMatrix4fv',None,I,I,C.c_ubyte,C.POINTER(F))(loc,1,0,(F*16)(*value))
+ elif kind=='v':G('Uniform3f',None,I,F,F,F)(loc,*value)
+ elif kind=='v4':G('Uniform4f',None,I,F,F,F,F)(loc,*value)
+ elif kind=='i':G('Uniform1i',None,I,I)(loc,value)
+ else:G('Uniform1f',None,I,F)(loc,value)
+def mesh_upload(m):
+ vao=gen('VertexArrays');G('BindVertexArray',None,U)(vao)
+ for key,attr,typ in [('positions',0,0x8892),('normals',1,0x8892),('indices',None,0x8893)]+([('surfacePhase',2,0x8892)] if 'surfacePhase' in m else [('growth',2,0x8892)] if 'growth' in m else []):
+  buf=gen('Buffers');data=base64.b64decode(m[key])
+  G('BindBuffer',None,U,U)(typ,buf);G('BufferData',None,U,C.c_ssize_t,P,U)(typ,len(data),C.c_char_p(data),0x88e4)
+  if attr is not None:G('EnableVertexAttribArray',None,U)(attr);G('VertexAttribPointer',None,U,I,U,C.c_ubyte,I,P)(attr,1 if key in ('surfacePhase','growth') else 3,0x1406,0,0,None)
+ return vao,m['count']
+def draw(m):
+ G('BindVertexArray',None,U)(m[0]);G('DrawElements',None,U,I,U,P)(4,m[1],0x1405,None)
+def depth_target(size):
+ tex=gen('Textures');fbo=gen('Framebuffers')
+ G('BindTexture',None,U,U)(0xde1,tex);G('TexImage2D',None,U,I,I,I,I,I,U,U,P)(0xde1,0,0x81a6,size,size,0,0x1902,0x1405,None)
+ for p,v in [(0x2801,0x2600),(0x2800,0x2600),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,p,v)
+ G('BindFramebuffer',None,U,U)(0x8d40,fbo);G('FramebufferTexture2D',None,U,U,U,U,I)(0x8d40,0x8d00,0xde1,tex,0)
+ G('DrawBuffers',None,I,C.POINTER(U))(1,(U*1)(0));G('ReadBuffer',None,U)(0)
+ assert G('CheckFramebufferStatus',U,U)(0x8d40)==0x8cd5
+ G('BindFramebuffer',None,U,U)(0x8d40,0);G('BindTexture',None,U,U)(0xde1,0)
+ return tex,fbo
+def color(c,default):
+ if isinstance(c,str):return [int(c[i:i+2],16)/255 for i in [1,3,5]]
+ return c if c is not None else default
+def render(frame,meshes,programs,target,width,height,size,pcf=2):
+ p,depth,sky,skyvao=programs;tex,fbo=target;camera=frame['camera'];env=frame['environment'];sun=frame['sun']
+ eye=camera['eye'];light=frame['light'];suncolor=color(sun.get('color'),[1,.86,.67]);top=color(env.get('skyTop'),[.14,.28,.46]);horizon=color(env.get('skyHorizon'),[.64,.7,.77])
+ intensity=sun.get('intensity',3);exposure=env.get('exposure',1.05)
+ # Shadow pass.
+ G('BindFramebuffer',None,U,U)(0x8d40,fbo);G('Viewport',None,I,I,I,I)(0,0,size,size)
+ G('Enable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0b44);G('ColorMask',None,*([C.c_ubyte]*4))(0,0,0,0);G('Clear',None,U)(0x100)
+ G('UseProgram',None,U)(depth);G('Enable',None,U)(0x8037);G('PolygonOffset',None,F,F)(1,1)
+ for o,mvp in zip(frame['objects'],frame['shadowMVP']):
+  if o['castShadow']:uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
+ G('Disable',None,U)(0x8037);G('ColorMask',None,*([C.c_ubyte]*4))(1,1,1,1)
+ # Sky + main pass.
+ G('BindFramebuffer',None,U,U)(0x8d40,0);G('Viewport',None,I,I,I,I)(0,0,width,height);G('Clear',None,U)(0x4100)
+ G('Disable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(0)
+ G('UseProgram',None,U)(sky)
+ for k,v in dict(uForward=frame['forward'],uRight=frame['right'],uUp=frame['up'],uSun=light,uSunColor=suncolor,uSkyTop=top,uHorizon=horizon).items():uniform(sky,k,v,'v')
+ import math
+ for k,v in dict(uAspect=frame['aspect'],uTanHalf=math.tan(frame['fov']/2),uExposure=exposure,uIntensity=intensity).items():uniform(sky,k,v)
+ clouds=frame.get('cloudUniforms',{'a':[0,0,0,0],'b':[0,0,0,0]});uniform(sky,'uCloudA',clouds['a'],'v4');uniform(sky,'uCloudB',clouds['b'],'v4');tone=frame.get('toneMapUniforms',{'shadows':0,'highlights':0});uniform(sky,'uToneShadows',tone['shadows']);uniform(sky,'uToneHighlights',tone['highlights']);uniform(sky,'uSkyParity',int(env.get('rasterSkyMode')=='physical-approx'),'i');uniform(sky,'uAmbient',env.get('ambient',.7))
+ G('BindVertexArray',None,U)(skyvao);G('DrawArrays',None,U,I,I)(4,0,3)
+ G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71);G('UseProgram',None,U)(p)
+ uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
+ for k,v in dict(uEye=eye,uLight=light,uSunColor=suncolor,uFogColor=color(env.get('fogColor'),horizon),uHorizon=horizon,uSkyTop=top,uResolution=[width,height,0]).items():uniform(p,k,v,'v')
+ for k,v in dict(uShadowTexel=1/size,uSunIntensity=intensity,uAmbient=env.get('ambient',.7),uFogDensity=env.get('fogDensity',.014),uExposure=exposure).items():uniform(p,k,v)
+ uniform(p,'uLightingParity',int(env.get('rasterLightingMode')=='physical-approx'),'i')
+ uniform(p,'uSunDiskTangent',math.tan(max(0,min(.6,sun.get('angularRadius',0)))));rad=frame.get('shadowRadius',8);uniform(p,'uShadowDepthToUv',(5*rad-.1)/max(1e-5,2*rad))
+ uniform(p,'uFogParity',int(env.get('rasterFogMode')=='physical-approx'),'i');uniform(p,'uPointParity',int(env.get('rasterPointMode')=='physical-approx'),'i')
+ lights=frame.get('lights',[])[:8];uniform(p,'uPointCount',len(lights),'i')
+ for i,local in enumerate(lights):
+  uniform(p,f'uPointPosition[{i}]',local['position'],'v');uniform(p,f'uPointColorIntensity[{i}]',[*local['color'],local['intensity']],'v4')
+ G('ActiveTexture',None,U)(0x84c0);G('BindTexture',None,U,U)(0xde1,tex)
+ for k,v in dict(uShadow=0,uShadowEnabled=1,uPCF=pcf,uWire=0).items():uniform(p,k,v,'i')
+ for o in frame['objects']:
+  m=o['material'];uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.5]*3),'v');uniform(p,'uMaterialKind',18 if m.get('kind') in ('ice','glacial-ice') else 19 if m.get('kind')=='snow' else 20 if m.get('kind')=='shell-nacre' else 21 if m.get('kind')=='shell-nacre-interior' else 22 if m.get('kind')=='phase-pigment-worn' else 23 if m.get('kind')=='phase-laminate-worn' else 24 if m.get('kind') in ('weathered-masonry','stained-masonry') else 25 if m.get('kind')=='rain-stained-masonry' else 26 if m.get('kind') in ('sedimentary-rock','weathered-limestone') else 27 if m.get('kind')=='sedimentary-rock-grain' else 28 if m.get('kind')=='mineral-microfacet' else 29 if m.get('kind')=='mineral-microfacet-varied' else 30 if m.get('kind')=='leaf-surface-parity' else 31 if m.get('kind')=='leaf-thin-parity' else 32 if m.get('kind')=='leaf-reflect-parity' else 33 if m.get('kind')=='glazed-ceramic' else 34 if m.get('kind')=='woven-linen' else 39 if m.get('kind')=='tactile-linen' else 35 if m.get('kind')=='planed-wood' else 36 if m.get('kind')=='speckled-glaze' else 37 if m.get('kind')=='planed-wood-varied' else 38 if m.get('kind')=='tactile-glaze' else 40 if m.get('kind')=='water-surface-parity' else 41 if m.get('kind')=='machined-metal' else 42 if m.get('kind')=='brushed-metal' else 0,'i')
+  for k,v in dict(uRough=m.get('roughness',.6),uMetal=m.get('metallic',0),uEmissive=m.get('emissive',0),uGrain=m.get('grain',0)).items():uniform(p,k,v)
+  draw(meshes[o['idx']])
+ raw=C.create_string_buffer(width*height*4);G('ReadPixels',None,I,I,I,I,U,U,P)(0,0,width,height,0x1908,0x1401,raw)
+ err=G('GetError',U)();assert not err,hex(err)
+ return Image.frombytes('RGBA',(width,height),raw.raw).transpose(Image.Transpose.FLIP_TOP_BOTTOM).convert('RGB')
+def main():
+ ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--film',default='alta');ap.add_argument('--time',type=float,default=5);ap.add_argument('--count',type=int,default=1);ap.add_argument('--fps',type=int,default=24);ap.add_argument('--width',type=int,default=960);ap.add_argument('--height',type=int,default=540);ap.add_argument('--output',default='proof');ap.add_argument('--shadow',type=int,default=1024);ap.add_argument('--pcf',type=int,choices=[0,1,2],default=2);ap.add_argument('--module',help='Optional module filename in examples/ (e.g. research-noctis.js)');ap.add_argument('--parameters',help='A/B project parameters JSON file (or inline JSON object), exported by the player')
+ args=ap.parse_args();root=pathlib.Path(__file__).resolve().parents[1]
+ cmd=['node',str(root/'scripts/export_scene.js'),args.film,str(args.time),str(args.count),str(args.fps),str(args.width/args.height)]
+ if args.module is not None:cmd.extend(['--module',args.module])
+ if args.parameters is not None:
+  params=args.parameters if args.parameters.lstrip().startswith('{') else str(pathlib.Path(args.parameters).resolve())
+  cmd.extend(['--parameters',params])
+ t=time.monotonic();data=json.loads(subprocess.check_output(cmd,cwd=root))
+ print(f'geometry/frame data {time.monotonic()-t:.2f}s: {len(data["meshes"])} unique meshes',flush=True)
+ init(args.width,args.height)
+ src=(root/'src/renderer.js').read_text();s=dict(re.findall(r'const (\w+) = `(#version 300 es.*?)`;',src,re.S))
+ programs=(*[program(s[a],s[b]) for a,b in [('VERTEX','FRAGMENT'),('SHADOW_VERT','SHADOW_FRAG'),('SKY_VERT','SKY_FRAG')]],gen('VertexArrays'))
+ target=depth_target(args.shadow);meshes=[mesh_upload(m) for m in data['meshes']]
+ G('ClearDepthf',None,F)(1);G('ClearColor',None,F,F,F,F)(0,0,0,1);G('DepthFunc',None,U)(0x0203)
+ folder=pathlib.Path(args.output);folder.mkdir(parents=True,exist_ok=True)
+ start=time.monotonic()
+ for i,frame in enumerate(data['frames']):
+  im=render(frame,meshes,programs,target,args.width,args.height,args.shadow,args.pcf)
+  path=folder/(f'{args.film}.png' if args.count==1 else f'{args.film}-{i:04d}.png')
+  im.save(path)
+ print(f'{args.count} offline frames rendered and saved in {time.monotonic()-start:.2f}s',flush=True)
+if __name__=='__main__':main()

@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {withMachiningPhase} from '../src/machining-phase.js';
+import {mesh} from '../src/geometry.js';
+import {buildGpuScene,MATERIAL_KIND} from '../src/gpu-scene.js';
+import {rasterMaterialKind} from '../src/renderer.js';
+const source=mesh([0,0,0,1,0,0,1,0,1,0,0,1],[0,2,1,0,3,2],[0,1,0,0,1,0,0,1,0,0,1,0]);
+test('machining phases are local scalar fields, exact source geometry and bounded input',()=>{
+ const a=withMachiningPhase(source,{axis:[2,0,0],pitch:1,offset:.3});
+ const b=withMachiningPhase(source,{axis:[0,1,0],mode:'radial',pitch:1});
+ assert.strictEqual(a.positions,source.positions);assert.strictEqual(a.indices,source.indices);assert.strictEqual(a.normals,source.normals);
+ assert.equal(a.surfacePhase.length,4);assert.ok(Math.abs(a.surfacePhase[1]-2*Math.PI-.3)<2e-6);
+ assert.ok(Math.abs(b.surfacePhase[2]-2*Math.PI*Math.sqrt(2))<2e-6);
+ assert.throws(()=>withMachiningPhase(source,{axis:[0,0,0]}));assert.throws(()=>withMachiningPhase(source,{pitch:0}));
+ assert.throws(()=>withMachiningPhase(source,{mode:'invalid'}));assert.equal(source.surfacePhase,undefined);
+});
+test('opt-in machined conductor uses existing phase/metal ABI, no changes to packed triangle geometry/BVH',()=>{
+ const phase=withMachiningPhase(source,{axis:[0,0,1],pitch:.07});
+ const obj={mesh:phase,position:[2,1,3],rotation:[.3,.7,.1],scale:[1,1,1],material:{kind:'steel',color:[.75,.78,.8],metallic:.95,roughness:.27,grain:.35}};
+ const a=buildGpuScene({objects:[obj]}),b=buildGpuScene({objects:[{...obj,material:{...obj.material,kind:'machined-metal'}}]});
+ assert.deepEqual(a.triangles,b.triangles);assert.deepEqual(a.nodes,b.nodes);
+ assert.deepEqual(a.materials.subarray(0,7),b.materials.subarray(0,7));
+ assert.equal(a.materials[7],MATERIAL_KIND.steel);assert.equal(b.materials[7],MATERIAL_KIND['machined-metal']);assert.equal(b.materials[7],37);
+ assert.equal(rasterMaterialKind('machined-metal'),41);assert.equal(rasterMaterialKind('steel'),0);assert.equal(rasterMaterialKind('brass'),0);
+ assert.throws(()=>buildGpuScene({objects:[{...obj,mesh:source,material:{...obj.material,kind:'machined-metal'}}]}),/phase/i);
+});
+test('machined branch is opt-in, has neutral zero-grain path and no texture/sampler input',async()=>{
+ const fs=await import('node:fs/promises');
+ const w=await fs.readFile(new URL('../src/webgpu-shaders.js',import.meta.url),'utf8');
+ const gl=await fs.readFile(new URL('../src/renderer.js',import.meta.url),'utf8');
+ const body=w.slice(w.indexOf('fn machinedMetalSurface('),w.indexOf('fn organicSurface('));
+ const raster=gl.slice(gl.indexOf('if(uMaterialKind==41){'),gl.indexOf('if(uMaterialKind==40){vec3 c=clamp(uColor'));
+ assert.ok(body.startsWith('fn machinedMetalSurface(')&&raster.startsWith('if(uMaterialKind==41){'));
+ assert.match(body,/if\(grain<=0\.0\)\{return Surface\(m\.base\.xyz,n,m\.props\.x\);\}/);
+ assert.match(raster,/if\(grain>0\.\)/);
+ assert.doesNotMatch(body,/texture|sampler|@binding/);
+ assert.doesNotMatch(raster,/texture|sampler/);
+ assert.match(w,/else if\(kind==37u\)\{surface=machinedMetalSurface/);
+ assert.match(w,/else\{surface=organicSurface/);
+});

@@ -1,0 +1,3 @@
+import {film as current} from './research-lithos-moss-albedo.js';
+export const film={...current,id:'lithos',title:'LITHOS · El muro vivo',description:'Piedra de microfacetas minerales, briofitas adheridas con cobertura real, bosque 3D. Calibración aproximada P/R y reconstrucción física guiada por confianza, tras pruebas aisladas. En mejora.',frame(t){const f=current.frame(t);return {...f,environment:{...f.environment,rasterLightingMode:'physical-approx',reconstructionDetail:.5},objects:f.objects.map(o=>o.id.startsWith('lithos-stone-')?{...o,material:{...o.material,kind:'mineral-microfacet'}}:o)};}};
+export default film;
