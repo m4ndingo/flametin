@@ -13,12 +13,21 @@ OPENER=build_opener(ProxyHandler({}), NoRedirect())
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
 def checkout_id(root):
+    # This marker distinguishes checkouts even when a user copies a whole tree,
+    # including the previous marker and identical engine bytes. Only the hash
+    # of the resolved directory is served on loopback; no absolute path leaks.
     marker=root/'.cineforge-server-id'
+    value=('v2:'+hashlib.sha256(os.fsencode(os.path.normcase(str(root.resolve())))).hexdigest()+'\n').encode('ascii')
+    if marker.is_symlink():raise RuntimeError('Identificador de servidor local no válido (enlace simbólico).')
+    if marker.exists() and not marker.is_file():raise RuntimeError('Identificador de servidor local no válido (no es un archivo regular).')
+    if marker.is_file() and marker.read_bytes()==value:return value
+    tmp=root/('.cineforge-server-id.'+uuid.uuid4().hex+'.tmp')
     try:
-        with marker.open('x',encoding='ascii',newline='\n') as f:f.write(uuid.uuid4().hex+'\n')
-    except FileExistsError:pass
-    value=marker.read_bytes().replace(b'\r\n',b'\n')
-    if len(value)!=33:raise RuntimeError('Identificador de servidor local no válido.')
+        with tmp.open('xb') as f:f.write(value)
+        os.replace(tmp,marker)
+    finally:
+        try:tmp.unlink()
+        except FileNotFoundError:pass
     return value
 
 def same_engine(port, root, identity):
