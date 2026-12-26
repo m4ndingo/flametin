@@ -13,7 +13,11 @@ git clone https://github.com/m4ndingo/flametin.git
 cd flametin/cineforge
 ```
 
+Dile al agente, por ejemplo:
+
 > Crea un corto de 12 segundos de una estación científica durante una tormenta de arena.
+
+No hace falta repetir los requisitos técnicos ni arrancar el servidor a mano. `AGENTS.md` activa el contrato de la skill en esta carpeta; el agente te entrega el enlace del proyecto probado en tu servidor local, usando su puerto real. Para explorar las demos sin agente, ejecuta `npm run serve` y abre la URL que aparece.
 
 [Guía de uso y código del motor](./cineforge/README.md) · [Skill](./cineforge/skills/procedural-cinema/SKILL.md) · [Modelo 3D de Flametín V2](./cineforge/examples/flametin-avatar-v2.js)
 

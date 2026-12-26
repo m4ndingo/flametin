@@ -6,35 +6,39 @@ Portada: reconstrucción V2 procedural de Flametín, proporciones y silueta ajus
 
 Motor de cine procedural para agentes de código. Convierte una descripción en una escena 3D editable: el agente escribe geometría matemática, materiales, iluminación, cámara y animación sobre una API común. El motor lo renderiza en WebGL2 o WebGPU en tu dispositivo. No requiere modelos 3D descargados, difusión como resultado ni una API de pago para ejecutar los ejemplos.
 
-## Probarlo en dos minutos
+## Probarlo con un agente
 
-1. Clona o descarga este repositorio y abre una terminal en su carpeta.
-2. Necesitas Python 3, Node.js y un navegador moderno con WebGL2/WebGPU y aceleración gráfica.
-3. Sirve los ficheros localmente:
-
-```bash
-python scripts/serve_local.py
-```
-
-En Windows: `py scripts/serve_local.py`. El agente lo ejecuta automáticamente, reutiliza un servidor CineForge existente o inicia uno local, e indica el puerto real. Abre [el visor](http://localhost:8000/) y [Mi GPU](http://localhost:8000/gpu.html). Prueba [ARCUS](http://localhost:8000/?film=arcus&module=research-arcus-active.js&t=4). No abras el HTML mediante `file://`. Empieza con 480p/1 spp en el trazador para ajustar iluminación, después sube resolución y muestras.
-
-## Usar la skill con un agente
-
-Abre la carpeta del proyecto en tu agente de código. `AGENTS.md` le indica que lea `skills/procedural-cinema/SKILL.md`, el contrato `src/types.d.ts`, `src/engine.js` y los ejemplos. Si tu cliente admite skills de proyecto, puedes copiar `skills/procedural-cinema/` a `.agents/skills/procedural-cinema/`.
-
-Ejemplo de prompt (solo el resultado creativo):
+1. Clona el repositorio y abre **`flametin/cineforge/`** como carpeta de trabajo de tu agente de código.
+2. Ten instalados Node.js, Python 3 y un navegador moderno con WebGL2; para el render físico en tu propia GPU se necesita también WebGPU.
+3. Describe lo que quieres ver. Por ejemplo:
 
 > Crea un corto de 12 segundos de una estación científica durante una tormenta de arena.
 
-Eso es todo. La skill arranca o reutiliza el servidor local y te entrega la URL. Impone automáticamente el contrato técnico: motor existente, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones. Si aportas una referencia para reproducirla, la skill exige medir y comparar proporciones, silueta, rasgos, pose y color antes de aceptar el modelo; la fidelidad precede a la estética.
+Eso es todo. `AGENTS.md` indica al agente que aplique automáticamente `skills/procedural-cinema/SKILL.md`. La skill se ocupa del motor, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones ni instalar la skill globalmente. Si tu cliente no lee `AGENTS.md`, pídele una vez que use la skill `procedural-cinema` incluida en el proyecto.
 
-El agente produce el código y comprueba las imágenes; no tiene que reescribir el renderer. Cada proyecto nuevo exporta `film` o `films[]`, con `frame(t)`, cámara, luz, materiales y objetos. El agente registra automáticamente el borrador local al generar el primer fotograma válido: aparece en la página principal, Mi GPU y Estudios, sin cambiar los doce estudios oficiales. La página principal abre el último proyecto local por defecto. Además, entrega enlaces directos. Si ya tenías una escena creada antes de esta actualización, desde `cineforge/` ejecuta:
+El agente arranca o reutiliza el servidor local correcto, registra el borrador cuando obtiene un fotograma válido y te entrega sus enlaces directos de **visor 3D, Mi GPU y Estudios**, con el puerto y el instante reales. La portada abre el último proyecto local por defecto. Los doce estudios oficiales no cambian y nada se publica automáticamente. La validación del descriptor y de las rutas permite abrir el proyecto; no equivale a aprobación visual. Si aportas una referencia para reproducirla, la skill exige medir y comparar proporciones, silueta, rasgos, pose y color: la fidelidad precede a la estética.
+
+### Explorar los ejemplos sin agente
+
+Desde `cineforge/`, ejecuta:
 
 ```bash
-node scripts/register_project.mjs --module estacion-orbital.js --port 8000
+npm run serve
 ```
 
-Sustituye el módulo/puerto si corresponde. Recarga el navegador. El control de calidad de imagen también es obligatorio: compara P y R, conserva contraste, color y detalle, y diagnostica antes de cambiar luces o exposición. `scripts/image_quality_review.py` genera una hoja y un informe regional auditable, con o sin referencia, sin asignar puntuaciones de calidad falsas.
+Abre la **URL que devuelve el comando**. Puede ser `http://127.0.0.1:8000/` u otro puerto si el anterior está ocupado. Desde el visor elige un proyecto y abre **Mi GPU** cuando quieras renderizarlo. No abras el HTML mediante `file://`. Empieza con 480p/1 spp en el trazador para ajustar iluminación y después sube resolución y muestras.
+
+### Recuperar un módulo ya creado (solo si hace falta)
+
+Si tenías una escena anterior no registrada, el agente puede recuperarla con este comando desde `cineforge/`:
+
+```bash
+node scripts/register_project.mjs --module estacion-orbital.js
+```
+
+La herramienta arranca o reutiliza el servidor de este checkout y devuelve los enlaces con su URL real. Para registrar una imagen **ya renderizada y revisada** en un instante exacto, el agente añade `--time 2.25 --preview ruta/al/fotograma.png` usando el tiempo y archivo que realmente comprobó. Sin imagen no se inventa una prueba visual. `--port` es opcional: el puerto solicitado es preferido, no garantizado. Recarga el navegador si ya estaba abierto.
+
+El control de calidad de imagen también es obligatorio: compara P y R, conserva contraste, color y detalle, y diagnostica antes de cambiar luces o exposición. `scripts/image_quality_review.py` genera una hoja y un informe regional auditable, con o sin referencia, sin asignar puntuaciones de calidad falsas.
 
 ## Escenas orbitales
 
