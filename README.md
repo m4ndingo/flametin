@@ -18,3 +18,5 @@ cd flametin/cineforge
 [Guía de uso y código del motor](./cineforge/README.md) · [Skill](./cineforge/skills/procedural-cinema/SKILL.md) · [Modelo 3D de Flametín V2](./cineforge/examples/flametin-avatar-v2.js)
 
 Portada reconstruida en CineForge con proporciones medidas del avatar y sólidos 3D biselados. Render físico 960×540 / 24 muestras, CPU software, sin modelos ni texturas externas. [Reporte](./cineforge/media/flametin-avatar-v2-render.json). La versión estilizada anterior se conserva como ejemplo independiente.
+
+La skill incluye una ruta automática para escenas de agua con flotación, superficie libre, menisco, salpicaduras y comprobaciones de óptica. [API de agua y ejemplo neutro reproducible](./cineforge/docs/fluid-api.md). Son aproximaciones procedurales verificables, no un simulador CFD tridimensional.

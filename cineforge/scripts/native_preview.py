@@ -58,9 +58,10 @@ def mesh_upload(m):
  return vao,m['count']
 def draw(m):
  G('BindVertexArray',None,U)(m[0]);G('DrawElements',None,U,I,U,P)(4,m[1],0x1405,None)
-def depth_target(size):
+def depth_target(size,height=None):
+ height=size if height is None else height
  tex=gen('Textures');fbo=gen('Framebuffers')
- G('BindTexture',None,U,U)(0xde1,tex);G('TexImage2D',None,U,I,I,I,I,I,U,U,P)(0xde1,0,0x81a6,size,size,0,0x1902,0x1405,None)
+ G('BindTexture',None,U,U)(0xde1,tex);G('TexImage2D',None,U,I,I,I,I,I,U,U,P)(0xde1,0,0x81a6,size,height,0,0x1902,0x1405,None)
  for p,v in [(0x2801,0x2600),(0x2800,0x2600),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,p,v)
  G('BindFramebuffer',None,U,U)(0x8d40,fbo);G('FramebufferTexture2D',None,U,U,U,U,I)(0x8d40,0x8d00,0xde1,tex,0)
  G('DrawBuffers',None,I,C.POINTER(U))(1,(U*1)(0));G('ReadBuffer',None,U)(0)
@@ -102,8 +103,25 @@ def bloom_composite(targets,programs,bloom,tone,skyvao,width,height):
  uniform(composite,'uBloomIntensity',bloom['intensity']);uniform(composite,'uToneShadows',tone['shadows']);uniform(composite,'uToneHighlights',tone['highlights']);screen_draw()
  G('ActiveTexture',None,U)(0x84c0);G('BindTexture',None,U,U)(0xde1,0);G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71)
  delete_hdr(targets)
-def render(frame,meshes,programs,target,width,height,size,pcf=2):
+def render(frame,meshes,programs,target,width,height,size,pcf=2,clip_level=None,transmission_pass=False):
  p,depth,sky,skyvao,*bloom_programs=programs;tex,fbo=target;camera=frame['camera'];env=frame['environment'];sun=frame['sun']
+ planar=frame.get('reflection') if clip_level is None and not transmission_pass else None;reflection_tex=None
+ if planar:
+  mirror={**frame,**{k:planar[k] for k in ('camera','forward','right','up','vp')},'reflection':None}
+  render(mirror,meshes,programs,target,width,height,size,pcf,clip_level=planar['level'])
+  reflection_tex=gen('Textures');G('ActiveTexture',None,U)(0x84c2);G('BindTexture',None,U,U)(0xde1,reflection_tex)
+  G('CopyTexImage2D',None,U,I,U,I,I,I,I,I)(0xde1,0,0x1908,0,0,width,height,0)
+  for k,v in [(0x2801,0x2601),(0x2800,0x2601),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,k,v)
+  G('ActiveTexture',None,U)(0x84c0)
+ overscan=frame.get('refraction') if clip_level is None and not transmission_pass else None
+ transmission_tex=None;transmission_depth=None
+ if overscan:
+  wider={**frame,**{k:overscan[k] for k in ('camera','fov','vp','cameraMVP')},'reflection':None,'refraction':None}
+  transmission_depth,transmission_depth_fbo=render(wider,meshes,programs,target,width,height,size,pcf,transmission_pass=True)
+  transmission_tex=gen('Textures');G('ActiveTexture',None,U)(0x84c1);G('BindTexture',None,U,U)(0xde1,transmission_tex)
+  G('CopyTexImage2D',None,U,I,U,I,I,I,I,I)(0xde1,0,0x1908,0,0,width,height,0)
+  for k,v in [(0x2801,0x2601),(0x2800,0x2601),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,k,v)
+  G('ActiveTexture',None,U)(0x84c0)
  eye=camera['eye'];light=frame['light'];suncolor=color(sun.get('color'),[1,.86,.67]);top=color(env.get('skyTop'),[.14,.28,.46]);horizon=color(env.get('skyHorizon'),[.64,.7,.77])
  intensity=sun.get('intensity',3);exposure=env.get('exposure',1.05);vacuum=frame.get('vacuumUniforms',{'rgba':[0,0,0,0],'angularRadius':0,'cosRadius':1})
  # Shadow pass.
@@ -111,10 +129,31 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
  G('Enable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0b44);G('ColorMask',None,*([C.c_ubyte]*4))(0,0,0,0);G('Clear',None,U)(0x100)
  G('UseProgram',None,U)(depth);G('Enable',None,U)(0x8037);G('PolygonOffset',None,F,F)(1,1)
  for o,mvp in zip(frame['objects'],frame['shadowMVP']):
-  if o['castShadow'] and o['material'].get('kind') not in ('orbital-clouds','atmosphere-shell') and o['material'].get('opacity',1)>=.999:uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
+  if o['castShadow'] and o['material'].get('kind') not in ('water-clear-pool','water-clear-droplet','orbital-clouds','atmosphere-shell') and o['material'].get('opacity',1)>=.999:uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
  G('Disable',None,U)(0x8037);G('ColorMask',None,*([C.c_ubyte]*4))(1,1,1,1)
- # Opt-in linear HDR + same bloom shader as browser.
- bloom=frame.get('bloomUniforms',{'intensity':0});hdr=bool((bloom['intensity']>0 or any(o['material'].get('opacity',1)<.999 or o['material'].get('kind') in ('orbital-clouds','atmosphere-shell') for o in frame['objects'])))
+ pools=[] if clip_level is not None else [o for o in frame['objects'] if o['material'].get('kind')=='water-clear-pool']
+ drops=[] if clip_level is not None else [o for o in frame['objects'] if o['material'].get('kind')=='water-clear-droplet']
+ opaque_depth=None
+ if (pools and not overscan) or drops or transmission_pass:
+  opaque_depth,opaque_depth_fbo=depth_target(width,height)
+  G('BindFramebuffer',None,U,U)(0x8d40,opaque_depth_fbo);G('Viewport',None,I,I,I,I)(0,0,width,height)
+  G('Enable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0b44);G('ColorMask',None,*([C.c_ubyte]*4))(0,0,0,0);G('Clear',None,U)(0x100)
+  G('UseProgram',None,U)(depth)
+  for o,mvp in zip(frame['objects'],frame['cameraMVP']):
+   if o['material'].get('kind') not in ('water-clear-pool','water-clear-droplet','orbital-clouds','atmosphere-shell') and o['material'].get('opacity',1)>=.999:uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
+  G('ColorMask',None,*([C.c_ubyte]*4))(1,1,1,1)
+ surface_depth=None
+ medium=pools[0]['material'].get('absorption') if len(pools)==1 else None
+ if medium is not None:
+  surface_depth,surface_depth_fbo=depth_target(width,height)
+  G('BindFramebuffer',None,U,U)(0x8d40,surface_depth_fbo);G('Viewport',None,I,I,I,I)(0,0,width,height)
+  G('Enable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0b44);G('ColorMask',None,*([C.c_ubyte]*4))(0,0,0,0);G('Clear',None,U)(0x100)
+  G('UseProgram',None,U)(depth)
+  for o,mvp in zip(frame['objects'],frame['cameraMVP']):
+   if o['material'].get('kind')=='water-clear-pool':uniform(depth,'uMVP',mvp,'m');draw(meshes[o['idx']])
+  G('ColorMask',None,*([C.c_ubyte]*4))(1,1,1,1)
+ # Sky + main pass. Match browser opt-in: display-space water cannot yet share this HDR pass.
+ bloom=frame.get('bloomUniforms',{'intensity':0});hdr=bool((bloom['intensity']>0 or any(o['material'].get('opacity',1)<.999 or o['material'].get('kind') in ('orbital-clouds','atmosphere-shell') for o in frame['objects'])) and clip_level is None and not any(o['material'].get('kind') in ('water-clear-pool','water-clear-droplet') for o in frame['objects']))
  targets=[hdr_target(width,height,True),hdr_target(max(1,width//2),max(1,height//2)),hdr_target(max(1,width//2),max(1,height//2))] if hdr else None
  G('BindFramebuffer',None,U,U)(0x8d40,targets[0][1] if hdr else 0);G('Viewport',None,I,I,I,I)(0,0,width,height);G('Clear',None,U)(0x4100)
  G('Disable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(0)
@@ -126,7 +165,7 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
  clouds=frame.get('cloudUniforms',{'a':[0,0,0,0],'b':[0,0,0,0]});uniform(sky,'uCloudA',clouds['a'],'v4');uniform(sky,'uCloudB',clouds['b'],'v4');tone=frame.get('toneMapUniforms',{'shadows':0,'highlights':0});uniform(sky,'uToneShadows',tone['shadows']);uniform(sky,'uToneHighlights',tone['highlights']);uniform(sky,'uSkyParity',int(env.get('rasterSkyMode')=='physical-approx'),'i');uniform(sky,'uAmbient',env.get('ambient',.7))
  G('BindVertexArray',None,U)(skyvao);G('DrawArrays',None,U,I,I)(4,0,3)
  G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71);G('UseProgram',None,U)(p)
- uniform(p,'uHdrOutput',int(hdr),'i');uniform(p,'uVacuum',vacuum['rgba'],'v4');uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
+ caustics=frame.get('causticUniforms',{'params':[0,0,0,0],'region':[0,0,1,1]});uniform(p,'uCausticParams',caustics['params'],'v4');uniform(p,'uCausticRegion',caustics['region'],'v4');uniform(p,'uHdrOutput',int(hdr),'i');uniform(p,'uVacuum',vacuum['rgba'],'v4');uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
  for k,v in dict(uEye=eye,uLight=light,uSunColor=suncolor,uFogColor=color(env.get('fogColor'),horizon),uHorizon=horizon,uSkyTop=top,uResolution=[width,height,0]).items():uniform(p,k,v,'v')
  for k,v in dict(uShadowTexel=1/size,uSunIntensity=intensity,uAmbient=env.get('ambient',.7),uFogDensity=0 if vacuum['rgba'][3] else env.get('fogDensity',.014),uExposure=exposure).items():uniform(p,k,v)
  uniform(p,'uLightingParity',int(env.get('rasterLightingMode')=='physical-approx'),'i')
@@ -136,16 +175,21 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
  for i,local in enumerate(lights):
   uniform(p,f'uPointPosition[{i}]',local['position'],'v');uniform(p,f'uPointColorIntensity[{i}]',[*local['color'],local['intensity']],'v4')
  G('ActiveTexture',None,U)(0x84c0);G('BindTexture',None,U,U)(0xde1,tex)
- for k,v in dict(uShadow=0,uShadowEnabled=1,uPCF=pcf,uWire=0).items():uniform(p,k,v,'i')
- def kind_id(kind):
-  return 18 if kind in ('ice','glacial-ice') else 19 if kind=='snow' else 20 if kind=='shell-nacre' else 21 if kind=='shell-nacre-interior' else 22 if kind=='phase-pigment-worn' else 23 if kind=='phase-laminate-worn' else 24 if kind in ('weathered-masonry','stained-masonry') else 25 if kind=='rain-stained-masonry' else 26 if kind in ('sedimentary-rock','weathered-limestone') else 27 if kind=='sedimentary-rock-grain' else 28 if kind=='mineral-microfacet' else 29 if kind=='mineral-microfacet-varied' else 30 if kind=='leaf-surface-parity' else 31 if kind=='leaf-thin-parity' else 32 if kind=='leaf-reflect-parity' else 33 if kind=='glazed-ceramic' else 34 if kind=='woven-linen' else 39 if kind=='tactile-linen' else 35 if kind=='planed-wood' else 36 if kind=='speckled-glaze' else 37 if kind=='planed-wood-varied' else 38 if kind=='tactile-glaze' else 40 if kind=='water-surface-parity' else 41 if kind=='machined-metal' else 42 if kind=='brushed-metal' else 47 if kind=='planetary-surface' else 48 if kind=='orbital-clouds' else 49 if kind=='atmosphere-shell' else 0
+ for k,v in dict(uShadow=0,uOpaqueScene=0,uPlanarScene=0,uOpaqueDepth=0,uDepthAvailable=0,uPlanarEnabled=0,uReflectPass=int(clip_level is not None),uShadowEnabled=1,uPCF=pcf,uWire=0).items():uniform(p,k,v,'i')
+ uniform(p,'uReflectClipY',0 if clip_level is None else clip_level)
+ def kind_id(kind):return 18 if kind in ('ice','glacial-ice') else 19 if kind=='snow' else 20 if kind=='shell-nacre' else 21 if kind=='shell-nacre-interior' else 22 if kind=='phase-pigment-worn' else 23 if kind=='phase-laminate-worn' else 24 if kind in ('weathered-masonry','stained-masonry') else 25 if kind=='rain-stained-masonry' else 26 if kind in ('sedimentary-rock','weathered-limestone') else 27 if kind=='sedimentary-rock-grain' else 28 if kind=='mineral-microfacet' else 29 if kind=='mineral-microfacet-varied' else 30 if kind=='leaf-surface-parity' else 31 if kind=='leaf-thin-parity' else 32 if kind=='leaf-reflect-parity' else 33 if kind=='glazed-ceramic' else 34 if kind=='woven-linen' else 39 if kind=='tactile-linen' else 35 if kind=='planed-wood' else 36 if kind=='speckled-glaze' else 37 if kind=='planed-wood-varied' else 38 if kind=='tactile-glaze' else 40 if kind=='water-surface-parity' else 41 if kind=='machined-metal' else 42 if kind=='brushed-metal' else 47 if kind=='planetary-surface' else 48 if kind=='orbital-clouds' else 49 if kind=='atmosphere-shell' else 0
  opaque,transparent=[],[]
+ uniform(p,'uReceiverOptics',int(surface_depth is not None),'i');uniform(p,'uSurfaceDepth',0,'i')
+ if surface_depth:
+  G('ActiveTexture',None,U)(0x84c4);G('BindTexture',None,U,U)(0xde1,surface_depth);uniform(p,'uSurfaceDepth',4,'i');uniform(p,'uReceiverAbsorption',[min(20,v) for v in medium],'v');G('ActiveTexture',None,U)(0x84c0)
  for o in frame['objects']:
-  m=o['material'];kid=kind_id(m.get('kind'));op=float(m.get('opacity',1))
-  (transparent if (op<.999 or kid in (48,49)) else opaque).append((o,kid,max(0.0,min(1.0,op))))
+  m=o['material'];kind=m.get('kind')
+  if kind in ('water-clear-pool','water-clear-droplet'):continue
+  kid=kind_id(kind);op=max(0.,min(1.,float(m.get('opacity',1))))
+  (transparent if op<.999 or kid in (48,49) else opaque).append((o,kid,op))
  def draw_obj(o,kid,op):
   m=o['material'];uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.5]*3),'v');uniform(p,'uMaterialKind',kid,'i')
-  for k,v in dict(uRough=m.get('roughness',.6),uMetal=m.get('metallic',0),uEmissive=m.get('emissive',0),uGrain=m.get('grain',0),uTransparency=1.0-op).items():uniform(p,k,v)
+  for k,v in dict(uRough=m.get('roughness',.6),uMetal=m.get('metallic',0),uEmissive=m.get('emissive',0),uGrain=m.get('grain',0),uTransparency=1-op).items():uniform(p,k,v)
   draw(meshes[o['idx']])
  for item in opaque:draw_obj(*item)
  if transparent:
@@ -153,6 +197,50 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2):
   G('Enable',None,U)(0x0be2);G('BlendFunc',None,U,U)(0x0302,0x0303);G('DepthMask',None,C.c_ubyte)(0)
   for item in transparent:draw_obj(*item)
   G('DepthMask',None,C.c_ubyte)(1);G('Disable',None,U)(0x0be2)
+ if (pools or drops) and not transmission_pass:
+  opaque=gen('Textures');G('ActiveTexture',None,U)(0x84c1);G('BindTexture',None,U,U)(0xde1,transmission_tex if transmission_tex else opaque)
+  if not transmission_tex:G('CopyTexImage2D',None,U,I,U,I,I,I,I,I)(0xde1,0,0x1908,0,0,width,height,0)
+  uniform(p,'uRefractionVP',overscan['vp'] if overscan else frame['vp'],'m');uniform(p,'uRefractionScale',overscan['scale'] if overscan else 1.)
+  for k,v in [(0x2801,0x2601),(0x2800,0x2601),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,k,v)
+  uniform(p,'uOpaqueScene',1,'i');uniform(p,'uCameraForward',frame['forward'],'v');uniform(p,'uMaterialKind',43,'i');uniform(p,'uTransparency',0)
+  if opaque_depth or transmission_depth:
+   G('ActiveTexture',None,U)(0x84c3);G('BindTexture',None,U,U)(0xde1,transmission_depth if transmission_depth else opaque_depth);uniform(p,'uOpaqueDepth',3,'i');uniform(p,'uDepthAvailable',1,'i');G('ActiveTexture',None,U)(0x84c1)
+  if planar:
+   G('ActiveTexture',None,U)(0x84c2);G('BindTexture',None,U,U)(0xde1,reflection_tex);uniform(p,'uPlanarScene',2,'i');uniform(p,'uPlanarVP',planar['vp'],'m');uniform(p,'uPlanarLevel',planar['level']);G('ActiveTexture',None,U)(0x84c1)
+  for o in pools:
+   m=o['material'];uniform(p,'uPlanarEnabled',int(bool(planar) and m.get('planarReflection') is True),'i');uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.69,.86,.89]),'v')
+   uniform(p,'uWaterDepth',max(.001,min(8,m.get('depth',.65))))
+   uniform(p,'uWaterAbsorption',[min(20,v) for v in m.get('absorption',[-1,-1,-1])],'v')
+   for k,v in dict(uRough=m.get('roughness',.13),uMetal=0,uEmissive=0,uGrain=m.get('grain',.25)).items():uniform(p,k,v)
+   draw(meshes[o['idx']])
+  if drops:
+   uniform(p,'uRefractionVP',frame['vp'],'m');uniform(p,'uRefractionScale',1.)
+   if opaque_depth:
+    G('ActiveTexture',None,U)(0x84c3);G('BindTexture',None,U,U)(0xde1,opaque_depth);uniform(p,'uDepthAvailable',1,'i')
+   else:uniform(p,'uDepthAvailable',0,'i')
+   G('ActiveTexture',None,U)(0x84c1);G('BindTexture',None,U,U)(0xde1,opaque)
+   for k,v in [(0x2801,0x2601),(0x2800,0x2601),(0x2802,0x812f),(0x2803,0x812f)]:G('TexParameteri',None,U,U,I)(0xde1,k,v)
+   if pools:G('CopyTexImage2D',None,U,I,U,I,I,I,I,I)(0xde1,0,0x1908,0,0,width,height,0)
+   uniform(p,'uMaterialKind',46,'i');uniform(p,'uPlanarEnabled',0,'i');G('Enable',None,U)(0x0b44);G('CullFace',None,U)(0x0405)
+   for o in drops:
+    m=o['material'];uniform(p,'uModel',o['model'],'m');uniform(p,'uColor',color(m.get('color'),[.85,.94,.98]),'v')
+    uniform(p,'uWaterDepth',max(.001,min(.5,m.get('depth',.025))));uniform(p,'uWaterAbsorption',[min(20,v) for v in m.get('absorption',[.16,.045,.02])],'v')
+    for k,v in dict(uRough=m.get('roughness',.035),uMetal=0,uEmissive=0,uGrain=0).items():uniform(p,k,v)
+    draw(meshes[o['idx']])
+   G('Disable',None,U)(0x0b44)
+  if opaque_depth:
+   G('ActiveTexture',None,U)(0x84c3);G('BindTexture',None,U,U)(0xde1,0);G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(opaque_depth)));G('DeleteFramebuffers',None,I,C.POINTER(U))(1,C.byref(U(opaque_depth_fbo)));G('ActiveTexture',None,U)(0x84c1)
+  G('BindTexture',None,U,U)(0xde1,0);G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(opaque)));G('ActiveTexture',None,U)(0x84c0)
+ if surface_depth:
+  G('ActiveTexture',None,U)(0x84c4);G('BindTexture',None,U,U)(0xde1,surface_depth);uniform(p,'uSurfaceDepth',4,'i');uniform(p,'uReceiverAbsorption',[min(20,v) for v in medium],'v');G('ActiveTexture',None,U)(0x84c0)
+ if transmission_tex:
+  G('ActiveTexture',None,U)(0x84c1);G('BindTexture',None,U,U)(0xde1,0);G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(transmission_tex)))
+  G('ActiveTexture',None,U)(0x84c3);G('BindTexture',None,U,U)(0xde1,0);G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(transmission_depth)));G('DeleteFramebuffers',None,I,C.POINTER(U))(1,C.byref(U(transmission_depth_fbo)));G('ActiveTexture',None,U)(0x84c0)
+ if surface_depth:
+  G('ActiveTexture',None,U)(0x84c4);G('BindTexture',None,U,U)(0xde1,0);G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(surface_depth)));G('DeleteFramebuffers',None,I,C.POINTER(U))(1,C.byref(U(surface_depth_fbo)));G('ActiveTexture',None,U)(0x84c0)
+ if reflection_tex:
+  G('ActiveTexture',None,U)(0x84c2);G('BindTexture',None,U,U)(0xde1,0);G('DeleteTextures',None,I,C.POINTER(U))(1,C.byref(U(reflection_tex)));G('ActiveTexture',None,U)(0x84c0)
+ if transmission_pass:return opaque_depth,opaque_depth_fbo
  if hdr:bloom_composite(targets,bloom_programs,bloom,tone,skyvao,width,height)
  raw=C.create_string_buffer(width*height*4);G('ReadPixels',None,I,I,I,I,U,U,P)(0,0,width,height,0x1908,0x1401,raw)
  err=G('GetError',U)();assert not err,hex(err)

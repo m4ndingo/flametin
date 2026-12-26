@@ -6,11 +6,12 @@
  * are adjacent; leaves index contiguous triangles in the final array.
  */
 import {mat4TRS} from './math.js';
+import {waterOpticalCoefficients} from './water-optics.js';
 export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
   default:0, sand:1, sandstone:2, stone:2, 'weathered-rock':3,
   copper:4, brass:5, steel:6, orb:7, emissive:8,
-  bark:9, moss:10, soil:11, leaf:12, foliage:12, 'leaf-surface-parity':12, 'leaf-thin-parity':12, 'leaf-reflect-parity':12, water:13, 'water-surface-parity':13, 'wet-rock':14, wood:15, masonry:16, 'aged-plaster':17, ice:18, 'glacial-ice':18, snow:19, 'shell-nacre':20, 'shell-nacre-interior':21, 'phase-pigment-worn':22, 'phase-laminate-worn':23, 'weathered-masonry':24, 'stained-masonry':24, 'rain-stained-masonry':25, 'sedimentary-rock':26, 'weathered-limestone':26, 'sedimentary-rock-grain':27, 'mineral-microfacet':28, 'mineral-microfacet-varied':29, 'glazed-ceramic':30, 'woven-linen':31, 'tactile-linen':36, 'planed-wood':32, 'speckled-glaze':33, 'planed-wood-varied':34, 'tactile-glaze':35, 'machined-metal':37, 'brushed-metal':38, 'planetary-surface':39, 'orbital-clouds':40, 'atmosphere-shell':41
+  bark:9, moss:10, soil:11, leaf:12, foliage:12, 'leaf-surface-parity':12, 'leaf-thin-parity':12, 'leaf-reflect-parity':12, water:13, 'water-surface-parity':13, 'water-clear-pool':13, 'water-clear-droplet':42, 'wet-rock':14, wood:15, masonry:16, 'aged-plaster':17, ice:18, 'glacial-ice':18, snow:19, 'shell-nacre':20, 'shell-nacre-interior':21, 'phase-pigment-worn':22, 'phase-laminate-worn':23, 'weathered-masonry':24, 'stained-masonry':24, 'rain-stained-masonry':25, 'sedimentary-rock':26, 'weathered-limestone':26, 'sedimentary-rock-grain':27, 'mineral-microfacet':28, 'mineral-microfacet-varied':29, 'glazed-ceramic':30, 'woven-linen':31, 'tactile-linen':36, 'planed-wood':32, 'speckled-glaze':33, 'planed-wood-varied':34, 'tactile-glaze':35, 'machined-metal':37, 'brushed-metal':38, 'planetary-surface':39, 'orbital-clouds':40, 'atmosphere-shell':41
 });
 const MAX_TRIANGLES=1_000_000;
 const clamp=(x,a,b,d=a)=>Number.isFinite(x)?Math.max(a,Math.min(b,x)):d;
@@ -32,6 +33,8 @@ function packMaterial(spec={}){
   if(typeof c==='string' && /^#[\da-f]{6}$/i.test(c))c=[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)/255);
   if(!c||c.length!==3||!Array.from(c).every(Number.isFinite))throw Error('GPU material requires finite RGB or #RRGGBB');
   c=Array.from(c,x=>clamp(x,0,1));
+  const optics=waterOpticalCoefficients(spec),drop=spec.kind==='water-clear-droplet';
+  if(optics)return [...optics,0,clamp(spec.roughness,.025,1,drop?.035:.13),0,clamp(spec.grain,0,1,0),drop?42:43];
   const kind=materialKind(spec,c);
   const opacity=spec.opacity===undefined?1:clamp(spec.opacity,0,1,1);
   // Preserve exact integer kind for all opaque materials; pack opt-in alpha

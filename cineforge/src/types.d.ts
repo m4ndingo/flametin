@@ -10,7 +10,7 @@ export type Mesh = {
   /** Backward compatible alias for surfacePhase. */
   growth?: Float32Array;
 };
-export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal" | "planetary-surface" | "orbital-clouds" | "atmosphere-shell";
+export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "water-clear-pool" | "water-clear-droplet" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal" | "planetary-surface" | "orbital-clouds" | "atmosphere-shell";
 export interface Material {
   kind?: MaterialKind;
   color: Vec3;
@@ -18,6 +18,13 @@ export interface Material {
   metallic?: number;
   emissive?: number;
   grain?: number;
+  /** Fallback depth for pool, approximate optical chord for closed spray in P; R intersects actual geometry. */
+  depth?: number;
+  /** Optional independent linear Beer–Lambert RGB absorption, inverse world units, clamped to [0,20]. */
+  absorption?: Vec3;
+  /** Optional mirrored-camera reflection pass in raster; one horizontal plane per frame. R unchanged. */
+  planarReflection?: boolean;
+  waterLevel?: number;
   /** Optional surface opacity in [0, 1]. Omitted or 1 remains fully opaque. */
   opacity?: number;
 }
@@ -79,6 +86,8 @@ export interface Environment {
   rasterPointMode?: "legacy" | "physical-approx";
   /** Opt-in vacuum: constant linear RGB radiance, no terrestrial fill, global fog or halo. Default black. */
   vacuum?: {radiance?: Vec3};
+  /** Optional bounded procedural moving caustic approximation, not physical focusing. P uses explicit horizontal pool region; R only applies behind actual transmitted water. */
+  caustics?: {enabled?:boolean;intensity?:number;scale?:number;speed?:number;waterLevel?:number;center?:[number,number];radius?:[number,number]};
   /** Optional directional cirrus field (procedural, no image textures). */
   clouds?: {mode?:"cirrus"|"storm";enabled?:boolean;coverage?:number;scale?:number;elevation?:number;wind?:readonly [number,number];haze?:number;azimuth?:number;sunDisk?:number};
 }
@@ -321,3 +330,11 @@ export {contouredMechanicalPlate,createJoinedWatchHousing} from './watch-housing
 export type {ContouredMechanicalPlateOptions} from './watch-housing-joined.js';
 export {sampleMonotoneContour,createJoinedWatchHousingSmooth} from './watch-housing-joined-smooth.js';
 export {createSmoothBalanceCockMesh} from './watch-balance-cock-v2.js';
+
+/** Deterministic procedural water interaction: reusable independent modules. */
+export {bakeCoupledFloatingSphere,sphericalCapVolume} from './coupled-water.js';
+export type {CoupledWaterLandingEvent,CoupledFloatingSphereOptions,CoupledSphereState,CoupledSurfaceSample,CoupledWaterGrid,CoupledWaterMetrics,CoupledFloatingSphere} from './coupled-water.js';
+export {createSphereWaterContact,radialWaterBoundary,buildSphereContactWaterMesh} from './water-contact.js';
+export type {SphereWaterContactOptions,SphereWaterContactPoint,SphereWaterContact,SphereContactMeshOptions} from './water-contact.js';
+export {createSplashSystem,signedMeshVolume} from './fluid-splash.js';
+export type {SplashLandingEvent,SplashStats,SplashOptions,SplashSystem} from './fluid-splash.js';

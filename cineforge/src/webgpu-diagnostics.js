@@ -53,7 +53,7 @@ export function instrumentDiagnosticTrace(production){
  s=one(s,/fn brushedMaterialBrdf\([^)]*\)\s*->\s*vec3f\s*\{/,m=>m+'\n diagLastSpec=vec3f(0);');
  if((s.match(/let spec=[^;]+;/g)||[]).length!==3)throw Error('Diagnostic BRDF spec anchors changed');
  s=s.replace(/let spec=[^;]+;/g,m=>m+'\n diagLastSpec=spec;');
- s=one(s,'if(kind==13u){return brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;}', 'if(kind==13u){let value=brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;diagPointSpec+=value;return value;}');
+ s=one(s,'if(kind==13u||kind==42u||kind==43u){return brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;}', 'if(kind==13u||kind==42u||kind==43u){let value=brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;diagPointSpec+=value;return value;}');
  s=one(s,'return brushedMaterialBrdf(n,v,l,base,metal,a,kind,brush)*ni*strength*leafReflect;', 'let value=brushedMaterialBrdf(n,v,l,base,metal,a,kind,brush)*ni*strength*leafReflect;\n diagPointSpec+=diagLastSpec*ni*strength*leafReflect;return value;');
  // Instrument only the nine radiance terms of trace, retaining exact
  // evaluation order and original contribution addition to Lit.

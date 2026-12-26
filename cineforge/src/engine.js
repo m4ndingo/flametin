@@ -118,3 +118,6 @@ export {reductionLayout,reductionAngles,createAuxiliaryReduction} from './watch-
 export {contouredMechanicalPlate,createJoinedWatchHousing} from './watch-housing-joined.js';
 export {sampleMonotoneContour,createJoinedWatchHousingSmooth} from './watch-housing-joined-smooth.js';
 export {createSmoothBalanceCockMesh} from './watch-balance-cock-v2.js';
+export {bakeCoupledFloatingSphere,sphericalCapVolume} from './coupled-water.js';
+export {createSphereWaterContact,radialWaterBoundary,buildSphereContactWaterMesh} from './water-contact.js';
+export {createSplashSystem,signedMeshVolume} from './fluid-splash.js';
