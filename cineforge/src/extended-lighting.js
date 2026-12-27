@@ -156,7 +156,24 @@ const frameFields=['objects','camera','sun','environment','lights','time','shado
 const cameraFields=['eye','target','fov','near','far','medium'];
 const envFields=['skyTop','skyHorizon','fogColor','fogDensity','ambient','exposure','toneMap','bloom','reconstructionDetail','rasterLightingMode','rasterSkyMode','rasterFogMode','rasterPointMode','atmosphere','volumetricFog','vacuum','clouds','volumetricClouds','caustics','rasterAO','rasterPlanarOverscan','rasterWaterShadows','rasterRefractionProjection','rasterWaterBedApprox'];
 const inertEnvironment=['atmosphere','vacuum','clouds','volumetricClouds','caustics','rasterAO','rasterPlanarOverscan','rasterWaterShadows','rasterRefractionProjection','rasterWaterBedApprox'];
-const bloomActive=v=>!(v===undefined||v===null||v===false||v===0||(plain(v)&&data(v,'intensity')?.value===0));
+const bloomKeys=['kernel','intensity','threshold','radius'];
+/** Only this explicit Gaussian post contract may coexist with extended
+ * punctual lighting. Old positive bloom/Vogel remains a distinct route. */
+function extendedGaussianBloom(v){
+ if(v===undefined||v===null||v===false||v===0)return false;
+ if(!hasDataOnly(v,bloomKeys))fail('active bloom requires an explicit plain-data Gaussian descriptor');
+ if(v.intensity===0)return false; // exact previous OFF, no active kernel
+ if(Reflect.ownKeys(v).length!==4||v.kernel!=='gaussian'||
+    !finiteF32(v.intensity)||v.intensity<0||v.intensity>1||
+    !finiteF32(v.threshold)||v.threshold<.1||v.threshold>8||
+    !finiteF32(v.radius)||v.radius<.25||v.radius>3)fail('only explicit Gaussian bloom with intensity [0,1], threshold [.1,8], radius [.25,3] may coexist; legacy positive bloom is separate');
+ return Math.fround(v.intensity)>0;
+}
+/** P has only the prior approximate bloom. Float32-zero explicit Gaussian
+ * requests on the extended route must not select its HDR allocation path. */
+export function extendedLightingPreviewBloom(environment,bloom,extended){
+ return extended&&environment?.bloom?.kernel==='gaussian'&&Math.fround(bloom.intensity)===0?{...bloom,intensity:0}:bloom;
+}
 const allowedMaterial=['kind','materialName','color','roughness','metallic','emissive','grain','opacity','clearcoat','clearcoatRoughness','energySubstrate'];
 function checkOpaque(obj){
  if(!obj||!hasDataOnly(obj,['id','groupId','category','part','mesh','material','position','rotation','scale','castShadow','visible']))return false;
@@ -179,7 +196,10 @@ export function extendedLightingRoute(frame,{diagnostics=false,previewOptics=nul
  if(!hasDataOnly(frame.camera,cameraFields)||(frame.camera.medium!==undefined&&frame.camera.medium!=='air')||!vec(frame.camera.eye)||!vec(frame.camera.target)||Math.hypot(...Array.from(frame.camera.eye,(x,i)=>x-frame.camera.target[i]))<1e-5||!finiteF32(frame.camera.fov)||frame.camera.fov<1||frame.camera.fov>175)fail('ordinary pinhole camera required');
  const e=frame.environment??{};
  if(fog&&e.fogDensity!==0)fail('standalone volumetric shaft approximation requires fogDensity:0 (no legacy double fog)');
- if(!hasDataOnly(e,envFields)||inertEnvironment.some(k=>active(e[k]))||bloomActive(e.bloom)||(e.reconstructionDetail??0)!==0)fail('ordinary legacy air only; atmosphere, vacuum, clouds, optics, active bloom and experimental reconstruction are separate');
+ if(!hasDataOnly(e,envFields)||inertEnvironment.some(k=>active(e[k]))||(e.reconstructionDetail??0)!==0)fail('ordinary legacy air only; atmosphere, vacuum, clouds, optics and experimental reconstruction are separate');
+ const combined=extendedGaussianBloom(e.bloom);
+ if(combined&&(!punctual||fog))fail('active Gaussian bloom and standalone volumetric shafts are separate');
+ if(combined&&e.fogDensity!==0)fail('combined Gaussian bloom and extended lights require explicit fogDensity:0');
  if(!dense(frame.objects)||!frame.objects.length||!frame.objects.every(checkOpaque))fail('ordinary opaque ABI8 material only; no clearcoat, paired-Fresnel, transparency, water, leaves, planetary or unsupported material extensions');
  return lights;
 }

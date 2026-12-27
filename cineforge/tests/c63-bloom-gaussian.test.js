@@ -142,13 +142,16 @@ const extendedFrame=(id='legacy8')=>{const f=extendedFilms.find(x=>x.id==='exten
 const ninth=()=>({position:[0,2,0],color:[1,1,1],intensity:1});
 const fogConfig=()=>({density:.03,scattering:1.2,steps:12});
 const activeGaussian=()=>{const f=extendedFrame();f.environment.bloom=gaussian();return f;};
-test('PR5 public extended and standalone fog pack separately; mixed Gaussian denied before allocation or animation fallback',async()=>{
+test('PR7 extended and standalone fog still pack separately; only explicit punctual Gaussian accepted, other mixed requests denied',async()=>{
  const m=mock(),{r}=m;const fog=extendedFrame();fog.environment.volumetricFog=fogConfig();
  const fp=packGpuParams(fog,64,32,1);assert.equal(fp.f32.byteLength,448);assert.equal(fp.lightingF32.byteLength,816);assert.ok(new Uint32Array(fp.lightingF32.buffer)[1]>0);
  const spot=extendedFrame('spot-center'),sp=packGpuParams(spot,64,32,1);assert.equal(sp.f32.byteLength,448);assert.equal(sp.lightingF32.byteLength,816);
- const nine=extendedFrame('9-on');for(const valid of [fog,spot,nine]){const f={...valid,environment:{...valid.environment,bloom:gaussian()}};
-  assert.throws(()=>packGpuParams(f,64,32,1),/active bloom/);await assert.rejects(r.setFrame(f,{width:64,height:32}),/active bloom/);
-  assert.throws(()=>prepareGpuAnimation([f,f]),/active bloom/);const plan={frame:()=>f,update:async()=>({optimized:false,frame:f})};await assert.rejects(r.setAnimationFrame(plan,0,{width:64,height:32}),/active bloom/);
+ const nine=extendedFrame('9-on');for(const valid of [spot,nine]){
+  const f={...valid,environment:{...valid.environment,fogDensity:0,bloom:gaussian()}};const p=packGpuParams(f,64,32,1);assert.equal(p.f32.byteLength,448);assert.equal(p.lightingF32.byteLength,816);assert.equal(new Uint32Array(p.lightingF32.buffer)[1],0);assert.ok(denseBloomRequested(f.environment));assert.equal(prepareGpuAnimation([f,f]).optimized,false);
+ }
+ for(const f of [{...fog,environment:{...fog.environment,bloom:gaussian()}},{...spot,environment:{...spot.environment,bloom:{intensity:.3,radius:1.35}}},{...nine,environment:{...nine.environment,fogDensity:.01,bloom:gaussian()}}]){
+  assert.throws(()=>packGpuParams(f,64,32,1),/Extended lighting/);await assert.rejects(r.setFrame(f,{width:64,height:32}),/Extended lighting/);
+  assert.throws(()=>prepareGpuAnimation([f,f]),/Extended lighting/);const plan={frame:()=>f,update:async()=>({optimized:false,frame:f})};await assert.rejects(r.setAnimationFrame(plan,0,{width:64,height:32}),/Extended lighting/);
   assert.equal(m.allocations.length,0);assert.equal(m.modules.length,0);
  }r.dispose();
 });

@@ -18,7 +18,7 @@ import {clearcoatFrameEnabled,clearcoatRasterSources,validateClearcoat} from './
 import {energySubstrateFrameEnabled,energySubstrateRasterSources,validateEnergySubstrate} from './pbr-substrate-energy.js';
 import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {physicalAtmosphereRasterSources,rasterAtmosphereUniforms} from './raster-physical-atmosphere.js';
-import {LEGACY_POINT_LIGHT_SLOTS,normalizeExtendedLights,volumetricFogUniforms,extendedLightingRequested,extendedLightingRoute} from './extended-lighting.js';
+import {LEGACY_POINT_LIGHT_SLOTS,normalizeExtendedLights,volumetricFogUniforms,extendedLightingRequested,extendedLightingRoute,extendedLightingPreviewBloom} from './extended-lighting.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -2167,7 +2167,7 @@ export class Renderer {
   const objects=frame.objects||[],camera=frame.camera||{},env=frame.environment||{},sun=frame.sun||{};
   const cameraMedium=(_reflectionPass?.underwater||_reflectionPass?.waterline)?_reflectionPass.medium:clearWaterCamera(frame);
   const cameraMediumMode=cameraMedium?(_reflectionPass?.underwater?2:cameraMedium.waterline?3:1):0;
-  const vacuum=vacuumUniforms(env,sun),bloom=bloomUniforms(env),ao=rasterAoUniforms(env);const caustics=causticUniforms(env,frame.time);
+  const vacuum=vacuumUniforms(env,sun),bloom=extendedLightingPreviewBloom(env,bloomUniforms(env),extLighting),ao=rasterAoUniforms(env);const caustics=causticUniforms(env,frame.time);
   const eye=vec(camera.eye,[6,4,8]),target=vec(camera.target,zero);
   const light=norm(vec(sun.direction,[.7,1,.4]));
   const sunColor=srgb(sun.color,[1,.86,.67]),skyTop=srgb(env.skyTop,[.14,.28,.46]),horizon=srgb(env.skyHorizon,[.64,.70,.77]);

@@ -342,7 +342,7 @@ export class WebGpuRenderer {
       this.info.frameStorageBytes=0;this.info.pointLightCount=0;
       delete this.info.gaussianBloom;delete this.info.lastDenseBloomPasses;delete this.info.lastDenseBloomWaits;
     }
-    this._denseBloom=null;
+    this._denseBloom=null;delete this.info.combinedLightBloom;
     this._output?.destroy();
     this._output=null;this._outputSamples=0;
     this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;this.atmosphereUniform?.destroy();this.atmosphereUniform=null;this.lightingUniform?.destroy();this.lightingUniform=null;
@@ -351,8 +351,8 @@ export class WebGpuRenderer {
   #exclusiveFrameRoute(frame){
     const ext=extendedLightingRoute(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});
     const gaussian=denseBloomRequested(frame.environment);
-    if(gaussian&&(ext||this.diagnostics||this.previewOptics||this._guided||frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
-    return {ext,gaussian,mode:gaussian?'Gaussian bloom':ext?'Extended lighting':null};
+    if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
+    return {ext,gaussian,mode:ext&&gaussian?'Extended lighting + Gaussian bloom':gaussian?'Gaussian bloom':ext?'Extended lighting':null};
   }
   #verifyExclusiveFrame(frame,snapshot,width,height,preparedScene=null){
     this.#check();
@@ -408,31 +408,30 @@ export class WebGpuRenderer {
       let assertCertified=null,certifiedCamera=null;
       if(this._guided){assertCertified=(await import('./guided-scene-adapter.js')).assertGuidedEntrancePortFrame;assertCertified(frame);certifiedCamera=frame.camera;}
       else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
-      const ext=extendedLightingRoute(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});
+      const route=this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
       const params=packGpuParams(frame,width,height,scene.nodeCount);
-      const gaussian=denseBloomRequested(frame.environment);
-      if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||ext||params.lightingF32||params.atmosphereF32||scene.materialFloatStride===12))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
+      if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||(!ext&&params.lightingF32)||params.atmosphereF32||scene.materialFloatStride===12))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
       const denseParams=gaussian?packDenseBloom(gaussian,width,height,params.f32[41],this.device.limits):null;
-      const compileDense=!!denseParams&&!this._denseBloomPipes;
-      const densePipes=denseParams?(this._denseBloomPipes??await this.#denseBloomPipelines()):null;
-      if(compileDense){
-        // First lazy GPU compilation yields to callers. The exact selected
-        // route, full scene and main/post/dense controls must still match
-        // before any previously retained frame is released. Preserve public
-        // awaited scene preparation, then recheck after that await as well.
-        this.#check();
-        const snapshot={mode:'Gaussian bloom',scene,params,denseParams};
-        this.#verifyExclusiveFrame(frame,snapshot,width,height);
-        const freshScene=await buildEnergySubstrateScene(frame);
-        this.#verifyExclusiveFrame(frame,snapshot,width,height,freshScene);
-      }
-      let lightingPipeline=null;
       if(ext){
         assertExtendedPackedScene(scene);
         if(params.atmosphereF32||params.f32.byteLength!==448||params.lightingF32?.byteLength!==816)throw Error('Extended lighting exclusive ABI mismatch');
-        const compileLighting=!this._extendedLightingPipeline;
-        lightingPipeline=this._extendedLightingPipeline??await this.#lightingPipeline();
-        if(compileLighting)this.#verifyExclusiveFrame(frame,{mode:'Extended lighting',scene,params,denseParams:null},width,height);
+      }
+      const snapshot={mode:route.mode,scene,params,denseParams};
+      const compileDense=!!denseParams&&!this._denseBloomPipes;
+      const compileLighting=!!ext&&!this._extendedLightingPipeline;
+      const densePipes=denseParams?(this._denseBloomPipes??await this.#denseBloomPipelines()):null;
+      const lightingPipeline=ext?(this._extendedLightingPipeline??await this.#lightingPipeline()):null;
+      if(compileDense||compileLighting){
+        // Both independently bound pipelines may yield. Validate the SAME
+        // immutable route and geometry/main/secondary/post/dense pack after
+        // all compilation waits before releasing a prior verified frame.
+        this.#verifyExclusiveFrame(frame,snapshot,width,height);
+        if(gaussian){
+          // Preserve the public awaited builder, and verify again after its
+          // await (including combined route when only lighting was cold).
+          const freshScene=await buildEnergySubstrateScene(frame);
+          this.#verifyExclusiveFrame(frame,snapshot,width,height,freshScene);
+        }
       }
       if(params.atmosphereF32&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Atmosphere study requires ordinary full-frame R');
       if(params.lightingF32&&params.atmosphereF32)throw Error('Extended lighting/volumetrics cannot coactivate with spherical atmosphere');
@@ -500,8 +499,10 @@ export class WebGpuRenderer {
       else{delete this.info.gaussianBloom;delete this.info.lastDenseBloomPasses;delete this.info.lastDenseBloomWaits;}
       if(params.atmosphereF32){this.info.experimentalPhysicalAtmosphere=true;this.info.atmosphereUniformBytes=params.atmosphereF32.byteLength;}
       else {delete this.info.experimentalPhysicalAtmosphere;delete this.info.atmosphereUniformBytes;}
-      if(lightingPipeline){this.info.extendedLighting=true;this.info.lightingUniformBytes=params.lightingF32.byteLength;const packedLighting=new Uint32Array(params.lightingF32.buffer,params.lightingF32.byteOffset,params.lightingF32.length);this.info.pointLightCount=packedLighting[0];this.info.extendedLightingLocalShadows=true;this.info.experimentalShaftApproximation=packedLighting[1]>0&&packedLighting[2]!==0;}
-      else {delete this.info.extendedLighting;delete this.info.lightingUniformBytes;delete this.info.extendedLightingLocalShadows;delete this.info.experimentalShaftApproximation;}
+      if(lightingPipeline){this.info.extendedLighting=true;this.info.lightingUniformBytes=params.lightingF32.byteLength;const packedLighting=new Uint32Array(params.lightingF32.buffer,params.lightingF32.byteOffset,params.lightingF32.length);this.info.pointLightCount=packedLighting[0];this.info.extendedLightingLocalShadows=true;this.info.experimentalShaftApproximation=packedLighting[1]>0&&packedLighting[2]!==0;this.info.frameStorageBytes+=params.lightingF32.byteLength;}
+      if(lightingPipeline&&denseParams)this.info.combinedLightBloom={pointLights:ext.length,extraBytes:params.lightingF32.byteLength+denseParams.extraBytes,traceUniformBytes:params.f32.byteLength,lightingUniformBytes:params.lightingF32.byteLength,postCoefficientBytes:denseParams.f32.byteLength};
+      else delete this.info.combinedLightBloom;
+      if(!lightingPipeline){delete this.info.extendedLighting;delete this.info.lightingUniformBytes;delete this.info.extendedLightingLocalShadows;delete this.info.experimentalShaftApproximation;}
       if(scene.materialModel===ENERGY_SUBSTRATE_MODEL){this.info.experimentalSubstrateEnergy=true;this.info.materialFloatStride=12;delete this.info.experimentalClearcoat;}
       else if(scene.materialFloatStride===12){this.info.experimentalClearcoat=true;this.info.materialFloatStride=12;delete this.info.experimentalSubstrateEnergy;}
       else {delete this.info.experimentalClearcoat;delete this.info.experimentalSubstrateEnergy;delete this.info.materialFloatStride;}
@@ -521,7 +522,7 @@ export class WebGpuRenderer {
       if(this._guided){this.#release();this.samples=0;this._outputSamples=0;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;if(!frame.camera?.guidedEntrancePort||!frame.camera?.guidedEntrancePortCertificate)throw Error('Guided renderer requires exact certified camera');}
       else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
       const atmosphere=atmosphereFrameEnabled(frame),substrate=energySubstrateFrameEnabled(frame),clearcoat=clearcoatFrameEnabled(frame);
-      if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||extLighting||atmosphere||substrate||clearcoat))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
+      if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||atmosphere||substrate||clearcoat))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
       if(atmosphere&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Atmosphere study requires ordinary full-frame R');
       if(extLighting&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Extended lighting/volumetrics require ordinary full-frame R');
       if(substrate&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Paired-Fresnel substrate unavailable in diagnostic/inspection renderer');

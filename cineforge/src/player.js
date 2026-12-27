@@ -277,7 +277,7 @@ function updateLabels() {
   $('scrub').value = String(state.time);
   $('play').textContent = state.playing ? 'Ⅱ' : '▶';
   $('play').setAttribute('aria-label', state.playing ? 'Pausar' : 'Reproducir');
-  $('quality-badge').textContent = !live ? 'CAPTURA' : state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
+  $('quality-badge').textContent = !live ? 'CAPTURA' : state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
   $('fps-badge').textContent = (state.playing && state.fps ? state.fps.toFixed(1) : '—') + ' FPS';
   $('inspect-badge').hidden = !(state.orbit.yaw || state.orbit.pitch || state.orbit.zoom !== 1);
   // A cue at the exact end has the same semantics as its last displayed frame.
@@ -310,7 +310,7 @@ function render() {
       const camera=inspectCamera(frame.camera);result=renderer.render({...frame,camera},options);
     }
     state.stats = result || renderer.stats || null;
-    $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}`;
+    $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}`;
     updateLabels();
     return true;
   } catch (e) {

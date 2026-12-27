@@ -78,7 +78,7 @@ export function createLivePreview({
           }else raster.render(edit.frame,opts);
           if(valid(token,selected)){
             rasterValid=true;lastDisplayed='raster';
-            status('frame',{...size,elapsedMs:now()-start,samples:null,quality:'draft',comparison:!!edit.comparison,rasterLightingMode:edit.frame?.environment?.rasterLightingMode??'legacy',...metadata(edit)});
+            status('frame',{...size,elapsedMs:now()-start,samples:null,quality:'draft',comparison:!!edit.comparison,rasterLightingMode:edit.frame?.environment?.rasterLightingMode??'legacy',...(raster.stats?.extendedLighting?{extendedLighting:true,experimentalShaftApproximation:!!raster.stats.experimentalShaftApproximation,localLights:raster.stats.localLights,bloomKernel:raster.stats.bloomKernel}:{}),...metadata(edit)});
           }
           // Synchronous drawing can still trigger a host status callback that
           // enqueues a newer frame; only that edit is scheduled next.

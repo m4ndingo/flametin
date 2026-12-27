@@ -303,9 +303,11 @@ function previewStatus(event){
     $('gpu-live-physical-canvas').hidden=event.mode!=='physical';
     canvas.hidden=true;$('gpu-empty').hidden=true;$('gpu-badge').hidden=true;
     $('gpu-live-label').hidden=false;
-    if(event.comparison&&state.compareActive){$('gpu-live-label').hidden=true;label.textContent='Vista 3D aproximada · A / B · desliza el divisor. El render final usa '+state.parameters.mode+'.';return;}
-    $('gpu-live-label').textContent=event.mode==='raster'?(state.film?.hasLocalLights?'RASTER · LUCES LOCALES SIN SOMBRAS':event.rasterLightingMode==='physical-approx'?'3D EN DIRECTO · RASTER CALIBRADO':'3D EN DIRECTO · RASTER APROXIMADO'):'LUZ FÍSICA RÁPIDA · '+event.samples+' SPP';
-    label.textContent=(event.mode==='raster'?(state.film?.hasLocalLights?'Vista raster aproximada · luces locales sin sombras propias':event.rasterLightingMode==='physical-approx'?'Vista aproximada calibrada a luz física':'Vista aproximada en directo'):'Mismo trazador físico · '+event.samples+' spp')+' · '+event.width+' × '+event.height+' · '+formatMs(event.elapsedMs)+(event.geometryReused?' · BVH reutilizada':'')+' · A/B '+(event.parameterMode||state.parameters?.mode||'A')+(event.superseded?' · aplicando siguiente ajuste…':'')+'. Render final con Iniciar.';
+    const directCones=event.mode==='raster'&&event.extendedLighting&&!event.experimentalShaftApproximation;
+    const bloomNote=directCones?(event.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':event.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):'';
+    if(event.comparison&&state.compareActive){$('gpu-live-label').hidden=true;label.textContent='Vista 3D aproximada · A / B · desliza el divisor.'+(directCones?' P sin sombras locales'+bloomNote+'.':'')+' El render final usa '+state.parameters.mode+'.';return;}
+    $('gpu-live-label').textContent=event.mode==='raster'?(directCones?'RASTER · CONOS SIN SOMBRAS'+(event.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.film?.hasLocalLights?'RASTER · LUCES LOCALES SIN SOMBRAS':event.rasterLightingMode==='physical-approx'?'3D EN DIRECTO · RASTER CALIBRADO':'3D EN DIRECTO · RASTER APROXIMADO'):'LUZ FÍSICA RÁPIDA · '+event.samples+' SPP';
+    label.textContent=(event.mode==='raster'?(directCones?'Vista raster aproximada · '+event.localLights+' luces con conos sin sombras propias'+bloomNote:state.film?.hasLocalLights?'Vista raster aproximada · luces locales sin sombras propias':event.rasterLightingMode==='physical-approx'?'Vista aproximada calibrada a luz física':'Vista aproximada en directo'):'Mismo trazador físico · '+event.samples+' spp')+' · '+event.width+' × '+event.height+' · '+formatMs(event.elapsedMs)+(event.geometryReused?' · BVH reutilizada':'')+' · A/B '+(event.parameterMode||state.parameters?.mode||'A')+(event.superseded?' · aplicando siguiente ajuste…':'')+'. Render final con Iniciar.';
   }else if(event.state==='error'){
     state.previewFailed=true;if(state.physicalCompareActive){
       label.textContent='A|R física no disponible: '+String(event.message||'error de WebGPU')+'. Pulsa Cerrar A|R para volver a la vista raster.';
@@ -661,7 +663,7 @@ function updatePhysicalBadge(){
   if(!state.hasFrame)return;
   const done=state.samples===state.target&&outputExact()&&verificationValid(state.frameVerification);
   const stale=state.outputSamples<state.samples;
-  $('gpu-badge').textContent=(state.software?'WEBGPU SOFTWARE':'WEBGPU LOCAL')+' · '+(done?'FINAL ':stale?'VISTA '+state.outputSamples+' spp · ACUMULADAS ':'PROGRESIVO ')+state.samples+'/'+state.target+' spp · '+state.frameParameterMode;
+  $('gpu-badge').textContent=(state.software?'WEBGPU SOFTWARE':'WEBGPU LOCAL')+(state.renderer?.info?.combinedLightBloom?' · '+state.renderer.info.combinedLightBloom.pointLights+' LUCES CON SOMBRAS · BLOOM GAUSSIANO R':'')+' · '+(done?'FINAL ':stale?'VISTA '+state.outputSamples+' spp · ACUMULADAS ':'PROGRESIVO ')+state.samples+'/'+state.target+' spp · '+state.frameParameterMode;
 }
 function showFrame() {
   state.awaitingFirst=false;state.hasFrame=true;state.samples=state.renderer.samples;state.outputSamples=actualOutputSamples(state.renderer);state.lastOutputAt=localTime();

@@ -124,7 +124,7 @@ export interface Environment {
   exposure?: number;
   /** Optional optical/display response; 0 preserves the legacy grade. */
   toneMap?: {shadows?:number;highlights?:number};
-  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. Gaussian is an explicit ordinary WebGPU R opt-in; P retains its prior approximate preview. Cannot coactivate with extended lights or standalone shaft approximation. */
+  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. Gaussian is an explicit ordinary WebGPU R opt-in; the guarded extended punctual-light route also supports a complete explicit Gaussian descriptor with fogDensity:0. P retains legacy approximate preview. Standalone volumetric fog remains separate. */
   bloom?: number | {intensity?:number;threshold?:number;radius?:number;kernel?:'legacy'|'gaussian'};
   /** Experimental standalone artistic shaft approximation, <=8 omnidirectional lights, fogDensity:0. No combination with spot cones, >8 lights, active bloom, special materials or optics. */
   volumetricFog?: boolean | VolumetricFogOptions;
