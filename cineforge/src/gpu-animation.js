@@ -13,6 +13,7 @@
  */
 import {buildGpuScene,GPU_TRIANGLE_FLOATS as TF,GPU_NODE_BYTES as NB,GPU_MATERIAL_FLOATS as MF} from './gpu-scene.js';
 import {extendedLightingRoute} from './extended-lighting.js';
+import {denyFiniteDryOffline} from './finite-dry-route.js';
 const MAX=1_000_000;
 const now=()=>performance.now();
 const visible=o=>!!(o&&o.mesh&&o.visible!==false);
@@ -67,6 +68,7 @@ export function prepareGpuAnimation(input){
     if(!Number.isInteger(index)||index<0||index>=count)throw RangeError('GPU animation frame index outside plan');
     const f=frames?frames[index]:film.frame(start+index/fps);
     if(!f||!Array.isArray(f.objects))throw Error('GPU animation frame lacks objects');
+    denyFiniteDryOffline(f);
     extendedLightingRoute(f);
     return f;
   }

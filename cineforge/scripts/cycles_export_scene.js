@@ -3,6 +3,7 @@ import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {mat4TRS} from '../src/math.js';
 import {extendedLightingRoute} from '../src/extended-lighting.js';
+import {denyFiniteDryOffline} from '../src/finite-dry-route.js';
 import {denseBloomRequested} from '../src/bloom-gaussian.js';
 const [id='alta',start='0',count='1',fps='24',modulePath]=process.argv.slice(2);
 // An optional local module may export films[] or a default Film/descriptor.
@@ -20,7 +21,7 @@ function register(mesh){
  return i;
 }
 for(let n=0;n<+count;n++){
- const f=film.frame(+start+n/+fps);
+ const f=denyFiniteDryOffline(film.frame(+start+n/+fps));
  if(extendedLightingRoute(f)||denseBloomRequested(f.environment))throw Error('Extended lighting/shaft approximation or active Gaussian bloom is unsupported by this legacy offline exporter; use the browser WebGPU R route');
  const objects=f.objects.filter(o=>o.visible!==false).map(o=>({
    idx:register(o.mesh),model:Array.from(mat4TRS(o.position??[0,0,0],o.rotation??[0,0,0],o.scale??[1,1,1])),

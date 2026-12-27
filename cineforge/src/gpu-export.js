@@ -1,6 +1,7 @@
 // Deterministic GPU export. No wall-clock MediaRecorder and no external muxer.
 // VP8/VP9 WebM via WebCodecs; portable lossless ZIP fallback.
 import {prepareGpuAnimation} from './gpu-animation.js';
+import {finiteDryAdvertised,denyFiniteDryOffline,assertFiniteDryFilmFrame} from './finite-dry-route.js';
 const MiB=1024*1024, OUTPUT_LIMIT=1024*MiB, MAX_FRAMES=10000;
 const utf8=new TextEncoder();
 const concat=(parts)=>{const a=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let o=0;for(const p of parts){a.set(p,o);o+=p.length;}return a;};
@@ -120,6 +121,7 @@ function validateOptions(film,start,duration,fps,width,height,samples){
  */
 export async function exportGpuClip({renderer,film,start=0,duration=film.duration-start,fps=film.fps??24,width=1920,height=1080,samples=1,onProgress,signal,forceFrames=false,preferAnimation=true}={}){
  const frameCount=validateOptions(film,start,duration,fps,width,height,samples);
+ if(finiteDryAdvertised(film))throw Error('Finite dry volume: animation/export not supported');
  if(!renderer||typeof renderer.setFrame!=='function'||typeof renderer.sample!=='function'||!renderer.canvas)throw Error('WebGpuRenderer no disponible para exportación.');
  const t0=now(), canvas=renderer.canvas;
  let animation=null,animationReason='',optimizedFrames=0,fullFrames=0,prepareMs=0;
@@ -170,7 +172,7 @@ export async function exportGpuClip({renderer,film,start=0,duration=film.duratio
      animationReason='Actualización BVH no disponible: '+String(e?.message??e);animation=null;
     }
    }
-   if(!preparedByPlan)await renderer.setFrame(film.frame(t),{width,height});
+   if(!preparedByPlan)await renderer.setFrame(denyFiniteDryOffline(assertFiniteDryFilmFrame(film,film.frame(t))),{width,height});
    abortIf(signal);
    if(usedOptimized)optimizedFrames++;else fullFrames++;
 

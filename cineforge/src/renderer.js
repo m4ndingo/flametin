@@ -19,6 +19,7 @@ import {energySubstrateFrameEnabled,energySubstrateRasterSources,validateEnergyS
 import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {physicalAtmosphereRasterSources,rasterAtmosphereUniforms} from './raster-physical-atmosphere.js';
 import {LEGACY_POINT_LIGHT_SLOTS,normalizeExtendedLights,volumetricFogUniforms,extendedLightingRequested,extendedLightingRoute,extendedLightingPreviewBloom} from './extended-lighting.js';
+import {finiteDryPreview} from './finite-dry-route.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -2088,6 +2089,8 @@ export class Renderer {
   * CPU timing measures command submission, not GPU completion.
   */
  render(frame,options={}){
+  const finitePreview=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
+  if(finitePreview)return this._renderFrame(finitePreview.frame,options,null,finitePreview);
   extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   if(options.inspectionReceiver===true&&atmosphereFrameEnabled(frame))throw Error('Physical atmosphere unavailable in water/inspection receiver');
   if(options.inspectionReceiver===true&&energySubstrateFrameEnabled(frame))throw Error('Experimental paired-Fresnel substrate unavailable in water/inspection receiver');
@@ -2118,9 +2121,10 @@ export class Renderer {
    result.inspectionReceiver={state:'fallback',reason:error?.message||String(error)};return result;
   }
  }
- _renderFrame(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={},inspection=null){
+ _renderFrame(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={},inspection=null,finitePreview=null){
   const start=performance.now(),g=this.gl;
-  const lightsRoute=extendedLightingRoute(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
+  finitePreview=finitePreview??finiteDryPreview(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
+  const lightsRoute=finitePreview?.lights??extendedLightingRoute(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
   const extLighting=lightsRoute!==null;
   const extProgram=extLighting?this._ensureExtendedLightingProgram():null;
   const substrate=energySubstrateFrameEnabled(frame),clearcoat=clearcoatFrameEnabled(frame),atmosphere=atmosphereFrameEnabled(frame)?packAtmosphere(frame):null;
@@ -2286,7 +2290,12 @@ export class Renderer {
     this._u(p,'uPointSpotInner[0]','fv',new Float32Array(activeLights.map(l=>l.direction?l.cosInner:-2)));
    }
   }
-  if(extLighting){
+  if(extLighting&&finitePreview){
+   // The old public artistic shaft shader is not finite transport. Explicitly
+   // clear every shaft uniform on the finite preview, including reused program.
+   this._u(p,'uVolumetricParams','v4',[0,0,0,0]);this._u(p,'uVolumetricColor','v4',[0,0,0,0]);
+   this._u(p,'uVolumetricSteps','i',0);this._u(p,'uVolumetricFlags','i',0);
+  }else if(extLighting){
    const vol=volumetricFogUniforms(env);
    const volFlags=(vol.sunShafts?1:0)|(vol.localShafts?2:0);
    const volLin=vol.color.map(c=>c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4));
@@ -2296,7 +2305,8 @@ export class Renderer {
    this._u(p,'uVolumetricFlags','i',volFlags);
   }
   this.stats.localLights=activeLights.length;
-  if(extLighting){this.stats.extendedLighting=true;this.stats.extendedLightingLocalShadows=false;this.stats.experimentalShaftApproximation=volumetricFogUniforms(env).enabled;}
+  if(extLighting){this.stats.extendedLighting=true;this.stats.extendedLightingLocalShadows=false;this.stats.experimentalShaftApproximation=finitePreview?false:volumetricFogUniforms(env).enabled;}
+  if(finitePreview)this.stats.finiteVolumePreview='unavailable';
   g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,this.shadowTexture);
   this._u(p,'uShadow','i',0);this._u(p,'uOpaqueScene','i',0);this._u(p,'uPlanarScene','i',0);this._u(p,'uOpaqueDepth','i',0);this._u(p,'uDepthAvailable','i',0);this._u(p,'uPlanarEnabled','i',0);this._u(p,'uReflectPass','i',_reflectionPass?(_reflectionPass.clipSide??1):0);this._u(p,'uReflectClipY','f',_reflectionPass?.level??0);if(snellActive){this._u(p,'uSnellReceiver','i',snellTransmission?1:0);this._u(p,'uTransmissionLevel','f',snellTransmission?.level??0);this._u(p,'uSnellProjection','i',0);}this._u(p,'uShadowEnabled','i',this.shadowFBO?1:0);this._u(p,'uPCF','i',draft?0:cine?2:1);this._u(p,'uWire','i',0);
   const aoEnabled=ao.strength>0&&waterDepthAvailable;

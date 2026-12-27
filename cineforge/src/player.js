@@ -1,3 +1,4 @@
+import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.js';
 import { Renderer } from './renderer.js';
 import {releasePageUrl,releaseAssetUrl} from './release.js';
 import { attachABWipe } from './ab-wipe.js';
@@ -277,7 +278,7 @@ function updateLabels() {
   $('scrub').value = String(state.time);
   $('play').textContent = state.playing ? 'Ⅱ' : '▶';
   $('play').setAttribute('aria-label', state.playing ? 'Pausar' : 'Reproducir');
-  $('quality-badge').textContent = !live ? 'CAPTURA' : state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
+  $('quality-badge').textContent = !live ? 'CAPTURA' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
   $('fps-badge').textContent = (state.playing && state.fps ? state.fps.toFixed(1) : '—') + ' FPS';
   $('inspect-badge').hidden = !(state.orbit.yaw || state.orbit.pitch || state.orbit.zoom !== 1);
   // A cue at the exact end has the same semantics as its last displayed frame.
@@ -297,20 +298,20 @@ function render() {
   if (!renderer || !state.film || contextLost || state.mode!=='live') return false;
   try {
     resizeFramebuffer();
-    const raw=state.film.frame(state.time),frame=applyProjectParameters(raw,state.parameters);
+    const raw=assertFiniteDryFilmFrame(state.film,state.film.frame(state.time)),frame=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));
     const options={quality:effectiveQuality,mesh:state.mesh,aspect:canvas.width/canvas.height};
     let result;
     if(state.compareActive&&compareWipe){
       const a={...state.parameters,mode:'A'},b={...state.parameters,mode:'B'};
       const key=JSON.stringify([state.film.id,state.time,state.orbit,effectiveQuality,state.mesh,canvas.width,canvas.height]);
-      const draw=parameters=>{const f=applyProjectParameters(raw,parameters);return renderer.render({...f,camera:inspectCamera(f.camera)},options);};
+      const draw=parameters=>{const f=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,parameters));return renderer.render({...f,camera:inspectCamera(f.camera)},options);};
       const pair=compareWipe.renderPair({source:canvas,width:canvas.width,height:canvas.height,aKey:key+parameterSettingsKey(a),bKey:key+parameterSettingsKey(b),renderA:()=>draw(a),renderB:()=>draw(b),time:state.time,identity:key});
       result=pair.result||renderer.stats;
     }else{
       const camera=inspectCamera(frame.camera);result=renderer.render({...frame,camera},options);
     }
     state.stats = result || renderer.stats || null;
-    $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}`;
+    $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}${state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(state.film)?' · P SIN VOLUMEN (niebla finita solo R)':''}`;
     updateLabels();
     return true;
   } catch (e) {

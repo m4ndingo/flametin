@@ -114,6 +114,13 @@ export interface PhysicalAtmosphere {
   viewSteps:number;
   sunSteps:number;
 }
+/** Explicit bounded finite dry R single-scatter route; legacy maxDistance
+ * shaft remains a separate artistic approximation. P omits finite volume. */
+export interface FiniteVolumetricFog {
+  profile:'finite-aabb-single-scatter-v1'; enabled:true;
+  min:Vec3; max:Vec3; density:number; heightFalloff:number; baseHeight:number;
+  albedo:Vec3; anisotropy:number; steps:number;
+}
 export interface Environment {
   atmosphere?: PhysicalAtmosphere | {enabled:false};
   skyTop: Vec3;
@@ -127,7 +134,7 @@ export interface Environment {
   /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. Gaussian is an explicit ordinary WebGPU R opt-in; the guarded extended punctual-light route also supports a complete explicit Gaussian descriptor with fogDensity:0. P retains legacy approximate preview. Standalone volumetric fog remains separate. */
   bloom?: number | {intensity?:number;threshold?:number;radius?:number;kernel?:'legacy'|'gaussian'};
   /** Experimental standalone artistic shaft approximation, <=8 omnidirectional lights, fogDensity:0. No combination with spot cones, >8 lights, active bloom, special materials or optics. */
-  volumetricFog?: boolean | VolumetricFogOptions;
+  volumetricFog?: boolean | VolumetricFogOptions | FiniteVolumetricFog | {profile:'finite-aabb-single-scatter-v1';enabled:false} | (Omit<FiniteVolumetricFog,'enabled'> & {enabled:false});
   /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
   reconstructionDetail?: number;
   /** Optional raster-only radiometric parity approximation; not a path tracer. */
@@ -180,6 +187,8 @@ export interface FilmDefinition {
   fps: number;
   /** Advertises point-light controls without evaluating scene geometry. */
   hasLocalLights?: boolean;
+  /** Own opt-in metadata for bounded finite dry R; P omits finite volume. */
+  hasVolumetricFog?: boolean;
   /** Advertises the optional live cloud controls. */
   hasClouds?: boolean;
   /** Optional preview-only dielectric water response control. */

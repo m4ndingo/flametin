@@ -1,3 +1,4 @@
+import {finiteTaggedVolume} from './finite-medium-tag.js';
 /** Guarded punctual-light and standalone shaft approximation. Legacy ≤8 omnis are unchanged.
  * 816-byte secondary uniform: vec4u count, two vec4s (only populated for standalone legacy shaft approximation), 16 records of three vec4f. */
 import {MATERIAL_KIND} from './gpu-scene.js';
@@ -55,9 +56,13 @@ const parseRgb = (c, fallback) => {
 
 /** Parse opt-in volumetric fog / light shaft settings. Zero/falsy retains exact legacy output. */
 export function volumetricFogUniforms(environment = {}) {
-  const raw = environment?.volumetricFog;
+  const desc=environment&&typeof environment==='object'?data(environment,'volumetricFog'):null;
+  if(environment&&typeof environment==='object'&&'volumetricFog' in environment&&(!desc||!own(desc,'value')))fail('volumetricFog must be an own data field');
+  const raw=desc?.value;
+  const tagged=finiteTaggedVolume(raw);
+  if(tagged?.active)fail('finite profile requires its separate bounded dry renderer; not the artistic shaft approximation');
   const fallbackColor = parseRgb(environment?.fogColor, [0.45, 0.5, 0.58]);
-  if (raw === undefined || raw === null || raw === false || raw === 0) {
+  if (tagged!==null || raw === undefined || raw === null || raw === false || raw === 0) {
     return {
       enabled: false,
       density: 0,
@@ -216,6 +221,19 @@ export function packExtendedLighting(frame){
   buf.set([vol.density,vol.anisotropy,vol.maxDistance,vol.heightFalloff],4);
   buf.set([...vol.color.map(srgb),vol.scattering],8);
  }
+ for(let i=0;i<lights.length;i++){
+  const l=lights[i],off=12+i*12;
+  buf.set([...l.position,l.intensity],off);
+  buf.set([...l.color.map(srgb),l.cosInner],off+4);
+  buf.set([...l.direction,l.cosOuter],off+8);
+ }
+ if(!buf.every(Number.isFinite))fail('secondary uniform nonfinite');
+ return buf;
+}
+/** Internal finite dry secondary uniform with legacy shaft lanes exactly zero. */
+export function packNormalizedExtendedLights(lights){
+ const buf=new Float32Array(EXTENDED_LIGHTING_UNIFORM_BYTES/4),u=new Uint32Array(buf.buffer);
+ u[0]=lights.length;
  for(let i=0;i<lights.length;i++){
   const l=lights[i],off=12+i*12;
   buf.set([...l.position,l.intensity],off);

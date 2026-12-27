@@ -11,6 +11,8 @@ import {vacuumUniforms} from './vacuum.js';
 import {causticUniforms} from './caustics.js';
 import {extendedLightingRoute,packExtendedLighting,assertExtendedPackedScene} from './extended-lighting.js';
 import {extendedLightingTraceWGSL} from './extended-lighting-wgsl.js';
+import {finiteDryRequest,createFiniteDryTicket,prepareFiniteDryTicket,consumeFiniteDryPrepared,denyFiniteDryOffline} from './finite-dry-route.js';
+import {finiteVolumeTraceWGSL} from './finite-medium-local-wgsl.js';
 import {clearWaterCamera,waterOpticalCoefficients} from './water-optics.js';
 import {validatePointLights,MAX_POINT_LIGHTS} from './engine.js';
 import { traceWGSL, traceCompatibilityWGSL, traceDirectionalCompatibilityWGSL, presentWGSL } from './webgpu-shaders.js';
@@ -37,8 +39,8 @@ function* renderTiles(width,height,size=128){
   for(let y=0;y<height;y+=size)for(let x=0;x<width;x+=size)yield {x,y,width:Math.min(size,width-x),height:Math.min(size,height-y)};
 }
 
-export function packGpuParams(frame,width,height,nodeCount){
-    const ext=extendedLightingRoute(frame);
+// Exact public legacy prefix. Finite path validates and owns the frame before using this pure packer.
+function packGpuParamsPrefix(frame,width,height,nodeCount){
     // Keep original 448-byte Params ABI (44 floats + header + 8 legacy light slots) unchanged.
     // Extended lights (up to 16, spotlights) and volumetrics pack into a separate lightingF32 uniform.
     const LEGACY_SLOTS=8;
@@ -109,9 +111,20 @@ export function packGpuParams(frame,width,height,nodeCount){
         p[87]=-((freeClear?(caustics.params[0]>0?7:6):(caustics.params[0]>0?5:4))+packed/1048576);
       }else p[87]=freeClear?(caustics.params[0]>0?-11:-10):(caustics.params[0]>0?-3:-2);
     }else if(freeClear)p[87]=caustics.params[0]>0?-9:-8;
-    const extLighting=ext?packExtendedLighting(frame):null;
-    return {f32:p,u32:u,postF32,...(atmosphereFrameEnabled(frame)?{atmosphereF32:packAtmosphere(frame)}:{}),...(extLighting?{lightingF32:extLighting}:{})};
+    return {f32:p,u32:u,postF32};
   }
+export function packGpuParams(frame,width,height,nodeCount){
+    if(finiteDryRequest(frame))throw Error('Finite dry volume requires owned scene preparation; use normal compat-balanced WebGpuRenderer');
+    const ext=extendedLightingRoute(frame),prefix=packGpuParamsPrefix(frame,width,height,nodeCount),extLighting=ext?packExtendedLighting(frame):null;
+    return {...prefix,...(atmosphereFrameEnabled(frame)?{atmosphereF32:packAtmosphere(frame)}:{}),...(extLighting?{lightingF32:extLighting}:{})};
+  }
+/** Diagnostic pack uses actual owned path; not an offline rendering capability. */
+export function prepareFiniteDryFrame(frame,width,height,limits){
+  const ticket=createFiniteDryTicket(frame,{mode:'R',traversalDetail:'directional-xz-ropes'});
+  if(!ticket)throw Error('Explicit finite dry volume required');
+  const p=prepareFiniteDryTicket(ticket,width,height,limits,packGpuParamsPrefix);
+  return {...consumeFiniteDryPrepared(p),ticket,layout:p};
+}
 
 /** Prefer a high-performance adapter, but allow the browser's regular hardware
  * selection if a mobile implementation declines that preference. Never force
@@ -167,14 +180,22 @@ export class WebGpuRenderer {
     this._lost=null;
     this._gpuError=null;
     this._reuseKey=null;
-    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;if(!this.disposed)this.#status('device-lost',{message:this._lost});});
+    this._finiteGeneration=0;this._finitePending=null;
+    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();if(this.info.finiteVolume){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
     this.device.addEventListener?.('uncapturederror',event=>{this._reuseKey=null;this._gpuError=event.error?.message||'Uncaptured WebGPU error';this.#status('error',{message:this._gpuError});});
   }
   get outputSamples(){return this._outputSamples;}
   get supportsPreviewCancellation(){return this.traversal==='threaded-compat'&&!this.diagnostics;}
   get isUsable(){return !this.disposed&&!this._lost&&!this._gpuError;}
   get lost(){return this._lost;}
-  #status(state,extra={}){try{this.onStatus({state,samples:this.samples,width:this.width,height:this.height,info:this.info,...extra});}catch{}}
+  #status(state,extra={}){try{
+    // Do not hand a reentrant status callback mutable route/receipt fields
+    // while a finite snapshot is preparing or active.
+    const info=this._finitePending!==null||this.info.finiteVolume?JSON.parse(JSON.stringify(this.info)):this.info;
+    this.onStatus({state,samples:this.samples,width:this.width,height:this.height,info,...extra});
+  }catch{}}
+  cancelFinitePreparation(){this._finiteGeneration++;this._finitePending=null;}
+  #checkFinitePreparation(generation){this.#check();if(generation!==this._finiteGeneration)throw Error('Finite dry volume preparation superseded or cancelled');}
   #check(){if(this.disposed)throw new Error('WebGPU renderer disposed');if(this._lost)throw new Error('WebGPU device lost: '+this._lost);if(this._gpuError)throw new Error('WebGPU device error: '+this._gpuError);}
   #enqueue(task){
     const promise=this._queue.then(()=>{this.#check();return task();});
@@ -347,6 +368,110 @@ export class WebGpuRenderer {
     this._output=null;this._outputSamples=0;
     this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;this.atmosphereUniform?.destroy();this.atmosphereUniform=null;this.lightingUniform?.destroy();this.lightingUniform=null;
     this.uniform=null;
+    delete this.info.finiteVolume;
+  }
+  async #finiteVolumePipeline(){
+    if(this._finiteVolumePipeline)return this._finiteVolumePipeline;
+    if(this.traversalDetail!=='directional-xz-ropes'||this.diagnostics||this.previewOptics||this._guided)throw Error('Finite dry volume requires compat-balanced directional R');
+    this.#pushGpuScopes();let result,error;
+    try{
+      const mod=this.device.createShaderModule({label:'CineForge finite dry solar+local volume (512B + 816B)',code:finiteVolumeTraceWGSL()});
+      if(mod.getCompilationInfo){const failures=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');if(failures.length)throw new ShaderCompilationError(failures.map(m=>m.message).join('\n'),'finite-volume-directional');}
+      result=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }catch(e){error=e;}
+    const gpuError=await this.#popGpuScopes();
+    if(error||gpuError)throw error??new Error('Finite volume compilation: '+gpuError.message);
+    this.#check();this._finiteVolumePipeline=result;return result;
+  }
+  async #setFiniteDryFrame(ticket,width,height,generation){
+    const ensure=()=>this.#checkFinitePreparation(generation),start=now();
+    const stage={all:[],buffers:[],output:null,configured:false};
+    const oldCanvas={width:this.canvas.width,height:this.canvas.height};
+    const destroyStage=()=>{for(const r of stage.all)try{r.destroy();}catch{};stage.all=[];};
+    const restoreCanvas=()=>{
+      if(!stage.configured||!this.isUsable)return;
+      try{
+        this.canvas.width=oldCanvas.width;this.canvas.height=oldCanvas.height;
+        this.context.configure({device:this.device,format:this.format,alphaMode:'opaque',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
+        if(this._output&&this._outputSamples>0&&this.width===oldCanvas.width&&this.height===oldCanvas.height){
+          const enc=this.device.createCommandEncoder();
+          enc.copyTextureToTexture({texture:this._output},{texture:this.context.getCurrentTexture()},[this.width,this.height]);this.device.queue.submit([enc.finish()]);
+        }
+      }catch{this._outputSamples=0;}
+    };
+    try{
+      ensure();
+      this.#status('building',{message:'Preparando volumen finito, luces y geometría opaca…'});
+      ensure();
+      const p=prepareFiniteDryTicket(ticket,width,height,this.device.limits,packGpuParamsPrefix);
+      const {scene,params,ropes,probes,dense}=consumeFiniteDryPrepared(p);
+      ensure();
+      const tracePipeline=await this.#finiteVolumePipeline();ensure();
+      const densePipes=dense?await this.#denseBloomPipelines():null;ensure();
+      const flags=usage(),compact=p.compactBytes;
+      const buffer=(label,size,usage,data=null,retained=true)=>{
+        const b=this.device.createBuffer({label,size,usage});stage.all.push(b);if(retained)stage.buffers.push(b);
+        if(data?.byteLength)this.device.queue.writeBuffer(b,0,data);return b;
+      };
+      const storage=(label,data,size=null,extra=0)=>buffer(label,byteSize(size??data.byteLength),flags.STORAGE|flags.COPY_DST|extra,data);
+      const uniform=(label,data,retained=false)=>buffer(label,data.byteLength,flags.UNIFORM|flags.COPY_DST,data,retained);
+      const group=(pipeline,items)=>this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:items.map((buffer,binding)=>({binding,resource:{buffer}}))});
+      // Stage all resources without touching the old frame. A failure at any
+      // allocation/binding/scope pop destroys only this bundle.
+      this.#pushGpuScopes();let allocationError;
+      try{
+        stage.uniform=uniform('frame parameters',params.f32);
+        stage.postUniform=uniform('optical bloom post parameters',params.postF32);
+        const tri=storage('triangles',scene.triangles),nodes=storage('BVH',scene.nodes),materials=storage('materials',scene.materials);
+        stage.sceneBuffers={triangles:tri,nodes,materials};
+        const acc=storage('accumulation',null,width*height*16),guide=storage('normal/depth guides',null,width*height*16+compact,flags.COPY_SRC??0);
+        const aux=storage('linear albedo and luminance squared moment',null,width*height*16);
+        stage.guide=guide;
+        const escape=storage('threaded BVH directional ropes',ropes);
+        stage.lightingUniform=uniform('extended punctual lighting parameters',params.lightingF32);
+        stage.traceGroup=group(tracePipeline,[stage.uniform,tri,nodes,materials,acc,guide,aux,escape,stage.lightingUniform]);
+        stage.output=this.device.createTexture({label:'persistent rendered frame',size:[width,height],format:this.format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});stage.all.push(stage.output);
+        const presentItems=[stage.uniform,acc,guide,aux,stage.postUniform];
+        if(dense){
+          const u=uniform('Gaussian bloom coefficients',dense.f32,true),h=storage('Gaussian bloom horizontal HDR',null,dense.bufferBytes),v=storage('Gaussian bloom vertical HDR',null,dense.bufferBytes);
+          stage.denseBloom={uniform:u,params:dense,pipes:densePipes,horizontal:group(densePipes.horizontal,[u,acc,h]),vertical:group(densePipes.vertical,[u,h,v])};
+          presentItems.push(v);
+        }
+        stage.presentGroup=group(densePipes?.present??this.presentPipeline,presentItems);
+      }catch(e){allocationError=e;}
+      const allocationGpuError=await this.#popGpuScopes();
+      if(allocationError||allocationGpuError)throw allocationError??new Error('Finite volume GPU allocation: '+allocationGpuError.message);
+      ensure();
+      // Canvas configuration is the only external surface mutation. Keep the
+      // old texture and resources until successful, validated configuration.
+      this.#pushGpuScopes();let configError;stage.configured=true;
+      try{
+        this.canvas.width=width;this.canvas.height=height;
+        this.context.configure({device:this.device,format:this.format,alphaMode:'opaque',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
+      }catch(e){configError=e;}
+      const configGpuError=await this.#popGpuScopes();
+      if(configError||configGpuError)throw configError??new Error('Finite volume canvas configuration: '+configGpuError.message);
+      ensure();
+      // Atomic ownership swap, no user callback between releasing old bundle
+      // and installing the fully staged one.
+      this.#release();
+      this._animationPlan=null;this.samples=0;this._outputSamples=0;this.width=width;this.height=height;
+      this.tracePipeline=tracePipeline;this.uniform=stage.uniform;this.postUniform=stage.postUniform;
+      this.lightingUniform=stage.lightingUniform;this._buffers=stage.buffers;
+      this._sceneBuffers=stage.sceneBuffers;this._guideBuffer=stage.guide;this._diagnosticAuxBuffer=null;
+      this._output=stage.output;this.traceGroup=stage.traceGroup;this.presentGroup=stage.presentGroup;
+      this._denseBloom=stage.denseBloom??null;this._params=params;this._expectedProbe=probes;this._probeFrame=null;this._probeResult=null;
+      stage.all=[];stage.configured=false;
+      const sceneBytes=scene.triangles.byteLength+scene.nodes.byteLength+scene.materials.byteLength+ropes.byteLength;
+      this.info={...this.info,sceneBytes,frameStorageBytes:width*height*52+compact+p.extraFrameStorageBytes,tileSize:this._mobileSchedule.tileSize,tileBatch:this._mobileSchedule.tileBatch,postTileBatch:this._mobileSchedule.postTileBatch,compactProbe:true,
+        pointLightCount:ticket.localLights,triangleCount:scene.triangleCount,nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs,uploadAndBuildMs:now()-start,totalSampleMs:0,lastSampleMs:0,totalTraceMs:0,lastTraceMs:0,totalFilterMs:0,lastFilterMs:0,animationOptimized:false,animationWriteBytes:0,geometryReused:false,geometryVerification:null,
+        extendedLighting:true,lightingUniformBytes:816,extendedLightingLocalShadows:true,
+        finiteVolume:{profile:ticket.profile,source:'single-scatter-solar-local',scope:'bounded dry opaque directional R',traceUniformBytes:512,lightingUniformBytes:816,steps:params.f32[125],gaussian:!!dense}};
+      delete this.info.experimentalShaftApproximation;delete this.info.experimentalPhysicalAtmosphere;delete this.info.atmosphereUniformBytes;delete this.info.experimentalSubstrateEnergy;delete this.info.experimentalClearcoat;delete this.info.materialFloatStride;
+      if(dense){this.#denseBloomInfo(dense);this.info.combinedLightBloom={pointLights:ticket.localLights,extraBytes:816+dense.extraBytes,traceUniformBytes:512,lightingUniformBytes:816,postCoefficientBytes:272};}
+      this.#status('frame-ready');return this;
+    }catch(error){restoreCanvas();destroyStage();throw error;}
+    finally{if(this._finitePending===generation)this._finitePending=null;}
   }
   #exclusiveFrameRoute(frame){
     const ext=extendedLightingRoute(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});
@@ -514,6 +639,15 @@ export class WebGpuRenderer {
    * mesh, transform and material are identical to the last uploaded pose.
    * It must change for any geometry/material change. Never inferred from time. */
   async setFrame(frame,{width=this.canvas.width||640,height=this.canvas.height||360,reuseKey=null}={}){
+    // Snapshot synchronously at invocation, before the queued task and any
+    // callback. New requests supersede pending finite transactions.
+    this.cancelFinitePreparation();
+    const generation=this._finiteGeneration;
+    const finiteTicket=createFiniteDryTicket(frame,{mode:'R',traversalDetail:this.traversalDetail,diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});
+    if(finiteTicket){
+      this._finitePending=generation;
+      return this.#enqueue(()=>this.#setFiniteDryFrame(finiteTicket,Math.floor(width),Math.floor(height),generation));
+    }
     return this.#enqueue(async()=>{
       const start=now();
       width=Math.floor(width);height=Math.floor(height);
@@ -553,6 +687,7 @@ export class WebGpuRenderer {
    * are retained; changed dynamic buffers use validated byte ranges. */
   async setAnimationFrame(plan,index,{width=this.canvas.width||640,height=this.canvas.height||360}={}){
     if(typeof plan?.frame!=='function'||typeof plan.update!=='function')throw new Error('Invalid GPU animation plan');
+    this.cancelFinitePreparation();
     return this.#enqueue(async()=>{
       width=Math.floor(width);height=Math.floor(height);
       const start=now();
@@ -563,19 +698,19 @@ export class WebGpuRenderer {
       if(this.traversal==='threaded-compat'){
         // Threaded escape indices depend on exact complete node topology.
         // Build each compatibility pose, retaining the desktop animation path.
-        const frame=plan.frame(index);
+        const frame=denyFiniteDryOffline(plan.frame(index));
         return this.#prepareAndUpload(frame,width,height,start,true,null,false,()=>this.#status('animation-fallback',{message:'BVH completa en modo compatible móvil'}));
       }
       const update=await plan.update(index);
       this.#check();
       if(!update)throw new Error('Invalid animation buffer update');
       if(update.optimized===false){
-        const frame=update.frame??plan.frame(index),notifyFallback=()=>this.#status('animation-fallback',{message:update.reason});
+        const frame=denyFiniteDryOffline(update.frame??plan.frame(index)),notifyFallback=()=>this.#status('animation-fallback',{message:update.reason});
         if(this.info.extendedLighting||extendedLightingRoute(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided})||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||this._denseBloom||denseBloomRequested(frame.environment))return this.#prepareAndUpload(frame,width,height,start,true,null,false,notifyFallback);
         return this.#prepareAndUpload(frame,width,height,start,true,update.scene??null,true,notifyFallback);
       }
       if(!Array.isArray(update.writes))throw new Error('Invalid animation buffer update');
-      const frame=update.frame??plan.frame(index);
+      const frame=denyFiniteDryOffline(update.frame??plan.frame(index));
       if(this._denseBloom||denseBloomRequested(frame.environment)){
         return this.#prepareAndUpload(frame,width,height,start,true,null,false,()=>this.#status('animation-fallback',{message:'Gaussian bloom: fotograma completo; sin caché optimizada'}));
       }
@@ -834,7 +969,7 @@ export class WebGpuRenderer {
         const gpuError=await this.#popGpuScopes();
         if(readError||gpuError){const detail=(readError??gpuError).message;if(/device.*lost|lost.*device/i.test(detail))this._lost=detail;return unavailable('GPU depth readback failed: '+detail);}
         let comparison=compareFirstHitProbe(depths,expected);
-        const strict=!!(this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32);
+        const strict=!!(this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32||this.info.finiteVolume);
         // Ordinary camera-only/reused animation poses deliberately drop the
         // CPU mask to avoid rebuilding a BVH. Preserve their legacy presence
         // check. Exact diagnostic routes re-establish their CPU mask after a
@@ -963,7 +1098,7 @@ export class WebGpuRenderer {
   }
   dispose(){
     if(this.disposed)return;
-    this.disposed=true;this.#release();
+    this.disposed=true;this.cancelFinitePreparation();this.#release();
     try{this.context.unconfigure();}catch{}
     try{this.device.destroy();}catch{}
   }

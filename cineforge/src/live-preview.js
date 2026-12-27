@@ -3,6 +3,7 @@
  */
 import {Renderer} from './renderer.js';
 import {WebGpuRenderer} from './webgpu-renderer.js';
+import {finiteDryRequest} from './finite-dry-route.js';
 
 const MODES=new Set(['off','raster','physical']);
 const clock=()=>globalThis.performance?.now()??Date.now();
@@ -78,7 +79,7 @@ export function createLivePreview({
           }else raster.render(edit.frame,opts);
           if(valid(token,selected)){
             rasterValid=true;lastDisplayed='raster';
-            status('frame',{...size,elapsedMs:now()-start,samples:null,quality:'draft',comparison:!!edit.comparison,rasterLightingMode:edit.frame?.environment?.rasterLightingMode??'legacy',...(raster.stats?.extendedLighting?{extendedLighting:true,experimentalShaftApproximation:!!raster.stats.experimentalShaftApproximation,localLights:raster.stats.localLights,bloomKernel:raster.stats.bloomKernel}:{}),...metadata(edit)});
+            status('frame',{...size,elapsedMs:now()-start,samples:null,quality:'draft',comparison:!!edit.comparison,rasterLightingMode:edit.frame?.environment?.rasterLightingMode??'legacy',...(raster.stats?.extendedLighting?{extendedLighting:true,experimentalShaftApproximation:!!raster.stats.experimentalShaftApproximation,localLights:raster.stats.localLights,bloomKernel:raster.stats.bloomKernel,...(raster.stats.finiteVolumePreview?{finiteVolumePreview:raster.stats.finiteVolumePreview}:{})}:{}),...metadata(edit)});
           }
           // Synchronous drawing can still trigger a host status callback that
           // enqueues a newer frame; only that edit is scheduled next.
@@ -105,6 +106,8 @@ export function createLivePreview({
   async function runPhysical(token){
     const selected='physical',start=now();
     try{
+      const rejectFiniteEdit=edit=>{if([edit?.frame,edit?.comparison?.frameA,edit?.comparison?.frameB,edit?.physicalComparison?.frameA,edit?.physicalComparison?.frameB].some(f=>finiteDryRequest(f)))throw Error('Niebla finita: previsualización física rápida no disponible; usa R normal en modo Equilibrada.');};
+      rejectFiniteEdit(latest);
       if(!physical){
         status('initializing',{message:'Inicializando WebGPU para la previsualización física.'});
         let made;
@@ -128,6 +131,7 @@ export function createLivePreview({
       // happened to trigger it. Finish one sample even if a newer edit arrives
       // during preparation; otherwise sustained slider edits starve display.
       const edit=latest,size=dimensions(edit.aspect,384,216);
+      rejectFiniteEdit(edit);
       if(edit.physicalComparison){
         const q=edit.physicalComparison;
         const suffix='|'+size.width+'x'+size.height;

@@ -1,6 +1,7 @@
 import {createProjectCatalog} from '../src/project-catalog.js';
 import {rasterPointLights} from '../src/renderer.js';
 import {extendedLightingRoute} from '../src/extended-lighting.js';
+import {denyFiniteDryOffline} from '../src/finite-dry-route.js';
 import {denseBloomRequested} from '../src/bloom-gaussian.js';
 import {cloudUniforms} from '../src/clouds.js';
 import {vacuumUniforms} from '../src/vacuum.js';
@@ -43,7 +44,7 @@ function register(mesh){
  return i;
 }
 for(let n=0;n<+count;n++){
- const f=film.frame(+start+n/+fps);
+ const f=denyFiniteDryOffline(film.frame(+start+n/+fps));
  if(extendedLightingRoute(f))throw Error('Extended lighting/shaft approximation: legacy native P exporter cannot render this route; use browser WebGL2 preview');
  if(denseBloomRequested(f.environment))throw Error('Active Gaussian bloom: legacy native P exporter is not this route; use browser WebGPU R or approximate WebGL2 preview');
  const camera=f.camera,eye=camera.eye,target=camera.target,light=norm(f.sun.direction);
