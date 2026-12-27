@@ -8,6 +8,8 @@ import {toneMapUniforms} from './tone-map.js';
 import {bloomUniforms} from './bloom.js';
 import {vacuumUniforms} from './vacuum.js';
 import {causticUniforms} from './caustics.js';
+import {extendedLightingFrameEnabled,packExtendedLighting} from './extended-lighting.js';
+import {extendedLightingTraceWGSL} from './extended-lighting-wgsl.js';
 import {clearWaterCamera,waterOpticalCoefficients} from './water-optics.js';
 import {validatePointLights,MAX_POINT_LIGHTS} from './engine.js';
 import { traceWGSL, traceCompatibilityWGSL, traceDirectionalCompatibilityWGSL, presentWGSL } from './webgpu-shaders.js';
@@ -32,9 +34,10 @@ function* renderTiles(width,height,size=128){
 }
 
 export function packGpuParams(frame,width,height,nodeCount){
-    // Keep original 44 floats and sample-count offset ABI unchanged.
-    // Append vec4u count/padding, followed by 8 position+power/color vec4 pairs.
-    const p=new Float32Array(48+MAX_POINT_LIGHTS*8);
+    // Keep original 448-byte Params ABI (44 floats + header + 8 legacy light slots) unchanged.
+    // Extended lights (up to 16, spotlights) and volumetrics pack into a separate lightingF32 uniform.
+    const LEGACY_SLOTS=8;
+    const p=new Float32Array(48+LEGACY_SLOTS*8);
     const u=new Uint32Array(p.buffer);
     const set=(i,v,w)=>p.set([...v,w],i*4);
     const c=frame.camera??{};
@@ -61,10 +64,10 @@ export function packGpuParams(frame,width,height,nodeCount){
     const lights=frame.lights===undefined?[]:validatePointLights(frame.lights);
     u[44]=lights.length;
     for(let i=0;i<lights.length;i++){
-      const light=lights[i],offset=48+i*8;
+      const light=lights[i];
       const packed=[...light.position,light.intensity,...Array.from(light.color,srgb),0];
       if(!packed.every(v=>Number.isFinite(Math.fround(v))))throw RangeError('Point light exceeds GPU float range');
-      p.set(packed,offset);
+      if(i<LEGACY_SLOTS)p.set(packed,48+i*8);
     }
     // Optional sky uses only existing reserved float components, keeping 448 B,
     // camera, tile, sample, light count and light data offsets unchanged.
@@ -101,7 +104,8 @@ export function packGpuParams(frame,width,height,nodeCount){
         p[87]=-((freeClear?(caustics.params[0]>0?7:6):(caustics.params[0]>0?5:4))+packed/1048576);
       }else p[87]=freeClear?(caustics.params[0]>0?-11:-10):(caustics.params[0]>0?-3:-2);
     }else if(freeClear)p[87]=caustics.params[0]>0?-9:-8;
-    return {f32:p,u32:u,postF32,...(atmosphereFrameEnabled(frame)?{atmosphereF32:packAtmosphere(frame)}:{})};
+    const extLighting=extendedLightingFrameEnabled(frame)?packExtendedLighting(frame):null;
+    return {f32:p,u32:u,postF32,...(atmosphereFrameEnabled(frame)?{atmosphereF32:packAtmosphere(frame)}:{}),...(extLighting?{lightingF32:extLighting}:{})};
   }
 
 /** Prefer a high-performance adapter, but allow the browser's regular hardware
@@ -249,6 +253,20 @@ export class WebGpuRenderer {
     }
     this.tracePipeline=this._physicalAtmospherePipeline;
   }
+  async #lightingPipeline(active){
+    if(!active)return;
+    if(this.diagnostics||this.previewOptics||this._guided||!this._baseClearcoatTrace)throw Error('Extended lighting/volumetrics require ordinary full-frame R');
+    if(!this._extendedLightingPipeline){
+      const code=extendedLightingTraceWGSL(this._baseClearcoatTrace);
+      const mod=this.device.createShaderModule({label:'CineForge extended lighting and volumetric WGSL',code});
+      if(mod.getCompilationInfo){
+        const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');
+        if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),this.traversalDetail);
+      }
+      this._extendedLightingPipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }
+    this.tracePipeline=this._extendedLightingPipeline;
+  }
   #buffer(label,data,size=null,extraUsage=0){
     const flags=usage();
     const n=byteSize(size??data.byteLength);
@@ -275,7 +293,7 @@ export class WebGpuRenderer {
     this.traceGroup=null;this.presentGroup=null;
     this._output?.destroy();
     this._output=null;this._outputSamples=0;
-    this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;this.atmosphereUniform?.destroy();this.atmosphereUniform=null;
+    this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;this.atmosphereUniform?.destroy();this.atmosphereUniform=null;this.lightingUniform?.destroy();this.lightingUniform=null;
     this.uniform=null;
   }
   async #uploadScene(frame,scene,width,height,start,notify=true){
@@ -294,6 +312,8 @@ export class WebGpuRenderer {
       else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
       const params=packGpuParams(frame,width,height,scene.nodeCount);
       if(params.atmosphereF32&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Atmosphere study requires ordinary full-frame R');
+      if(params.lightingF32&&params.atmosphereF32)throw Error('Extended lighting/volumetrics cannot coactivate with spherical atmosphere');
+      if(params.lightingF32&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Extended lighting/volumetrics require ordinary full-frame R');
       if(this._guided){
         if(!(params.f32[87]<=-6&&params.f32[87]>=-11))throw Error('Guided exact optical marker unavailable');
         this._guidedKey=await assertPackedGuided(frame,scene,params);
@@ -309,6 +329,7 @@ export class WebGpuRenderer {
       this.samples=0;
       await this.#materialPipeline(scene);
       await this.#atmospherePipeline(!!params.atmosphereF32);
+      await this.#lightingPipeline(!!params.lightingF32);
       this.width=width;this.height=height;
       this.canvas.width=width;this.canvas.height=height;
       this._params=params;this._expectedProbe=expected;this._probeFrame=frame;
@@ -331,6 +352,10 @@ export class WebGpuRenderer {
           this.atmosphereUniform=this.device.createBuffer({label:'experimental atmosphere parameters',size:params.atmosphereF32.byteLength,usage:flags.UNIFORM|flags.COPY_DST});
           this.device.queue.writeBuffer(this.atmosphereUniform,0,params.atmosphereF32);items.push(this.atmosphereUniform);
         }
+        if(params.lightingF32){
+          this.lightingUniform=this.device.createBuffer({label:'extended lighting and volumetric parameters',size:params.lightingF32.byteLength,usage:flags.UNIFORM|flags.COPY_DST});
+          this.device.queue.writeBuffer(this.lightingUniform,0,params.lightingF32);items.push(this.lightingUniform);
+        }
         if(this._guided){this._guidedField=new GuidedField(this.device,this._guidedPipes,{uniform:this.uniform,tri,nodes,mat:materials,esc:items[7],width,height,generation:this._guidedGeneration});items.push(this._guidedField.field,this._guidedField.job);}
         this.traceGroup=this.device.createBindGroup({layout:this.tracePipeline.getBindGroupLayout(0),entries:items.map((buffer,binding)=>({binding,resource:{buffer}}))});
         this.presentGroup=this.device.createBindGroup({layout:this.presentPipeline.getBindGroupLayout(0),entries:[this.uniform,acc,guide,aux,this.postUniform].map((buffer,binding)=>({binding,resource:{buffer}}))});
@@ -342,6 +367,8 @@ export class WebGpuRenderer {
       this.info={...this.info,sceneBytes,frameStorageBytes:width*height*52+compactProbeBytes+(this.diagnostics?auxBytes-width*height*16:0),tileSize:escapes?this._mobileSchedule.tileSize:null,tileBatch:escapes?this._mobileSchedule.tileBatch:null,postTileBatch:escapes?this._mobileSchedule.postTileBatch:null,compactProbe:!!escapes,pointLightCount:params.u32[44],triangleCount:scene.triangleCount,nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs,uploadAndBuildMs:now()-start,totalSampleMs:0,lastSampleMs:0,totalTraceMs:this.mobileMode?0:null,lastTraceMs:this.mobileMode?0:null,totalFilterMs:this.mobileMode?0:null,lastFilterMs:this.mobileMode?0:null,animationOptimized:false,animationWriteBytes:0,geometryReused:false};
       if(params.atmosphereF32){this.info.experimentalPhysicalAtmosphere=true;this.info.atmosphereUniformBytes=params.atmosphereF32.byteLength;}
       else {delete this.info.experimentalPhysicalAtmosphere;delete this.info.atmosphereUniformBytes;}
+      if(params.lightingF32){this.info.extendedLighting=true;this.info.lightingUniformBytes=params.lightingF32.byteLength;}
+      else {delete this.info.extendedLighting;delete this.info.lightingUniformBytes;}
       if(scene.materialModel===ENERGY_SUBSTRATE_MODEL){this.info.experimentalSubstrateEnergy=true;this.info.materialFloatStride=12;delete this.info.experimentalClearcoat;}
       else if(scene.materialFloatStride===12){this.info.experimentalClearcoat=true;this.info.materialFloatStride=12;delete this.info.experimentalSubstrateEnergy;}
       else {delete this.info.experimentalClearcoat;delete this.info.experimentalSubstrateEnergy;delete this.info.materialFloatStride;}
@@ -359,13 +386,14 @@ export class WebGpuRenderer {
       if(this.previewOptics==='straight-water'){const {assertStraightWaterInspectionFrame}=await import('./preview-water-transmission.js');try{assertStraightWaterInspectionFrame(frame);}catch(error){this.#release();this.samples=0;this._outputSamples=0;throw error;}}
       if(this._guided){this.#release();this.samples=0;this._outputSamples=0;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;if(!frame.camera?.guidedEntrancePort||!frame.camera?.guidedEntrancePortCertificate)throw Error('Guided renderer requires exact certified camera');}
       else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
-      const atmosphere=atmosphereFrameEnabled(frame),substrate=energySubstrateFrameEnabled(frame),clearcoat=clearcoatFrameEnabled(frame);
+      const atmosphere=atmosphereFrameEnabled(frame),substrate=energySubstrateFrameEnabled(frame),clearcoat=clearcoatFrameEnabled(frame),extLighting=extendedLightingFrameEnabled(frame);
       if(atmosphere&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Atmosphere study requires ordinary full-frame R');
+      if(extLighting&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Extended lighting/volumetrics require ordinary full-frame R');
       if(substrate&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Paired-Fresnel substrate unavailable in diagnostic/inspection renderer');
       if(clearcoat&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Clearcoat study unavailable in diagnostic/inspection renderer');
       // Deliberately disable caller reuse keys for opt-in materials until all
       // parameter/cache contracts have been extended to ABI12.
-      const key=!this._guided&&!clearcoat&&!substrate&&!atmosphere&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
+      const key=!this._guided&&!clearcoat&&!substrate&&!atmosphere&&!extLighting&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
       if(key!==null&&key===this._reuseKey&&!this._animationPlan&&
          this.width===width&&this.height===height&&this._sceneBuffers&&this.uniform&&this.traceGroup&&this.presentGroup&&this._output){
         const params=packGpuParams(frame,width,height,this.info.nodeCount);
@@ -410,12 +438,12 @@ export class WebGpuRenderer {
       if(update.optimized===false){
         this.#status('animation-fallback',{message:update.reason});
         const frame=update.frame??plan.frame(index);
-        if(atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame))return this.#uploadScene(frame,await buildEnergySubstrateScene(frame),width,height,start);
+        if(atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||extendedLightingFrameEnabled(frame))return this.#uploadScene(frame,await buildEnergySubstrateScene(frame),width,height,start);
         return this.#uploadScene(frame,update.scene??await buildGpuScene(frame),width,height,start);
       }
       if(!Array.isArray(update.writes))throw new Error('Invalid animation buffer update');
       const frame=update.frame??plan.frame(index);
-      if(atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)){
+      if(atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||extendedLightingFrameEnabled(frame)){
         this.#status('animation-fallback',{message:'Parámetros experimentales: fotograma completo; sin caché optimizada'});
         return this.#uploadScene(frame,await buildEnergySubstrateScene(frame),width,height,start);
       }
@@ -544,6 +572,7 @@ export class WebGpuRenderer {
       let sampleError,cancelled=false;
       try{
         this.device.queue.writeBuffer(this.postUniform,0,this._params.postF32);
+        if(this.lightingUniform&&this._params.lightingF32)this.device.queue.writeBuffer(this.lightingUniform,0,this._params.lightingF32);
         if(this.traversal==='threaded-compat'){cancelled=await this.#sampleCompatibility(count,baseSamples,this._guided?false:present,this._guided?false:filter,shouldCancel);}
         else for(let i=0;i<count;i++){
           this.#check();

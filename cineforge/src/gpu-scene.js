@@ -102,8 +102,8 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
     const mirror=scale[0]*scale[1]*scale[2]<0,m=o.mesh,[p,n]=worldGeometry(m,mat4TRS(position,rotation,scale),scale);
     const kind=mdata[materialId*stride+7],growth=m.surfacePhase??m.growth;
     if(growth!=null&&(!(growth instanceof Float32Array)||growth.length!==p.length/3||!growth.every(Number.isFinite)))throw Error('Surface phase must contain one finite value per vertex');
-    if((kind===20||kind===21)&&growth==null)throw Error('Shell material requires one finite growth phase per vertex');
-    if((kind===22||kind===23||kind===37||kind===38)&&growth==null)throw Error('Phase material requires one finite surface phase per vertex');
+    if((kind===20||kind===21)&&growth==null)throw Error('Shell material ('+(o.material?.kind??kind)+') requires one finite growth phase per vertex (wrap mesh with withSurfacePhase or ensureSurfacePhase)');
+    if((kind===22||kind===23||kind===37||kind===38)&&growth==null)throw Error('Phase material ('+(o.material?.kind??kind)+') requires one finite surface phase per vertex (wrap mesh with withSurfacePhase, ensureSurfacePhase, or withMachiningPhase)');
     const indices=m.indices;
     for(let k=0;k<indices.length;k+=3){
       const a=indices[k]*3,b=indices[k+(mirror?2:1)]*3,c=indices[k+(mirror?1:2)]*3;

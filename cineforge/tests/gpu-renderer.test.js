@@ -177,7 +177,7 @@ test('point-light uniform ABI preserves original camera/sample offsets, validate
   assert(Math.abs(lit.f32[53]-.21404114)<1e-6);
   assert.deepEqual(Array.from(lit.f32.slice(56,60)),[-2,0,1,5]);
   assert(lit.u32.slice(64).every(x=>x===0));
-  assert.throws(()=>packGpuParams({...pose(2),lights:Array(9).fill(lights[0])},64,32,10),/at most 8/);
+  assert.throws(()=>packGpuParams({...pose(2),lights:Array(17).fill(lights[0])},64,32,10),/at most 16/);
   assert.throws(()=>packGpuParams({...pose(2),lights:[{...lights[0],intensity:-1}]},64,32,10),/Invalid point light/);
 });
 test('point-light changes reuse existing geometry and upload the new light uniforms only',async()=>{

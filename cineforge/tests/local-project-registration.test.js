@@ -2,7 +2,7 @@ import {test} from 'node:test';import assert from 'node:assert/strict';import fs
 const root=fileURLToPath(new URL('../',import.meta.url));
 const descriptor=(id,title='Borrador orbital')=>`export const film={id:${JSON.stringify(id)},title:${JSON.stringify(title)},duration:8,fps:24,description:'Fixture local',cues:[],frame(t){return {objects:[],camera:{eye:[0,1,5],target:[0,0,0],fov:36},sun:{direction:[1,1,1],color:[1,1,1],intensity:2},environment:{},time:t}}};`;
 test('CLI registers, updates, prevents duplicate IDs, exposes actual lazy local projects and both dropdown/catalogue entries',async t=>{
- const dir=await fs.mkdtemp(join(tmpdir(),'cineforge-local-register-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const dir=await fs.mkdtemp(join(tmpdir(),'cineforge-local-register-'));t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:50}));
  await fs.cp(join(root,'src'),join(dir,'src'),{recursive:true});await fs.mkdir(join(dir,'examples'));await fs.mkdir(join(dir,'scripts'));for(const p of ['index.html','gpu.html','research.html','package.json','research-status.json','examples/local-projects.js','scripts/register_project.mjs','scripts/local_server.mjs','scripts/serve_local.py'])await fs.copyFile(join(root,p),join(dir,p));
  const example=(name,s)=>fs.writeFile(join(dir,'examples',name),s);const official='export const researchEntries='+JSON.stringify([{id:'silvae',title:'SÍLVAE',duration:8,fps:24,time:4},{id:'official',title:'Oficial',moduleName:'official-active.js',previousModules:['official-old.js'],duration:8,fps:24,time:4}])+';\n';
  await fs.writeFile(join(dir,'examples/local-projects.js'),(await fs.readFile(join(dir,'examples/local-projects.js'),'utf8')).replace(/\n/g,'\r\n'));
@@ -37,7 +37,7 @@ test('CLI registers, updates, prevents duplicate IDs, exposes actual lazy local 
 
 
 test('server identity is checkout-specific even after copying the marker and identical engine bytes',async t=>{
- const a=await fs.mkdtemp(join(tmpdir(),'cineforge-server-a-')),b=await fs.mkdtemp(join(tmpdir(),'cineforge-server-b-'));t.after(()=>Promise.all([a,b].map(d=>fs.rm(d,{recursive:true,force:true}))));
+ const a=await fs.mkdtemp(join(tmpdir(),'cineforge-server-a-')),b=await fs.mkdtemp(join(tmpdir(),'cineforge-server-b-'));t.after(()=>Promise.all([a,b].map(d=>fs.rm(d,{recursive:true,force:true,maxRetries:10,retryDelay:50}))));
  for(const d of [a,b]){await fs.mkdir(join(d,'scripts'));await fs.mkdir(join(d,'src'));for(const script of ['serve_local.py','local_server.mjs'])await fs.copyFile(join(root,'scripts',script),join(d,'scripts',script));await fs.writeFile(join(d,'index.html'),'same HTML');await fs.writeFile(join(d,'src','engine.js'),'same engine bytes');}
  const holder=net.createServer(socket=>socket.destroy());await new Promise((ok,reject)=>{holder.once('error',reject);holder.listen(0,'127.0.0.1',ok)});const preferred=holder.address().port;t.after(()=>new Promise(r=>holder.close(r)));
  const start=(dir,port)=>{const s=spawnSync(process.execPath,['scripts/local_server.mjs','--port',String(port)],{cwd:dir,encoding:'utf8',timeout:120000});assert.equal(s.status,0,s.stderr);return JSON.parse(s.stdout)};

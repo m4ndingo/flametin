@@ -8,7 +8,8 @@ export {fracturedChunk,snowDrift} from './geological-solids.js';
 export {createFruit,createBasket,createStall} from './fruit-geometry.js';
 export {createBotanicalFruit,sectionSupports} from './botanical-fruit.js';
 export {createNautilusShell,createBeachPebble,createBeachGrains} from './nautilus-geometry.js';
-export {withSurfacePhase} from './surface-phase.js';
+export {withSurfacePhase,ensureSurfacePhase,PHASE_REQUIRED_MATERIAL_KINDS,validateMaterialPhaseRequirements} from './surface-phase.js';
+export {EXTENDED_LIGHTING_UNIFORM_BYTES,volumetricFogUniforms,extendedLightingFrameEnabled,packExtendedLighting,normalizeSpotLight} from './extended-lighting.js';
 export {createBryophyteCarpet,makeMossSurfaceSampler} from './bryophyte-carpet.js';
 export {expandMossCanopy} from './bryophyte-canopy.js';
 export {calibrateDielectricMaterial} from './dielectric-material.js';
@@ -39,14 +40,16 @@ export function keyframes(keys,{ease='linear'}={}) {
 export const material = (color,options={})=>({color:typeof color==='string'?palette(color):color,roughness:.65,metallic:0,grain:0,...options});
 export const defaultSun = {direction:[-.4,.8,.35],color:[1,.8,.57],intensity:3};
 export const defaultEnvironment = {skyTop:[.1,.18,.36],skyHorizon:[.55,.62,.7],fogColor:[.42,.49,.59],fogDensity:.012,ambient:.32,exposure:1};
-/** Maximum explicit point lights supported by the real-time render contract. */
-export const MAX_POINT_LIGHTS=8;
+import {normalizeSpotLight} from './extended-lighting.js';
+/** Maximum explicit point/spot lights supported by the real-time render contract. */
+export const MAX_POINT_LIGHTS=16;
 /** Validate without mutating authored/animated light arrays. Coordinates Y-up, color normalized sRGB. */
 export function validatePointLights(lights){
   if(!Array.isArray(lights)||lights.length>MAX_POINT_LIGHTS)throw new RangeError('Point lights must be an array of at most '+MAX_POINT_LIGHTS);
   const vec=v=>v?.length===3&&Array.from(v).every(Number.isFinite);
   for(const light of lights){
     if(!light||!vec(light.position)||!vec(light.color)||Array.from(light.color).some(v=>v<0||v>1)||!Number.isFinite(light.intensity)||light.intensity<0)throw new RangeError('Invalid point light: expected finite position, normalized sRGB color, nonnegative intensity');
+    if(light.direction!==undefined||light.innerAngle!==undefined||light.outerAngle!==undefined)normalizeSpotLight(light);
   }
   return lights;
 }

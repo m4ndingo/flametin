@@ -45,6 +45,8 @@ def same_engine(port, root, identity):
 def available(port):
     try:
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+            if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+                s.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
             s.bind(('127.0.0.1',port));return True
     except OSError:return False
 
@@ -54,7 +56,9 @@ def ensure(root,preferred):
     identity=checkout_id(root)
     ports=list(range(preferred,min(preferred+20,65536)))
     # Reuse an existing correct CineForge installation, even on a fallback port.
+    # Skip dead ports via fast exclusive bind probe to avoid slow TCP SYN retries on Windows.
     for port in ports:
+        if available(port): continue
         if same_engine(port,root,identity): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':True,'pid':None}
     for port in ports:
         if not available(port): continue
