@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ensure the correct CineForge tree is served on loopback; never stop another server."""
 from __future__ import annotations
-import argparse, hashlib, json, os, pathlib, socket, subprocess, sys, time, uuid
+import argparse, hashlib, json, os, pathlib, socket, stat, subprocess, sys, time, uuid
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import URLError, HTTPError
 
@@ -13,14 +13,19 @@ OPENER=build_opener(ProxyHandler({}), NoRedirect())
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
 def checkout_id(root):
-    # This marker distinguishes checkouts even when a user copies a whole tree,
-    # including the previous marker and identical engine bytes. Only the hash
-    # of the resolved directory is served on loopback; no absolute path leaks.
+    # An inherited/copied random marker must not alias a different checkout.
+    # Serve only a versioned digest of the resolved, case-normalized path.
     marker=root/'.cineforge-server-id'
     value=('v2:'+hashlib.sha256(os.fsencode(os.path.normcase(str(root.resolve())))).hexdigest()+'\n').encode('ascii')
-    if marker.is_symlink():raise RuntimeError('Identificador de servidor local no válido (enlace simbólico).')
-    if marker.exists() and not marker.is_file():raise RuntimeError('Identificador de servidor local no válido (no es un archivo regular).')
-    if marker.is_file() and marker.read_bytes()==value:return value
+    try:
+        mode=marker.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if stat.S_ISLNK(mode):raise RuntimeError('Identificador de servidor local no válido (enlace simbólico).')
+        if not stat.S_ISREG(mode):raise RuntimeError('Identificador de servidor local no válido (no es un archivo regular).')
+        if marker.read_bytes()==value:return value
+    # Migrate legacy/copy markers atomically. Never expose a partial identifier.
     tmp=root/('.cineforge-server-id.'+uuid.uuid4().hex+'.tmp')
     try:
         with tmp.open('xb') as f:f.write(value)
@@ -45,6 +50,7 @@ def same_engine(port, root, identity):
 def available(port):
     try:
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+            # On Windows, require exclusive address use before probing bindability.
             if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
                 s.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
             s.bind(('127.0.0.1',port));return True
@@ -55,20 +61,35 @@ def ensure(root,preferred):
     if not (root/'index.html').is_file() or not (root/'src/engine.js').is_file(): raise RuntimeError('No se encuentra el motor CineForge en esta carpeta.')
     identity=checkout_id(root)
     ports=list(range(preferred,min(preferred+20,65536)))
-    # Reuse an existing correct CineForge installation, even on a fallback port.
-    # Skip dead ports via fast exclusive bind probe to avoid slow TCP SYN retries on Windows.
+    def result(port,pid=None):
+        return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':pid is None,'pid':pid}
+    # Reuse a correct server, even on a fallback port. Avoid HTTP/TCP retries
+    # against bindable (free) ports, particularly expensive on Windows.
+    free=set()
     for port in ports:
-        if available(port): continue
-        if same_engine(port,root,identity): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':True,'pid':None}
+        if available(port):free.add(port)
+        elif same_engine(port,root,identity):return result(port)
     for port in ports:
-        if not available(port): continue
+        # Recheck; another process may have acquired a port after the first scan.
+        if not available(port):
+            # Already-rejected occupied ports need no duplicate HTTP timeout.
+            if port in free and same_engine(port,root,identity):return result(port)
+            continue
         kw={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.DETACHED_PROCESS} if os.name=='nt' else {'start_new_session':True}
         p=subprocess.Popen([sys.executable,'-m','http.server',str(port),'--bind','127.0.0.1','--directory',str(root)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**kw)
         for _ in range(25):
-            if same_engine(port,root,identity): return {'url':f'http://127.0.0.1:{port}/','port':port,'reused':False,'pid':p.pid}
-            if p.poll() is not None: break
+            if same_engine(port,root,identity):
+                # If we lost a bind race but the correct checkout won, reuse it
+                # instead of reporting an already exited child as the server.
+                return result(port,p.pid if p.poll() is None else None)
+            if p.poll() is not None:break
             time.sleep(.12)
-        if p.poll() is None: p.terminate() # only the child we just launched
+        if p.poll() is None:
+            # Shutdown/reap only our just-launched child, never a foreign PID.
+            p.terminate()
+            try:p.wait(timeout=2)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=2)
+        elif same_engine(port,root,identity):return result(port)
     raise RuntimeError('No se encontró un puerto local disponible para CineForge.')
 
 if __name__=='__main__':
