@@ -7,6 +7,7 @@
  */
 import {mat4TRS} from './math.js';
 import {waterOpticalCoefficients} from './water-optics.js';
+import {surfacePhaseForGpuMesh} from './surface-phase.js';
 export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
   default:0, sand:1, sandstone:2, stone:2, 'weathered-rock':3,
@@ -100,10 +101,7 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
     if([position,rotation,scale].some(a=>a.length!==3||!Array.from(a).every(Number.isFinite)))throw Error('GPU scene requires finite TRS transforms');
     if(scale.some(x=>Math.abs(x)<1e-10))throw Error('GPU scene cannot trace singular object transforms');
     const mirror=scale[0]*scale[1]*scale[2]<0,m=o.mesh,[p,n]=worldGeometry(m,mat4TRS(position,rotation,scale),scale);
-    const kind=mdata[materialId*stride+7],growth=m.surfacePhase??m.growth;
-    if(growth!=null&&(!(growth instanceof Float32Array)||growth.length!==p.length/3||!growth.every(Number.isFinite)))throw Error('Surface phase must contain one finite value per vertex');
-    if((kind===20||kind===21)&&growth==null)throw Error('Shell material ('+(o.material?.kind??kind)+') requires one finite growth phase per vertex (wrap mesh with withSurfacePhase or ensureSurfacePhase)');
-    if((kind===22||kind===23||kind===37||kind===38)&&growth==null)throw Error('Phase material ('+(o.material?.kind??kind)+') requires one finite surface phase per vertex (wrap mesh with withSurfacePhase, ensureSurfacePhase, or withMachiningPhase)');
+    const growth=surfacePhaseForGpuMesh(m,mdata[materialId*stride+7],p.length/3);
     const indices=m.indices;
     for(let k=0;k<indices.length;k+=3){
       const a=indices[k]*3,b=indices[k+(mirror?2:1)]*3,c=indices[k+(mirror?1:2)]*3;

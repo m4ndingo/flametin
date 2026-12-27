@@ -320,9 +320,6 @@ export function keyframes<T extends number | number[]>(
 ): (time: number) => T;
 export const MAX_POINT_LIGHTS: 16;
 export function validatePointLights<T extends readonly PointLight[]>(lights:T):T;
-export function ensureSurfacePhase(mesh: Mesh, options?: {mode?: 'planar' | 'radial'; scale?: number}): Mesh;
-export const PHASE_REQUIRED_MATERIAL_KINDS: readonly string[];
-export function validateMaterialPhaseRequirements(frame: Frame): Frame;
 export const EXTENDED_LIGHTING_UNIFORM_BYTES: 816;
 export function volumetricFogUniforms(environment?: Partial<Environment>): Required<VolumetricFogOptions>;
 export function extendedLightingFrameEnabled(frame: Partial<Frame>): boolean;
@@ -381,7 +378,8 @@ export type {BotanicalFruitOptions,BotanicalFruitGeometry} from './botanical-fru
 export {createNautilusShell,createBeachPebble,createBeachGrains} from './nautilus-geometry.js';
 export type {NautilusShellOptions,NautilusShellPart,NautilusShell,BeachPebbleOptions,BeachGrainsOptions,BeachGrainGroup} from './nautilus-geometry.js';
 
-export {withSurfacePhase} from './surface-phase.js';
+export {withSurfacePhase,ensureSurfacePhase,PHASE_REQUIRED_MATERIAL_KINDS,validateMaterialPhaseRequirements} from './surface-phase.js';
+export type {SurfacePhaseOptions,MeshWithSurfacePhase,MaterialPhaseFrameLike} from './surface-phase.js';
 
 export {createHarborCrane} from './harbor-crane.js';
 export type {HarborCraneOptions,HarborCraneGeometry,HarborCraneInventoryItem} from './harbor-crane.js';
