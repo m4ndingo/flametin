@@ -21,12 +21,12 @@ test('old Film frames do not gain any property, optional static/temporal lights 
   assert.ok(!Object.hasOwn(f.descriptor(),'hasLocalLights'));
 });
 test('light maximum and authored descriptors validation',()=>{
-  assert.equal(MAX_POINT_LIGHTS,8);
-  assert.equal(validatePointLights(Array(8).fill(lamp)).length,8);
-  for(const invalid of [Array(9).fill(lamp),{},[null],[{...lamp,intensity:-1}],[{...lamp,position:[NaN,2,3]}],[{...lamp,color:[1.1,0,0]}]]){
+  assert.equal(MAX_POINT_LIGHTS,16);
+  assert.equal(validatePointLights(Array(16).fill(lamp)).length,16);
+  for(const invalid of [Array(17).fill(lamp),{},[null],[{...lamp,intensity:-1}],[{...lamp,position:[NaN,2,3]}],[{...lamp,color:[1.1,0,0]}],[{...lamp,direction:[0,0,0]}],[{...lamp,innerAngle:.2}],[{...lamp,direction:[0,-1,0],innerAngle:.8,outerAngle:.4}]]){
     assert.throws(()=>validatePointLights(invalid),/light/i);
   }
-  const f=film();f.world.lights=()=>Array(9).fill(lamp);
+  const f=film();f.world.lights=()=>Array(17).fill(lamp);
   assert.throws(()=>f.frame(1),/Point lights/);
 });
 test('point-light edits are uniform only and immutable, neutral and old imports preserved',()=>{

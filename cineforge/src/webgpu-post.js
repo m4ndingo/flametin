@@ -202,22 +202,52 @@ fn spatialKernel(d2:f32,radius:f32)->f32{return exp(-d2/max(.6,radius*radius*.92
  if(detail>0.0){strength*=1.0-.78*confidence;}
  let edgeStrength=select(.52,1.0,count>=4u);
  var c=mix(centerSafe,filtered,strength*edgeStrength)*p.misc.y;
- // Optional linear-HDR optical bloom PSF before display tone mapping; zero is exact legacy.
+ // Optional linear-HDR isotropic optical bloom PSF before display tone mapping;
+ // uses a dense 3x3 inner core plus a rotated golden-angle Vogel disk with soft
+ // firefly compression to eliminate axis-aligned grid/cross streaks. Zero is exact legacy.
  let bloomIntensity=bloom.x;
  if(bloomIntensity>0.0){
   let bloomThreshold=max(0.1,bloom.y);
+  let bloomRadius=clamp(bloom.z,0.25,3.0);
+  let knee=bloomThreshold*0.35;
   var bloomSum=vec3f(0.0);var bloomW=0.0;
-  for(var by=-3;by<=3;by+=1){for(var bx=-3;bx<=3;bx+=1){
-   let off=vec2i(round(vec2f(f32(bx),f32(by))*4.5*clamp(bloom.z,0.25,3.0)));let bq=xy+off;
-   if(any(bq<vec2i(0))||any(bq>=dims)){continue;}
-   let bc=colorAt(pixelIndex(bq,dims))*p.misc.y;
-   let peak=max(bc.x,max(bc.y,bc.z));let knee=bloomThreshold*0.35;
+  // Dense 3x3 core captures thin emissive filaments/bulbs cleanly without skipping.
+  for(var cy=-1;cy<=1;cy+=1){for(var cx=-1;cx<=1;cx+=1){
+   let cq=xy+vec2i(cx,cy);
+   if(any(cq<vec2i(0))||any(cq>=dims)){continue;}
+   let bc=colorAt(pixelIndex(cq,dims))*p.misc.y;
+   let peak=max(bc.x,max(bc.y,bc.z));
    let soft=clamp(peak-bloomThreshold+knee,0.0,2.0*knee);
    let fraction=max(peak-bloomThreshold,soft*soft/max(4.0*knee,1e-5))/max(peak,1e-5);
-   let excess=max(bc*fraction,vec3f(0.0));
-   let d2=f32(bx*bx+by*by);let bw=exp(-d2*0.24);
-   bloomSum+=excess*bw;bloomW+=bw;
+   var excess=max(bc*fraction,vec3f(0.0));
+   let eLum=lum(excess);
+   excess*=1.0/(1.0+eLum*0.18);
+   let cw=exp(-f32(cx*cx+cy*cy)*0.45)*0.65;
+   bloomSum+=excess*cw;bloomW+=cw;
   }}
+  // Isotropic 32-tap Vogel disk with smooth 2x2 Bayer phase (no white-noise speckle)
+  // removes grid/cross-streak artifacts while preserving clean halos on specular glints.
+  let maxR=13.0*bloomRadius;
+  let bayer=f32((xy.x&1)+2*(xy.y&1))*0.25;
+  let rot=bayer*1.5707963;
+  for(var ti=0u;ti<32u;ti+=1u){
+   let u=(f32(ti)+0.5)/32.0;
+   let r=sqrt(u)*maxR;
+   let ang=f32(ti)*2.39996323+rot;
+   let off=vec2i(round(vec2f(cos(ang),sin(ang))*r));
+   let bq=xy+off;
+   if(any(bq<vec2i(0))||any(bq>=dims)){continue;}
+   let bc=colorAt(pixelIndex(bq,dims))*p.misc.y;
+   let peak=max(bc.x,max(bc.y,bc.z));
+   let soft=clamp(peak-bloomThreshold+knee,0.0,2.0*knee);
+   let fraction=max(peak-bloomThreshold,soft*soft/max(4.0*knee,1e-5))/max(peak,1e-5);
+   var excess=max(bc*fraction,vec3f(0.0));
+   let eLum=lum(excess);
+   excess*=1.0/(1.0+eLum*0.18);
+   let rn=r/max(maxR,1e-4);
+   let bw=0.65*exp(-rn*rn*7.5)+0.35*exp(-rn*rn*2.0);
+   bloomSum+=excess*bw;bloomW+=bw;
+  }
   c+=bloomSum/max(bloomW,1e-5)*bloomIntensity;
  }
  let uv=(pos.xy/vec2f(p.settings.xy)-.5)*2.0;

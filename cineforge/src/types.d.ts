@@ -72,6 +72,33 @@ export interface PointLight {
   color: Vec3;
   /** Nonnegative intensity in engine-relative units. */
   intensity: number;
+  /** Optional spotlight beam direction (from light toward target). Omit for omnidirectional point light. */
+  direction?: Vec3;
+  /** Optional inner spotlight cone half-angle in radians (full intensity inside). Requires direction. */
+  innerAngle?: number;
+  /** Optional outer spotlight cone half-angle in radians (smooth Hermite falloff to zero). Requires direction. */
+  outerAngle?: number;
+}
+export interface VolumetricFogOptions {
+  enabled?: boolean;
+  /** Extinction/scattering medium density (1/m). */
+  density?: number;
+  /** Single-scattering albedo/strength multiplier (0..8). */
+  scattering?: number;
+  /** Henyey-Greenstein forward scattering anisotropy g (-0.92..0.92). */
+  anisotropy?: number;
+  /** Optional linear-converted sRGB scatter tint (defaults to fogColor). */
+  color?: Vec3 | string;
+  /** Maximum ray-march distance in world units (default 35). */
+  maxDistance?: number;
+  /** Exponential vertical height decay rate (default 0.06). */
+  heightFalloff?: number;
+  /** Ray-march step count (4..32, default 16). */
+  steps?: number;
+  /** Include shadowed directional sun/moon light shafts (default true). */
+  sunShafts?: boolean;
+  /** Include local point/spotlight volumetric cones (default true). */
+  localShafts?: boolean;
 }
 /** Experimental clear spherical single scattering; no clouds or overlapping media.
  * Lengths in meters, center in scene world units, RGB linear inverse meters.
@@ -99,6 +126,8 @@ export interface Environment {
   toneMap?: {shadows?:number;highlights?:number};
   /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. */
   bloom?: number | {intensity?:number;threshold?:number;radius?:number};
+  /** Optional single-scattering volumetric fog & light shafts (shadowed sun/moon + local/spot cones). */
+  volumetricFog?: boolean | VolumetricFogOptions;
   /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
   reconstructionDetail?: number;
   /** Optional raster-only radiometric parity approximation; not a path tracer. */
@@ -131,7 +160,7 @@ export interface Frame {
   objects: SceneObject[];
   camera: Camera;
   sun: Sun;
-  /** Optional explicit point lights (maximum 8). */
+  /** Optional explicit point/spot lights (maximum 16). */
   lights?: readonly PointLight[];
   environment: Environment;
 }
@@ -289,8 +318,15 @@ export function keyframes<T extends number | number[]>(
   keys: ReadonlyArray<readonly [number, T]>,
   options?: {ease?: 'linear' | 'smooth' | ((value: number) => number)}
 ): (time: number) => T;
-export const MAX_POINT_LIGHTS: 8;
+export const MAX_POINT_LIGHTS: 16;
 export function validatePointLights<T extends readonly PointLight[]>(lights:T):T;
+export function ensureSurfacePhase(mesh: Mesh, options?: {mode?: 'planar' | 'radial'; scale?: number}): Mesh;
+export const PHASE_REQUIRED_MATERIAL_KINDS: readonly string[];
+export function validateMaterialPhaseRequirements(frame: Frame): Frame;
+export const EXTENDED_LIGHTING_UNIFORM_BYTES: 816;
+export function volumetricFogUniforms(environment?: Partial<Environment>): Required<VolumetricFogOptions>;
+export function extendedLightingFrameEnabled(frame: Partial<Frame>): boolean;
+export function packExtendedLighting(frame: Partial<Frame>): Float32Array;
 export const defaultSun: Sun;
 export const defaultEnvironment: Environment;
 export class World implements WorldContract {

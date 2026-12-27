@@ -18,6 +18,7 @@ import {clearcoatFrameEnabled,clearcoatRasterSources,validateClearcoat} from './
 import {energySubstrateFrameEnabled,energySubstrateRasterSources,validateEnergySubstrate} from './pbr-substrate-energy.js';
 import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {physicalAtmosphereRasterSources,rasterAtmosphereUniforms} from './raster-physical-atmosphere.js';
+import {MAX_EXTENDED_LIGHTS,normalizeSpotLight,volumetricFogUniforms,extendedLightingFrameEnabled} from './extended-lighting.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -1646,10 +1647,19 @@ const srgb=(c,def=[.5,.5,.5])=>{
 export function rasterPointLights(lights){
  const result=[];
  if(!Array.isArray(lights))return result;
- for(const light of lights.slice(0,8)){
+ for(const light of lights.slice(0,MAX_EXTENDED_LIGHTS)){
   const position=light?.position,color=srgb(light?.color,[1,1,1]),intensity=light?.intensity;
   if(!position||position.length!==3||!Array.from(position).every(Number.isFinite)||!Array.from(color).every(Number.isFinite)||!Number.isFinite(intensity)||intensity<0)continue;
-  result.push({position:Array.from(position),color:Array.from(color,c=>Math.max(0,Math.min(1,c))),intensity});
+  const entry={position:Array.from(position),color:Array.from(color,c=>Math.max(0,Math.min(1,c))),intensity};
+  if(light.direction!==undefined&&light.direction!==null){
+   try{
+    const spot=normalizeSpotLight(light);
+    entry.direction=spot.direction;
+    entry.cosInner=spot.cosInner;
+    entry.cosOuter=spot.cosOuter;
+   }catch{continue;}
+  }
+  result.push(entry);
  }
  return result;
 }
@@ -1669,7 +1679,7 @@ export class Renderer {
   const g=this.gl;
   this.program=makeProgram(g,VERTEX,FRAGMENT);
   this.depth=makeProgram(g,SHADOW_VERT,SHADOW_FRAG);
-  this.atmospherePrograms=null;this.snellShaders=null;this.clearcoatProgram=null;this.energySubstrateProgram=null;this.inspectionReceiver=null;this.inspectionAbove=null;this.inspectionReceiverEpoch=0;
+  this.atmospherePrograms=null;this.snellShaders=null;this.clearcoatProgram=null;this.energySubstrateProgram=null;this.extendedLightingProgram=null;this.inspectionReceiver=null;this.inspectionAbove=null;this.inspectionReceiverEpoch=0;
   this.sky=makeProgram(g,SKY_VERT,SKY_FRAG);
   this.skyVAO=g.createVertexArray();
   this.cache=new WeakMap();this.resources=new Set();
@@ -1705,6 +1715,71 @@ export class Renderer {
    catch(error){throw Error('Clearcoat experimental P: '+(error?.message??error));}
   }
   return this.clearcoatProgram;
+ }
+ _ensureExtendedLightingProgram(){
+  if(!this.extendedLightingProgram){
+   let frag=FRAGMENT;
+   frag=frag.replace(
+    'uniform vec3 uPointPosition[8];\nuniform vec4 uPointColorIntensity[8];',
+    'uniform vec3 uPointPosition[16];\nuniform vec4 uPointColorIntensity[16];\nuniform vec4 uPointSpotDir[16];\nuniform float uPointSpotInner[16];\nuniform vec4 uVolumetricParams,uVolumetricColor;\nuniform int uVolumetricSteps,uVolumetricFlags;'
+   );
+   frag=frag.replace(
+    '  for(int i=0;i<8;i++){\n    if(i>=uPointCount||(uCameraMedium>0&&submerged))break;\n    vec3 delta=uPointPosition[i]-vWorld;\n    float dist2=dot(delta,delta);\n    if(dist2<1e-10)continue;\n    vec3 pl=delta*inversesqrt(dist2);',
+    '  int nLocalLights=(uCameraMedium>0&&submerged)?0:min(uPointCount,16);\n  for(int i=0;i<nLocalLights;i++){\n    vec3 delta=uPointPosition[i]-vWorld;\n    float dist2=dot(delta,delta);\n    if(dist2<1e-10)continue;\n    vec3 pl=delta*inversesqrt(dist2);\n    float spot=1.;\n    if(uPointSpotDir[i].w>-1.5){\n      float cosTheta=dot(-pl,uPointSpotDir[i].xyz);\n      float st=clamp((cosTheta-uPointSpotDir[i].w)/max(uPointSpotInner[i]-uPointSpotDir[i].w,1e-4),0.,1.);\n      spot=st*st*(3.-2.*st);\n      if(spot<=0.)continue;\n    }'
+   );
+   frag=frag.replace(
+    '    vec3 incident=linearColor*uPointColorIntensity[i].a/max(dist2,.0625);',
+    '    vec3 incident=linearColor*(uPointColorIntensity[i].a*spot)/max(dist2,.0625);'
+   );
+   frag=frag.replace(
+    '  vec3 finalCol=mix(col,air,fog);\n  if((viewUnderwater||uCameraMedium==2)&&submerged){',
+    `  vec3 finalCol=mix(col,air,fog);
+  if(uVolumetricParams.x>0.&&uVolumetricColor.a>0.&&!viewUnderwater&&!(uCameraMedium==2&&submerged)){
+    float marchDist=min(dist,uVolumetricParams.z);
+    float dens=uVolumetricParams.x,g=uVolumetricParams.y,g2=g*g,hFalloff=uVolumetricParams.w;
+    float volT=1.;vec3 volL=vec3(0.);
+    if((uVolumetricFlags&1)!=0&&uSunIntensity>0.){
+      int vSteps=clamp(uVolumetricSteps,4,16);float ds=marchDist/float(vSteps);
+      float sunCos=dot(dir,l);float sunDen=max(1e-4,1.+g2-2.*g*sunCos);float sunPhase=(1.-g2)/(4.*PI*sunDen*sqrt(sunDen));
+      vec3 volSunEnergy=uLightingParity==1?uSunColor*(uSunIntensity*2.2):sun;
+      float jitter=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      for(int si=0;si<vSteps;si++){
+        if(volT<.02)break;
+        vec3 q=uEye+dir*((float(si)+jitter)*ds);float rho=dens*exp(-max(0.,q.y)*hFalloff);float vis=1.;
+        if(uShadowEnabled==1){
+          vec4 lp=uLightVP*vec4(q,1.);vec3 sp=lp.xyz/max(lp.w,1e-5)*.5+.5;
+          if(all(greaterThanEqual(sp.xy,vec2(0.)))&&all(lessThanEqual(sp.xy,vec2(1.)))&&sp.z>=0.&&sp.z<=1.){vis=sp.z-.002<=textureLod(uShadow,sp.xy,0.).r?1.:0.;}
+        }
+        float stepT=exp(-rho*ds);volL+=volT*uVolumetricColor.rgb*volSunEnergy*(sunPhase*vis*uVolumetricColor.a*(1.-stepT));volT*=stepT;
+      }
+    }else{float avgRho=dens*exp(-max(0.,(uEye.y+vWorld.y)*.5)*hFalloff);volT=exp(-avgRho*marchDist);}
+    if((uVolumetricFlags&2)!=0&&uPointCount>0){
+      float lg=g*.85,lg2=lg*lg;int nVolLights=min(uPointCount,16);
+      for(int li=0;li<nVolLights;li++){
+        vec3 toL=uPointPosition[li]-uEye;float tNear=clamp(dot(toL,dir),0.,marchDist);vec3 qNear=uEye+dir*tNear;
+        vec3 ld=uPointPosition[li]-qNear;float h2=dot(ld,ld)+.35;float h=sqrt(h2);
+        float integral=(atan((marchDist-tNear)/h)-atan(-tNear/h))/h;float spot=1.;
+        vec3 lDir=ld*inversesqrt(max(dot(ld,ld),1e-6));
+        if(uPointSpotDir[li].w>-1.5){
+          float ct=dot(-lDir,uPointSpotDir[li].xyz);
+          float st=clamp((ct-uPointSpotDir[li].w)/max(uPointSpotInner[li]-uPointSpotDir[li].w,1e-4),0.,1.);
+          spot=st*st*(3.-2.*st);if(spot<=0.)continue;
+        }
+        float lCos=dot(dir,lDir);float lDen=max(1e-4,1.+lg2-2.*lg*lCos);float lPhase=(1.-lg2)/(4.*PI*lDen*sqrt(lDen));
+        float rho=dens*exp(-max(0.,qNear.y)*hFalloff);float attenT=exp(-rho*tNear);
+        vec3 lc=clamp(uPointColorIntensity[li].rgb,0.,1.);
+        vec3 lLin=mix(lc/12.92,pow((lc+.055)/1.055,vec3(2.4)),step(vec3(.04045),lc));
+        volL+=attenT*uVolumetricColor.rgb*min(lLin*(uPointColorIntensity[li].a*spot*lPhase*integral*rho*uVolumetricColor.a),vec3(4.));
+      }
+    }
+    finalCol=finalCol*volT+volL;
+  }
+  if((viewUnderwater||uCameraMedium==2)&&submerged){`
+   );
+   try{this.extendedLightingProgram=makeProgram(this.gl,VERTEX,frag);}
+   catch(error){throw Error('Extended lighting/volumetric P: '+(error?.message??error));}
+  }
+  return this.extendedLightingProgram;
  }
  _ensureSnellShaders(){
   if(!this.snellShaders){
@@ -1970,7 +2045,7 @@ export class Renderer {
   for(let i=0,j=0;i<idx.length;i+=3){lines[j++]=idx[i];lines[j++]=idx[i+1];lines[j++]=idx[i+1];lines[j++]=idx[i+2];lines[j++]=idx[i+2];lines[j++]=idx[i];}
   m.wire=g.createBuffer();if(!m.wire){this._checkGl('reserva de malla alámbrica');throw this._glFailure('reserva de malla alámbrica','no se pudo crear el buffer');}g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,m.wire);g.bufferData(g.ELEMENT_ARRAY_BUFFER,lines,g.STATIC_DRAW);return m.wire;
  }
- _u(p,name,type,value){const loc=p.uniforms[name];if(loc===undefined||loc===null)return;const g=this.gl;if(type==='m')g.uniformMatrix4fv(loc,false,value);else if(type==='v')g.uniform3fv(loc,value);else if(type==='v2')g.uniform2fv(loc,value);else if(type==='v4')g.uniform4fv(loc,value);else if(type==='i')g.uniform1i(loc,value);else g.uniform1f(loc,value);}
+ _u(p,name,type,value){const loc=p.uniforms[name];if(loc===undefined||loc===null)return;const g=this.gl;if(type==='m')g.uniformMatrix4fv(loc,false,value);else if(type==='v')g.uniform3fv(loc,value);else if(type==='v2')g.uniform2fv(loc,value);else if(type==='v4')g.uniform4fv(loc,value);else if(type==='fv')g.uniform1fv(loc,value);else if(type==='i')g.uniform1i(loc,value);else g.uniform1f(loc,value);}
  _ensureBloom(w,h){
   const g=this.gl;
   if(this.bloom&&this.bloom.w===w&&this.bloom.h===h)return this.bloom;
@@ -2085,7 +2160,8 @@ export class Renderer {
   }
   const snellActive=!!(snellTransmission||transmission?.projection==='planar-snell'),snellShaders=snellActive?this._ensureSnellShaders():null;
   const atmospherePrograms=atmosphere?this._ensureAtmospherePrograms():null;
-  const colorProgram=atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??this.program)),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
+  const extLighting=!atmosphere&&!substrate&&!clearcoat&&!inspection&&!snellActive&&extendedLightingFrameEnabled(frame);
+  const colorProgram=atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extLighting?this._ensureExtendedLightingProgram():this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
   const firstFrame=this.diagnosticFrame===0,checkDue=firstFrame||start-this.lastGlCheckTime>=2000||this.diagnosticFrame%120===0;
   quality=String(quality).toLowerCase();
   const draft=['draft','borrador','low'].includes(quality),cine=['cine','cinema','high','export'].includes(quality);
@@ -2204,12 +2280,27 @@ export class Renderer {
   this._u(p,'uSunDiskTangent','f',vacuum.rgba[3]?Math.tan(vacuum.angularRadius):Number.isFinite(sun.angularRadius)?Math.tan(Math.max(0,Math.min(.6,sun.angularRadius))):0);this._u(p,'uShadowDepthToUv','f',(rad*5-.1)/Math.max(1e-5,rad*2));
   this._u(p,'uFogParity','i',env.rasterFogMode==='physical-approx'?1:0);this._u(p,'uPointParity','i',env.rasterPointMode==='physical-approx'?1:0);
   const localLights=rasterPointLights(frame.lights);
-  this._u(p,'uPointCount','i',localLights.length);
-  if(localLights.length){
-   this._u(p,'uPointPosition[0]','v',new Float32Array(localLights.flatMap(l=>l.position)));
-   this._u(p,'uPointColorIntensity[0]','v4',new Float32Array(localLights.flatMap(l=>[...l.color,l.intensity])));
+  const activeLights=extLighting?localLights:localLights.slice(0,8);
+  this._u(p,'uPointCount','i',activeLights.length);
+  if(activeLights.length){
+   this._u(p,'uPointPosition[0]','v',new Float32Array(activeLights.flatMap(l=>l.position)));
+   this._u(p,'uPointColorIntensity[0]','v4',new Float32Array(activeLights.flatMap(l=>[...l.color,l.intensity])));
+   if(extLighting){
+    this._u(p,'uPointSpotDir[0]','v4',new Float32Array(activeLights.flatMap(l=>l.direction?[...l.direction,l.cosOuter]:[0,-1,0,-2])));
+    this._u(p,'uPointSpotInner[0]','fv',new Float32Array(activeLights.map(l=>l.direction?l.cosInner:-2)));
+   }
   }
-  this.stats.localLights=localLights.length;
+  if(extLighting){
+   const vol=volumetricFogUniforms(env);
+   const volFlags=(vol.sunShafts?1:0)|(vol.localShafts?2:0);
+   const volLin=vol.color.map(c=>c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4));
+   this._u(p,'uVolumetricParams','v4',[vol.enabled&&!vacuum.rgba[3]?vol.density:0,vol.anisotropy,vol.maxDistance,vol.heightFalloff]);
+   this._u(p,'uVolumetricColor','v4',[...volLin,vol.enabled&&!vacuum.rgba[3]?vol.scattering:0]);
+   this._u(p,'uVolumetricSteps','i',vol.steps);
+   this._u(p,'uVolumetricFlags','i',volFlags);
+  }
+  this.stats.localLights=activeLights.length;
+  if(extLighting)this.stats.extendedLighting=true;
   g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,this.shadowTexture);
   this._u(p,'uShadow','i',0);this._u(p,'uOpaqueScene','i',0);this._u(p,'uPlanarScene','i',0);this._u(p,'uOpaqueDepth','i',0);this._u(p,'uDepthAvailable','i',0);this._u(p,'uPlanarEnabled','i',0);this._u(p,'uReflectPass','i',_reflectionPass?(_reflectionPass.clipSide??1):0);this._u(p,'uReflectClipY','f',_reflectionPass?.level??0);if(snellActive){this._u(p,'uSnellReceiver','i',snellTransmission?1:0);this._u(p,'uTransmissionLevel','f',snellTransmission?.level??0);this._u(p,'uSnellProjection','i',0);}this._u(p,'uShadowEnabled','i',this.shadowFBO?1:0);this._u(p,'uPCF','i',draft?0:cine?2:1);this._u(p,'uWire','i',0);
   const aoEnabled=ao.strength>0&&waterDepthAvailable;
@@ -2353,7 +2444,7 @@ export class Renderer {
   this.resources.clear();this.cache=new WeakMap();this.diagnosticFrame=0;this.lastGlCheckTime=0;this.releaseInspectionReceiver();
  }
  dispose(){
-  const g=this.gl;this._disposeBloom();this._disposeWaterColor();this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
+  const g=this.gl;this._disposeBloom();this._disposeWaterColor();this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
   g.deleteVertexArray(this.skyVAO);if(this.captureFBO)g.deleteFramebuffer(this.captureFBO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.poolOpaqueTexture)g.deleteTexture(this.poolOpaqueTexture);if(this.planarTexture)g.deleteTexture(this.planarTexture);if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);if(this.transmissionTexture)g.deleteTexture(this.transmissionTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);if(this.submergedShadowFBO)g.deleteFramebuffer(this.submergedShadowFBO);if(this.submergedShadowTexture)g.deleteTexture(this.submergedShadowTexture);
  }
 }
