@@ -1,4 +1,7 @@
 import { buildGpuScene } from './gpu-scene.js';
+import {requestFrameGpuPack} from './frame-preparation.js';
+import {snapshotGpuPackParameters} from './gpu-preparation-binding.js';
+import {parameterSettingsKey} from './project-parameters.js';
 import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {atmosphereTraceWGSL} from './physical-atmosphere-wgsl.js';
 import {clearcoatFrameEnabled,clearcoatTraceWGSL} from './pbr-clearcoat-study.js';
@@ -136,6 +139,7 @@ export async function requestWebGpuAdapter(gpu=globalThis.navigator?.gpu){
 }
 /** Progressive native-WebGPU renderer. No fallback or implicit emulation. */
 export class WebGpuRenderer {
+  #ordinaryReceipt=null;
   static guidedEntrancePortContract=GUIDED_CONTRACT;
   static async create(canvas,{onStatus=()=>{},traversal='auto',mobileMode='auto',diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
     if(guidedEntrancePort===true){if(diagnostics||!['auto','compat'].includes(traversal)||!['auto','balanced'].includes(mobileMode))throw Error('Guided exact route requires compatible balanced non-diagnostic renderer');traversal='compat';mobileMode='balanced';}
@@ -181,20 +185,31 @@ export class WebGpuRenderer {
     this._gpuError=null;
     this._reuseKey=null;
     this._finiteGeneration=0;this._finitePending=null;
-    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();if(this.info.finiteVolume){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
-    this.device.addEventListener?.('uncapturederror',event=>{this._reuseKey=null;this._gpuError=event.error?.message||'Uncaptured WebGPU error';this.#status('error',{message:this._gpuError});});
+    this._workerOrdinaryGeneration=0;this._workerOrdinaryPending=null;
+    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();if(this.info.finiteVolume){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
+    this.device.addEventListener?.('uncapturederror',event=>{this._reuseKey=null;this._gpuError=event.error?.message||'Uncaptured WebGPU error';this.cancelOrdinaryWorkerPreparation();this.#status('error',{message:this._gpuError});});
   }
   get outputSamples(){return this._outputSamples;}
   get supportsPreviewCancellation(){return this.traversal==='threaded-compat'&&!this.diagnostics;}
   get isUsable(){return !this.disposed&&!this._lost&&!this._gpuError;}
   get lost(){return this._lost;}
+  /** Immutable internal receipt, independent of status telemetry or public info.
+   * Neither stale generations nor an errored/disposed device can certify R. */
+  getOrdinaryWorkerReceipt(){
+    const r=this.#ordinaryReceipt;
+    return this.isUsable&&r?.generation===this._workerOrdinaryGeneration?r:null;
+  }
   #status(state,extra={}){try{
     // Do not hand a reentrant status callback mutable route/receipt fields
-    // while a finite snapshot is preparing or active.
-    const info=this._finitePending!==null||this.info.finiteVolume?JSON.parse(JSON.stringify(this.info)):this.info;
+    // while a finite or Worker snapshot is preparing or active.
+    const info=this._finitePending!==null||this.info.finiteVolume||this._workerOrdinaryPending!==null||this.#ordinaryReceipt?JSON.parse(JSON.stringify(this.info)):this.info;
     this.onStatus({state,samples:this.samples,width:this.width,height:this.height,info,...extra});
   }catch{}}
   cancelFinitePreparation(){this._finiteGeneration++;this._finitePending=null;}
+  cancelOrdinaryWorkerPreparation(){
+    this._workerOrdinaryGeneration++;this.#ordinaryReceipt=null;delete this.info.workerOrdinaryPreparation;
+    const pending=this._workerOrdinaryPending;this._workerOrdinaryPending=null;pending?.controller.abort();
+  }
   #checkFinitePreparation(generation){this.#check();if(generation!==this._finiteGeneration)throw Error('Finite dry volume preparation superseded or cancelled');}
   #check(){if(this.disposed)throw new Error('WebGPU renderer disposed');if(this._lost)throw new Error('WebGPU device lost: '+this._lost);if(this._gpuError)throw new Error('WebGPU device error: '+this._gpuError);}
   #enqueue(task){
@@ -347,7 +362,7 @@ export class WebGpuRenderer {
     return error;
   }
   #release(){
-    this._reuseKey=null;
+    this._reuseKey=null;this.#ordinaryReceipt=null;
     this._guidedField?.destroy();this._guidedField=null;
     for(const b of this._buffers)b.destroy();
     this._buffers=[];
@@ -368,7 +383,7 @@ export class WebGpuRenderer {
     this._output=null;this._outputSamples=0;
     this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;this.atmosphereUniform?.destroy();this.atmosphereUniform=null;this.lightingUniform?.destroy();this.lightingUniform=null;
     this.uniform=null;
-    delete this.info.finiteVolume;
+    delete this.info.finiteVolume;delete this.info.workerOrdinaryPreparation;
   }
   async #finiteVolumePipeline(){
     if(this._finiteVolumePipeline)return this._finiteVolumePipeline;
@@ -519,22 +534,27 @@ export class WebGpuRenderer {
     this.#verifyExclusiveFrame(frame,snapshot,width,height,scene);
     return this.#uploadScene(frame,scene,width,height,start,notify);
   }
-  async #uploadScene(frame,scene,width,height,start,notify=true){
+  async #uploadScene(frame,scene,width,height,start,notify=true,ownedOrdinary=null,ensureOrdinary=null){
+      ensureOrdinary?.();
       width=Math.floor(width);height=Math.floor(height);
       const max=this.info.maxDimension;
       if(!(width>0&&height>0&&width<=max&&height<=max))throw new Error(`Invalid WebGPU dimensions: use 1–${max} pixels per axis`);
       const workLimit=this.device.limits.maxComputeWorkgroupsPerDimension*8;
       if(width>workLimit||height>workLimit)throw new Error('Image exceeds adapter dispatch limits');
       this.#check();
+      if(ownedOrdinary&&(!ensureOrdinary||frame!==null||scene!==ownedOrdinary.pack.scene||ownedOrdinary.pack.width!==width||ownedOrdinary.pack.height!==height||ownedOrdinary.pack.traversalDetail!==this.traversalDetail||this.traversal!=='threaded-compat'||this.diagnostics||this.previewOptics||this._guided))throw Error('Ordinary Worker packed-frame scope mismatch');
+      const prepared=ownedOrdinary?.pack??null;
       const auxBytes=width*height*16*(this.diagnostics?GPU_DIAGNOSTIC_AUX_LAYERS:1);
       const sizes=[scene.triangles.byteLength,scene.nodes.byteLength,scene.materials.byteLength,width*height*16,auxBytes];
       const limit=Math.min(this.device.limits.maxStorageBufferBindingSize,this.device.limits.maxBufferSize);
       if(sizes.some(n=>n>limit))throw new Error('Scene or image storage exceeds WebGPU adapter limits; reduce scene complexity or resolution.');
       let assertCertified=null,certifiedCamera=null;
       if(this._guided){assertCertified=(await import('./guided-scene-adapter.js')).assertGuidedEntrancePortFrame;assertCertified(frame);certifiedCamera=frame.camera;}
-      else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
-      const route=this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
-      const params=packGpuParams(frame,width,height,scene.nodeCount);
+      else if(frame?.camera?.guidedEntrancePort||frame?.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
+      // Selected Worker already applied the exact authored/post-adjustment guards.
+      // The public standalone artistic shafts and combined opt-in paths remain on setFrame.
+      const route=prepared?{ext:null,gaussian:null,mode:null}:this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
+      const params=prepared?prepared.params:packGpuParams(frame,width,height,scene.nodeCount);
       if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||(!ext&&params.lightingF32)||params.atmosphereF32||scene.materialFloatStride===12))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
       const denseParams=gaussian?packDenseBloom(gaussian,width,height,params.f32[41],this.device.limits):null;
       if(ext){
@@ -567,16 +587,21 @@ export class WebGpuRenderer {
         assertCertified(frame);if(frame.camera!==certifiedCamera)throw Error('Guided camera changed during GPU verification');
         if(++this._guidedGeneration>16777215)throw Error('Guided job generation exhausted');
       }
-      const escapes=this.traversalDetail==='directional-xz-ropes'?buildBvhDirectionalEscapes(scene.nodes,scene.nodeCount):this.traversal==='threaded-compat'?buildBvhEscapes(scene.nodes,scene.nodeCount):null;
+      const escapes=prepared?prepared.escapes:this.traversalDetail==='directional-xz-ropes'?buildBvhDirectionalEscapes(scene.nodes,scene.nodeCount):this.traversal==='threaded-compat'?buildBvhEscapes(scene.nodes,scene.nodeCount):null;
       const compactProbeBytes=escapes?probePixels(width,height).length*16:0;
+      if(prepared&&compactProbeBytes!==prepared.compactProbeBytes)throw Error('Ordinary Worker compact probe storage mismatch');
+      if(prepared&&(escapes.byteLength>limit||
+        [params.f32.byteLength,params.postF32.byteLength].some(n=>n>this.device.limits.maxBufferSize||n>(this.device.limits.maxUniformBufferBindingSize??Infinity))))
+        throw Error('Ordinary Worker escape or uniform storage exceeds WebGPU adapter limits');
       if(width*height*16+compactProbeBytes>limit)throw Error('Image guide storage exceeds WebGPU adapter limit');
-      const expected=probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined);
+      const expected=prepared?prepared.expected:probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined);
+      ensureOrdinary?.();
       this.#release();
       this._animationPlan=null;
       this.samples=0;
       if(lightingPipeline)this.tracePipeline=lightingPipeline;
       else if(denseParams){if(this._legacyTracePipeline)this.tracePipeline=this._legacyTracePipeline;}
-      else {await this.#materialPipeline(scene);await this.#atmospherePipeline(!!params.atmosphereF32);}
+      else {await this.#materialPipeline(scene);ensureOrdinary?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensureOrdinary?.();}
       this.width=width;this.height=height;
       this.canvas.width=width;this.canvas.height=height;
       this._params=params;this._expectedProbe=expected;this._probeFrame=frame;
@@ -632,6 +657,7 @@ export class WebGpuRenderer {
       else if(scene.materialFloatStride===12){this.info.experimentalClearcoat=true;this.info.materialFloatStride=12;delete this.info.experimentalSubstrateEnergy;}
       else {delete this.info.experimentalClearcoat;delete this.info.experimentalSubstrateEnergy;delete this.info.materialFloatStride;}
       if(this._guided){this.info.guidedEntrancePortGeneration=this._guidedGeneration;this.info.guidedEntrancePortGeometryKey=this._guidedKey;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;this.info.frameStorageBytes+=this._guidedField.fieldBytes+4096*(64+32)+32+24+32;}
+      ensureOrdinary?.();
       if(notify)this.#status('frame-ready');
       return this;
   }
@@ -641,7 +667,7 @@ export class WebGpuRenderer {
   async setFrame(frame,{width=this.canvas.width||640,height=this.canvas.height||360,reuseKey=null}={}){
     // Snapshot synchronously at invocation, before the queued task and any
     // callback. New requests supersede pending finite transactions.
-    this.cancelFinitePreparation();
+    this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
     const generation=this._finiteGeneration;
     const finiteTicket=createFiniteDryTicket(frame,{mode:'R',traversalDetail:this.traversalDetail,diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});
     if(finiteTicket){
@@ -683,11 +709,56 @@ export class WebGpuRenderer {
       return this;
     });
   }
+  /** RESEARCH ONLY: selected worker owns authored frame generation, the
+   * exact parameter snapshot and preparation. No arbitrary external packet
+   * import, protected routes, free camera, animation, or reuseKey. */
+  setOrdinaryWorkerFrame(client,options={}){
+    const abort=()=>new DOMException('Ordinary Worker preparation cancelled','AbortError');
+    let ownedParameters,time,parameters,width,height,signal;
+    try{
+      if(!options||Object.getPrototypeOf(options)!==Object.prototype||Reflect.ownKeys(options).some(k=>!['time','parameters','width','height','signal'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k)??{},'value')))throw Error('Unsupported Worker still options');
+      ({time,parameters,width=this.canvas.width||640,height=this.canvas.height||360,signal}=options);
+      if(signal!=null&&!(signal instanceof AbortSignal))throw Error('Unsupported Worker still AbortSignal');
+      if(signal?.aborted)throw abort();
+      this.#check();if(this.traversal!=='threaded-compat'||this.diagnostics||this.previewOptics||this._guided||!Number.isFinite(time)||!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>this.info.maxDimension||height>this.info.maxDimension)throw Error('Ordinary compatible R Worker still only');
+      // Synchronous snapshot before enqueue/status/worker response. No
+      // caller-held parameter object may silently change the request.
+      ownedParameters=snapshotGpuPackParameters(parameters);
+    }catch(error){return Promise.reject(error);}
+    this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
+    const generation=this._workerOrdinaryGeneration,traversalDetail=this.traversalDetail,controller=new AbortController();
+    const pending={controller,generation};this._workerOrdinaryPending=pending;
+    const onAbort=()=>controller.abort();signal?.addEventListener('abort',onAbort,{once:true});
+    if(signal?.aborted)controller.abort();
+    const ensure=()=>{this.#check();if(controller.signal.aborted||generation!==this._workerOrdinaryGeneration||pending!==this._workerOrdinaryPending||traversalDetail!==this.traversalDetail||this._guided||this.previewOptics||this.diagnostics)throw abort();};
+    const work=this.#enqueue(async()=>{
+      const start=now();let uploading=false;const prior={traceGroup:this.traceGroup,uniform:this.uniform,sceneBuffers:this._sceneBuffers,output:this._output};
+      try{
+        ensure();this.#status('building',{message:'Generando geometría y BVH en Worker de escena…'});ensure();
+        const owned=await requestFrameGpuPack(client,{time,parameters:ownedParameters,width,height,traversalDetail},{signal:controller.signal});ensure();
+        const bind=owned.binding;if(bind.filmId!==ownedParameters.projectId||bind.time!==time||bind.parameters.mode!==ownedParameters.mode||parameterSettingsKey(bind.parameters)!==parameterSettingsKey(ownedParameters)||bind.options.width!==width||bind.options.height!==height||bind.options.traversalDetail!==traversalDetail)throw Error('Worker R request binding changed before upload');
+        // Queue ownership prevents other setFrame/sample commits during this
+        // upload. Never announce frame-ready after a stale generation.
+        uploading=true;
+        await this.#uploadScene(null,owned.pack.scene,width,height,start,false,owned,ensure);ensure();
+        this.#ordinaryReceipt=Object.freeze({generation,projectId:bind.filmId,moduleName:bind.moduleName,time,parameterMode:bind.parameters.mode,parameterKey:parameterSettingsKey(bind.parameters),width,height,traversalDetail,timings:Object.freeze({...owned.timings}),resultBytes:owned.resultBytes});
+        this.info.workerOrdinaryPreparation={...this.#ordinaryReceipt,timings:{...this.#ordinaryReceipt.timings}};
+        this.#status('frame-ready');ensure();return this;
+      }catch(error){
+        // A cancelled or failed upload must not leave the unverified worker
+        // geometry sampleable. Old retained UI capture is separate; queued
+        // renderer work starts only after this cleanup.
+        if(uploading&&(this.traceGroup!==prior.traceGroup||this.uniform!==prior.uniform||this._sceneBuffers!==prior.sceneBuffers||this._output!==prior.output)){this.#release();this.samples=0;this._outputSamples=0;}
+        throw error;
+      }
+    });
+    return work.finally(()=>{signal?.removeEventListener('abort',onAbort);if(pending===this._workerOrdinaryPending)this._workerOrdinaryPending=null;});
+  }
   /** Set a pose from a reusable, partitioned animation scene. Static uploads
    * are retained; changed dynamic buffers use validated byte ranges. */
   async setAnimationFrame(plan,index,{width=this.canvas.width||640,height=this.canvas.height||360}={}){
     if(typeof plan?.frame!=='function'||typeof plan.update!=='function')throw new Error('Invalid GPU animation plan');
-    this.cancelFinitePreparation();
+    this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
     return this.#enqueue(async()=>{
       width=Math.floor(width);height=Math.floor(height);
       const start=now();
@@ -1098,7 +1169,7 @@ export class WebGpuRenderer {
   }
   dispose(){
     if(this.disposed)return;
-    this.disposed=true;this.cancelFinitePreparation();this.#release();
+    this.disposed=true;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();this.#release();
     try{this.context.unconfigure();}catch{}
     try{this.device.destroy();}catch{}
   }

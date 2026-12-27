@@ -30,6 +30,15 @@ const state={
 let persistedProjectId=null, parameterPanel=null, compareWipe=null, livePreview=null, pendingPreview=false,loadingProject=false,selectionEpoch=0;
 let previewBuildRAF=null,previewBuildEpoch=0,previewBuildController=null,queryPending=null,modulePrepMs=0,moduleLoadedAt=0;
 let projectLoadPromise=null,framePreparation=null,workerCompatibilitySelection=false,selectionWarning=null;
+let packRetrySelection=null,packedFrame=null;
+// Opt-in cold ordinary still only. Public allowlist contains exact shipped
+// modules, never inferred local/fallback or archived private projects.
+const ordinaryPackModules=new Map([['transfer',''],['arcus','research-arcus-active.js']]);
+const packSelectionId=()=>({id:state.film?.id,moduleName:catalog.moduleFor(state.film?.id)});
+const packSelected=candidate=>candidate?.id===state.film?.id&&candidate?.moduleName===catalog.moduleFor(state.film?.id);
+const workerPackScope=()=>params.getAll('rpack').length===1&&params.get('rpack')==='worker'&&workerEligible()&&!queryPending&&!selectionWarning&&!catalog.isLocal(state.film?.id)&&ordinaryPackModules.has(state.film?.id)&&ordinaryPackModules.get(state.film.id)===catalog.moduleFor(state.film.id)&&params.get('view')!=='free'&&!params.has('guidedInspection')&&state.previewMode==='off'&&!state.previewVisible&&!state.previewFailed&&!state.compareActive&&!state.physicalCompareActive&&!state.diagnosticVisible&&!finiteDryAdvertised(state.film)&&state.film?.hasVolumetricFog!==true;
+const markPackRetry=()=>{packRetrySelection=packSelectionId();};
+const clearPackRetry=()=>{packRetrySelection=null;};
 const gpuDefaultTime=f=>f.id==='alta'?2.8:f.duration/3;
 const implicitLocalPending=()=>queryPending&&!queryPending.query.has('film')&&!queryPending.query.has('module')&&catalog.isLocal(queryPending.descriptor.film.id);
 const workerEligible=()=>params.get('worker')!=='off'&&!explicitPreview&&(!queryPending||implicitLocalPending())&&!workerCompatibilitySelection&&typeof globalThis.Worker==='function'&&typeof catalog.moduleFor(state.film?.id)==='string';
@@ -51,6 +60,7 @@ function releaseFramePreparation(){
 const cancelled=()=>new DOMException('Cancelado','AbortError');
 async function workerRawFrame(preparation,time,signal){
  if(signal?.aborted||preparation!==currentFramePreparation())throw cancelled();
+ preparation.packConsumed=true;
  if(preparation.raw&&preparation.time===time){
   const loadWallMs=preparation.loadWallMs;preparation.loadWallMs=null;
   return {raw:preparation.raw,preparation:{source:'worker',cached:loadWallMs===null,wallMs:loadWallMs??0,timings:preparation.timings}};
@@ -75,8 +85,10 @@ const syncSelection=()=>typeof state.film?.frame==='function'&&!queryPending;
 const loadedSelection=()=>workerEligible()?!!currentFramePreparation():syncSelection();
 // Loading is demand-driven. Public implicit newest-local resolution retains
 // the existing fallback-to-previous-valid-module semantics and its cursor.
-function loadSelectedThen(action,{measure=false,requireSync=false}={}){
+function loadSelectedThen(action,{measure=false,requireSync=false,packCold=false}={}){
+ if(!packCold)clearPackRetry();
  if(requireSync?syncSelection():loadedSelection())return action();
+ packCold=packCold&&workerPackScope()&&!requireSync;
  if(loadingProject||operation||!state.film)return false;
  const epoch=++selectionEpoch,id=state.film.id,pending=pendingQuery(),implicit=!!implicitLocalPending(),time=state.time;
  const useWorker=!requireSync&&workerEligible();
@@ -95,17 +107,17 @@ function loadSelectedThen(action,{measure=false,requireSync=false}={}){
     const client=createFramePreparation();if(!client)throw Error('Worker no disponible para preparar esta escena.');
     const moduleName=catalog.moduleFor(id),q=pending??new URLSearchParams({film:id,t:String(time)});
     if(!pending&&moduleName)q.set('module',moduleName);
-    const owner=framePreparation={client,id,moduleName,loaded:false,raw:null,time:null,timings:null,loadWallMs:null};
+    const owner=framePreparation={client,id,moduleName,loaded:false,raw:null,time:null,timings:null,loadWallMs:null,packCold,packConsumed:false};
     perfMark('worker-load-start');
-    selected=await client.load(q,{defaultTime:'gpu',prepareFrame:true});
+    selected=await client.load(q,{defaultTime:'gpu',prepareFrame:!packCold});
     perfMark('worker-load-end');
     if(epoch!==selectionEpoch||framePreparation!==owner)return false;
     const known=catalog.project(selected.film?.id),knownSource=catalog.moduleFor(known?.id);
     const expectedTime=known?normalizeProjectTime(q.get('t'),known,catalog.localProject(known.id)?.time??gpuDefaultTime(known)):null;
     // A public broken implicit latest-local may resolve to an earlier local or
     // the built-in default. No arbitrary module/ID/time becomes a selection.
-    if(!known||typeof knownSource!=='string'||selected.moduleName!==knownSource||selected.film.duration!==known.duration||selected.film.fps!==known.fps||selected.time!==expectedTime||!Array.isArray(selected.raw?.objects)||(implicit&&selected.film.id!==id&&(!selected.warning||!catalog.isLocal(known.id)&&known.id!==catalog.films[0]?.id))||(!implicit&&(selected.warning||selected.film.id!==id||selected.moduleName!==moduleName||selected.time!==time)))throw Error(selected.warning||'El Worker no acredita la selección solicitada.');
-    owner.id=selected.film.id;owner.moduleName=selected.moduleName;owner.loaded=true;owner.raw=selected.raw;owner.time=selected.time;owner.timings=selected.timings;owner.loadWallMs=localTime()-before;
+    if(!known||typeof knownSource!=='string'||selected.moduleName!==knownSource||selected.film.duration!==known.duration||selected.film.fps!==known.fps||selected.time!==expectedTime||(packCold?selected.raw!==undefined:!Array.isArray(selected.raw?.objects))||(implicit&&selected.film.id!==id&&(!selected.warning||!catalog.isLocal(known.id)&&known.id!==catalog.films[0]?.id))||(!implicit&&(selected.warning||selected.film.id!==id||selected.moduleName!==moduleName||selected.time!==time)))throw Error(selected.warning||'El Worker no acredita la selección solicitada.');
+    owner.id=selected.film.id;owner.moduleName=selected.moduleName;owner.loaded=true;owner.raw=packCold?null:selected.raw;owner.time=selected.time;owner.timings=selected.timings;owner.loadWallMs=localTime()-before;
     film=selected.film;
    }else{
     selected=pending?await catalog.fromQuery(pending,{defaultTime:gpuDefaultTime}):null;
@@ -331,6 +343,7 @@ function diagnosticSize(aspect){
 function startDiagnostic(){
  if(operation||loadingProject||pbCaptureInFlight||!apiPresent||!state.film)return false;
  if(finiteDryAdvertised(state.film)){announce('Niebla finita: diagnóstico no disponible; usa R normal en Equilibrada.','error');return false;}
+ clearPackRetry();
  if(!loadedSelection())return loadSelectedThen(startDiagnostic);
  if(!diagnosticPanel)diagnosticPanel=createDiagnosticPanel({root:$('gpu-diagnostic-view'),grid:$('gpu-diagnostic-grid'),select:$('gpu-diagnostic-channel'),heading:$('gpu-diagnostic-heading'),detail:$('gpu-diagnostic-detail'),stats:$('gpu-diagnostic-stats'),stale:$('gpu-diagnostic-stale'),label:$('gpu-diagnostic-label')});
  refreshSettings();
@@ -483,7 +496,7 @@ function setCompareMode(enabled){
 }
 function setPreviewMode(mode,{keepPhysicalCompare=false}={}){
   if(operation||pbCaptureInFlight)return false;
-  invalidatePreviewBuild();
+  clearPackRetry();invalidatePreviewBuild();
   if(mode==='physical'&&finiteDryAdvertised(state.film)){announce('Niebla finita: vista física rápida no disponible; usa R normal Equilibrada.','error');return false;}if(state.diagnosticVisible)closeDiagnostic();if(!keepPhysicalCompare&&state.physicalCompareActive)stopPhysicalCompare();invalidatePB();if(mode!=='raster'&&state.compareActive)stopCompare();
   setOutputView(false);setPresentingPhysical(false);if(mode!=='physical'&&state.previewVisible!=='physical')$('gpu-live-physical-canvas').hidden=true;state.previewMode=mode;state.previewFailed=false;state.autoScrub=false;clearTimeout(debounce);
   $('gpu-live-toggle').checked=mode==='raster';$('gpu-live-physical').setAttribute('aria-pressed',String(mode==='physical'));
@@ -552,7 +565,10 @@ function onParameterChange(next){
   if(state.diagnosticVisible&&!operation){markDiagnosticStale();return;}
   if(previous!==key()||previousMode!==next.mode)invalidatePB();
   if(state.compareActive||state.physicalCompareActive){requestLivePreview({invalidateFinal:true});return;}
-  if(previous===key()){if(state.hasFrame&&state.frameKey===key()){state.frameParameterMode=next.mode;updatePhysicalBadge();}return;}
+  if(previous===key()){
+    if(packedFrame&&previousMode!==next.mode){if(operation)operation.abort();else{clearCurrentFrame();state.mode='idle';refreshControls();}return;}
+    if(state.hasFrame&&state.frameKey===key()){state.frameParameterMode=next.mode;updatePhysicalBadge();}return;
+  }
   if(state.previewMode!=='off'&&!state.previewFailed){requestLivePreview({invalidateFinal:true});announce('Ajustes '+next.mode+' activos en la vista previa; pulsa Iniciar para el render final.');return;}
   clearTimeout(debounce);
   if(!state.autoScrub){clearCurrentFrame();refreshControls();announce('Ajustes '+next.mode+' preparados. Pulsa Iniciar para calcular con tu GPU.');return;}
@@ -583,7 +599,7 @@ function announce(text,level='') {
   stageMessage=String(text);stageStart=localTime();$('gpu-status').textContent=stageMessage;$('gpu-status').dataset.level=level;
 }
 const finiteMaskConcordant=report=>report?.maskStatus==='match'&&Number.isInteger(report.pixelCount)&&report.pixelCount>0&&report.maskMatches===report.pixelCount;
-const verificationValid=report=>(report?.status==='ok'||report?.status==='sky-only')&&(!state.renderer?.info?.finiteVolume||finiteMaskConcordant(report));
+const verificationValid=report=>(report?.status==='ok'||report?.status==='sky-only')&&(!(state.renderer?.info?.finiteVolume||packedFrame)||finiteMaskConcordant(report));
 const canDeferFilter=r=>r?.info?.mobileMode==='balanced'&&Number.isInteger(r.outputSamples)&&typeof r.filterAccumulation==='function';
 const actualOutputSamples=r=>Number.isInteger(r?.outputSamples)?r.outputSamples:Number(r?.samples)||0;
 const outputExact=()=>!!state.renderer&&state.hasFrame&&state.outputSamples===Number(state.renderer.samples)&&actualOutputSamples(state.renderer)===Number(state.renderer.samples);
@@ -605,12 +621,14 @@ function recordVerification(report){
   $('gpu-frame-recovery').hidden=verificationValid(report);
   $('gpu-readback-view').hidden=true;
 }
-async function verifyStill(r){
+async function verifyStill(r,guard=()=>{}){
   let report;
   try{
     report=typeof r.verifyFrame==='function'?await r.verifyFrame():{status:'unavailable',reason:'El motor no ofrece comprobación de geometría'};
   }catch(error){report={status:'unavailable',reason:error?.message||String(error)};}
   if(!report||!['ok','sky-only','empty-geometry','unavailable'].includes(report.status))report={status:'unavailable',reason:'Resultado de comprobación no reconocido'};
+  guard();
+  if(packedFrame&&!finiteMaskConcordant(report))report={...report,status:'unavailable',reason:report.reason||'Máscara compacta CPU/GPU no concordante para Worker R.'};
   recordVerification(report);
   if(!verificationValid(report)){
     const error=new Error(report.reason||verificationDetails(report));error.name='FrameVerificationError';throw error;
@@ -625,6 +643,7 @@ function invalidateUnverifiedFrame(){
   $('gpu-readback-view').hidden=true;$('gpu-frame-recovery').hidden=false;
 }
 function forgetDevice({preserveCount=true}={}){
+  packedFrame=null;
   invalidatePB({keepPreview:true});
   const r=state.renderer;
   if(r&&preserveCount)state.samples=Math.max(Number(r.samples)||0,state.samples||0);
@@ -723,7 +742,7 @@ function renderPerformanceSummary(shown){
  const config=dimensions+' · '+shown+'/'+state.target+' spp · '+mode+(state.retryCount?' (1 reintento)':'')+' · '+perfCount(triangles)+' triáng.'+(state.hasFrame&&state.outputSamples<shown?' · vista '+state.outputSamples+' spp':'');
  const times='Prep '+perfTime(actual?state.prepMs:null)+' · 1ª visible '+perfTime(state.firstVisibleMs)+' · '+(split?'GPU '+perfTime(trace)+' · filtro '+perfTime(filter):'GPU/filtro '+perfTime(measured?state.sampleMs:null))+' · verif. '+perfTime(measured?state.verificationMs:null)+' · total '+perfTime(elapsed);
  const prep=state.framePreparation;
- const worker=prep?.source==='worker'?' · Escena Worker '+(prep.cached?'en caché':perfTime(prep.wallMs))+(prep.timings?.frameMs!==undefined?' ('+(prep.cached?'cálculo CPU previo ':'cálculo CPU ')+perfTime(prep.timings.frameMs)+')':''):'';
+ const worker=prep?.source==='worker-pack'?' · Escena/BVH Worker '+perfTime(prep.wallMs)+' (carga '+perfTime(prep.loadWallMs)+'; cálculo escena '+perfTime(prep.timings?.frameMs)+'; ajustes '+perfTime(prep.timings?.adjustMs)+'; BVH '+perfTime(prep.timings?.buildMs)+'; parámetros/ropes/sondas '+perfTime(prep.timings?.paramsMs+prep.timings?.escapesMs+prep.timings?.probeMs)+'; pack/subida/esperas '+perfTime(prep.packUploadWallMs)+')':prep?.source==='worker'?' · Escena Worker '+(prep.cached?'en caché':perfTime(prep.wallMs))+(prep.timings?.frameMs!==undefined?' ('+(prep.cached?'cálculo CPU previo ':'cálculo CPU ')+perfTime(prep.timings.frameMs)+')':''):'';
  const details='Inicialización '+perfTime(state.initMs||null)+worker+' · BVH CPU '+perfTime(actual?info.buildMs:null)+' · 1ª muestra GPU '+perfTime(state.firstSampleMs)+' · presentación extra '+perfTime(state.presentationMs||null)+' · '+state.presentations+' presentaciones'+(Number.isFinite(info.tileSize)?' · bloques '+info.tileSize+' px'+(info.tileBatch?' × '+info.tileBatch+' por espera':''):'')+(state.retryMs?' · intento equilibrado fallido '+perfTime(state.retryMs):'')+(info.traversalDetail?' · '+info.traversalDetail:'')+'. Los tiempos de traza y filtro incluyen esperas de la GPU; 1ª visible y total son tiempo transcurrido.';
  $('gpu-perf-config').textContent=config;$('gpu-perf-times').textContent=times;$('gpu-perf-details-text').textContent=details;
 }
@@ -828,6 +847,7 @@ async function ensureRenderer(signal) {
   return r;
 }
 function clearCurrentFrame() {
+  packedFrame=null;
   if(!operation)invalidatePB();
   clearFrameVerification();$('gpu-recovery-retry').textContent='Reintentar WebGPU';
   state.prepared=false; state.frameKey=null;state.frameTime=null;state.hasFrame=false;state.samples=0;state.outputSamples=0;state.lastOutputAt=0;state.prepMs=0;state.computeMs=0;state.sampleMs=0;state.verificationMs=0;state.presentationMs=0;state.firstSampleMs=null;state.firstVisibleMs=null;state.actualWidth=null;state.actualHeight=null;state.frameTriangleCount=null;state.presentations=0;state.batchSize=0;state.sampleEstimateMs=0;
@@ -846,28 +866,99 @@ function showFrame() {
   canvas.hidden=false;$('gpu-empty').hidden=true;$('gpu-badge').hidden=false;
   updatePhysicalBadge();refreshMetrics();
 }
+function requirePackSelection(options,signal){
+  if(signal.aborted||!workerPackScope()||selectionEpoch!==options.pack.epoch||!packSelected(options.pack)||key()!==options.frameKey||state.time!==options.time||state.width!==options.width||state.height!==options.height||state.parameters?.mode!==options.parameterMode)throw cancelled();
+}
+function packTraversal(r){
+  const info=r?.info,detail=info?.traversalDetail;
+  return info?.traversal==='threaded-compat'&&((info.mobileMode==='balanced'&&detail==='directional-xz-ropes')||(info.mobileMode==='safe'&&detail==='escape-left-first'))?detail:null;
+}
+function packReceiptMatches(r,options,generation){
+  const p=r?.getOrdinaryWorkerReceipt?.();
+  return !!p&&Number.isSafeInteger(generation)&&generation>0&&p.generation===generation&&p.projectId===options.pack.id&&p.moduleName===options.pack.moduleName&&p.time===options.time&&p.parameterMode===options.parameterMode&&p.parameterKey===parameterSettingsKey(options.parameters)&&p.width===options.width&&p.height===options.height&&p.traversalDetail===packTraversal(r)&&r.width===options.width&&r.height===options.height&&r===state.renderer;
+}
+function requirePackedFrame(binding,r,signal){
+  if(!binding)return;
+  if(r?.lost||lostNotices.has(r))throw Error('WebGPU device lost: '+(r.lost||lostNotices.get(r)));
+  requirePackSelection(binding.options,signal);
+  if(packedFrame!==binding||state.frameKey!==binding.options.frameKey||state.frameParameterMode!==binding.options.parameterMode||r.isUsable===false||!packReceiptMatches(r,binding.options,binding.generation))throw Error('El fotograma Worker R no conserva la generación y selección acreditadas.');
+}
+async function reopenPackOwner(options,signal){
+  requirePackSelection(options,signal);
+  const old=currentFramePreparation();
+  if(old)return old;
+  releaseFramePreparation();
+  const client=createFramePreparation();if(!client)throw Error('Worker R no disponible para reintentar la preparación.');
+  const {id,moduleName}=options.pack;
+  const owner=framePreparation={client,id,moduleName,loaded:false,raw:null,time:null,timings:null,loadWallMs:null,packCold:true,packConsumed:false};
+  const query=new URLSearchParams({film:id,t:String(options.time)});if(moduleName)query.set('module',moduleName);
+  const start=localTime();
+  try{
+    const found=await client.load(query,{defaultTime:options.time,prepareFrame:false,signal});
+    requirePackSelection(options,signal);
+    if(framePreparation!==owner||found.warning||found.film?.id!==id||found.moduleName!==moduleName||found.time!==options.time||found.film.duration!==options.film.duration||found.film.fps!==options.film.fps||found.raw!==undefined)throw Error(found.warning||'El reintento Worker no acredita la selección original.');
+    owner.loaded=true;owner.time=found.time;owner.timings=found.timings;owner.loadWallMs=localTime()-start;return owner;
+  }catch(error){if(framePreparation===owner)releaseFramePreparation();throw error;}
+}
 async function prepareFrame(options,signal) {
   clearCurrentFrame();
-  announce(options.worker?'Preparando el fotograma en un Worker. El BVH y la GPU se preparan después.':'Preparando geometría y BVH en la ruta local. La cancelación se aplicará cuando termine esta etapa.');
-  await nextPaint();if(signal.aborted)throw cancelled();
+  announce(options.pack?'Preparando R con geometría y BVH en el mismo Worker…':options.worker?'Preparando el fotograma en un Worker. El BVH y la GPU se preparan después.':'Preparando geometría y BVH en la ruta local. La cancelación se aplicará cuando termine esta etapa.');
+  await nextPaint();
+  if(signal.aborted)throw cancelled();
+  let r=null,packUsed=false,packWallMs=0;
+  if(options.pack){
+    requirePackSelection(options,signal);
+    r=await ensureRenderer(signal);
+    requirePackSelection(options,signal);
+    if(packTraversal(r)&&typeof r.setOrdinaryWorkerFrame==='function'&&typeof r.getOrdinaryWorkerReceipt==='function'&&r.supportsPreviewCancellation===true){
+      // A retry never performs a second raw preparation. If the owner was
+      // closed by failure/loss, load the exact metadata again inside this job.
+      const owner=await reopenPackOwner(options,signal);
+      requirePackSelection(options,signal);
+      options.pack.attempted=true;owner.packConsumed=true;markPackRetry();
+      const begin=localTime();perfMark('render-worker-pack-start');
+      const priorGeneration=r.getOrdinaryWorkerReceipt()?.generation??0;
+      await r.setOrdinaryWorkerFrame(owner.client,{time:options.time,parameters:options.parameters,width:options.width,height:options.height,signal});
+      requirePackSelection(options,signal);
+      const receipt=r.getOrdinaryWorkerReceipt();
+      if(!packReceiptMatches(r,options,receipt?.generation)||receipt.generation<=priorGeneration||r.samples!==0||actualOutputSamples(r)!==0)throw Error('El motor no acredita la preparación Worker R exacta.');
+      const loadWallMs=owner.loadWallMs??0;owner.loadWallMs=null;
+      const packUploadWallMs=localTime()-begin;
+      packWallMs=packUploadWallMs+loadWallMs;
+      state.framePreparation={source:'worker-pack',cached:false,wallMs:packWallMs,timings:receipt.timings,loadWallMs,packUploadWallMs,receipt:{...receipt}};
+      packedFrame={options,generation:receipt.generation};packUsed=true;perfMark('render-worker-pack-end');
+    }else{
+      // The sole permitted fallback boundary is actual preflight before an
+      // attempt. Once a pack was attempted, retry must continue that route.
+      if(options.pack.attempted||options.pack.retry)throw Error('El reintento Worker R exige una ruta compatible segura o equilibrada.');
+      clearPackRetry();
+      if(options.worker)options.worker.packConsumed=true;
+      options.pack=null;
+    }
+  }
   const frameStart=localTime();perfMark('render-frame-start');
-  const result=await frameFromSnapshot(options,signal),frame=result.frame;
-  state.framePreparation=result.preparation;
+  const ordinary=packUsed?null:await frameFromSnapshot(options,signal),ordinaryFrame=ordinary?.frame??null;
+  if(!packUsed)state.framePreparation=ordinary?.preparation??null;
   const frameMs=localTime()-frameStart;perfMark('render-frame-end');
   if(signal.aborted)throw cancelled();
-  const r=await ensureRenderer(signal);
+  if(!r)r=await ensureRenderer(signal);
   const start=localTime();
   // Frame computation, BVH build and upload measured together.
-  await r.setFrame(frame,{width:options.width,height:options.height,reuseKey:options.reuseKey});
-  state.prepMs=localTime()-start+frameMs+(options.modulePrepMs||0);state.prepared=true;state.actualWidth=Number(r.width)||options.width;state.actualHeight=Number(r.height)||options.height;state.frameTriangleCount=Number.isFinite(r.info?.triangleCount)?r.info.triangleCount:null;
+  if(!packUsed)await r.setFrame(ordinaryFrame,{width:options.width,height:options.height,reuseKey:options.reuseKey});
+  // The cold module load is in packWallMs; do not count modulePrepMs twice.
+  state.prepMs=localTime()-start+frameMs+(packUsed?packWallMs:(options.modulePrepMs||0));state.prepared=true;state.actualWidth=Number(r.width)||options.width;state.actualHeight=Number(r.height)||options.height;state.frameTriangleCount=Number.isFinite(r.info?.triangleCount)?r.info.triangleCount:null;
   state.frameKey=options.frameKey;state.frameTime=options.time;state.frameParameterMode=options.parameterMode;state.samples=Number(r.samples)||0;
   state.info=r.info;
   refreshMetrics();
-  if(signal.aborted)throw new DOMException('Cancelado','AbortError');
+  if(signal.aborted)throw cancelled();
+  if(packUsed)requirePackedFrame(packedFrame,r,signal);
   return r;
 }
-function getStillOptions() {
-  return{...frameRequestSnapshot(),width:state.width,height:state.height,target:state.target,frameKey:key(),reuseKey:sceneReuseKey(),parameterMode:state.parameters.mode,modulePrepMs};
+function getStillOptions({allowPack=false}={}) {
+  const snapshot=frameRequestSnapshot(),retry=packSelected(packRetrySelection);
+  const cold=allowPack&&workerPackScope()&&(retry||snapshot.worker?.packCold&&!snapshot.worker.packConsumed);
+  const pack=cold?{...packSelectionId(),epoch:selectionEpoch,retry,attempted:false}:null;
+  return{...snapshot,width:state.width,height:state.height,target:state.target,frameKey:key(),reuseKey:sceneReuseKey(),parameterMode:state.parameters.mode,modulePrepMs,pack};
 }
 function runTask(mode,fn,{resume=false}={}) {
   if(operation||loadingProject||pbCaptureInFlight||!apiPresent)return false;
@@ -914,6 +1005,7 @@ function runTask(mode,fn,{resume=false}={}) {
           $('gpu-export-result').textContent='Exportación cancelada. No se creó un archivo completo.';
           announce('Exportación cancelada. El resultado anterior, si existe, sigue disponible.');
         }else if(mode==='diagnostic')announce('Diagnóstico cancelado. No se publica una captura parcial.');
+        else if(mode==='rendering'&&packSelected(packRetrySelection))announce('Render Worker R detenido. No se conserva una acumulación incompleta; puedes pulsar Iniciar para reintentar sin pasar por la ruta raw.');
         else announce('Trabajo detenido. Las muestras ya completadas no se han descartado.'+(state.hasFrame&&state.outputSamples<state.samples?' La imagen visible conserva '+state.outputSamples+' spp; pulsa Reanudar para continuar.':''));
       }else{
         state.mode='idle';state.autoScrub=false;state.error=String(e?.message||e);
@@ -955,7 +1047,8 @@ function chooseSampleBatch(completed,target,msPerSample,mobileMode=null) {
   return Math.min(remaining,clamp(adapt,1,8));
 }
 async function sampleLoop(r,target,signal,onStep) {
-  const deferred=canDeferFilter(r);
+  const binding=packedFrame,deferred=canDeferFilter(r);
+  requirePackedFrame(binding,r,signal);
   for(let i=Number(r.samples)||0;i<target;) {
     if(signal.aborted||desiredPause)break;
     const count=chooseSampleBatch(i,target,state.sampleEstimateMs,r.info?.mobileMode);
@@ -967,13 +1060,22 @@ async function sampleLoop(r,target,signal,onStep) {
     const delta=next-actualOutputSamples(r);
     const filter=!deferred||reveal||previous===0||next===target||delta>=8||(delta>=4&&before-state.lastOutputAt>=8000);
     announce('Calculando muestras '+(previous+1)+'–'+next+' de '+target+(filter?'…':' · conservando la vista de '+state.outputSamples+' spp…'));
-    await r.sample(count,{filter,present:filter&&!reveal});
+    if(binding){
+      requirePackedFrame(binding,r,signal);
+      // No stale batch may commit before its exact binding is rechecked.
+      await r.sample(count,{filter,present:false,shouldCancel:()=>{try{requirePackedFrame(binding,r,signal);return false;}catch{return true;}}});
+      requirePackedFrame(binding,r,signal);
+    }else await r.sample(count,{filter,present:filter&&!reveal});
     const sampleElapsed=localTime()-before;state.sampleMs+=sampleElapsed;if(previous===0)state.firstSampleMs=sampleElapsed;
     i=Number(r.samples)||0;if(i!==next)throw Error('El motor no confirmó exactamente las '+count+' muestras del lote.');
-    if(previous===0||!verificationValid(state.frameVerification)){announce('Comprobando que el fotograma contiene la geometría esperada…');const checkStart=localTime();await verifyStill(r);state.verificationMs+=localTime()-checkStart;}
+    if(previous===0||binding&&i===target||!verificationValid(state.frameVerification)){announce('Comprobando que el fotograma contiene la geometría esperada…');const checkStart=localTime();await verifyStill(r,()=>requirePackedFrame(binding,r,signal));requirePackedFrame(binding,r,signal);state.verificationMs+=localTime()-checkStart;}
     if(filter&&actualOutputSamples(r)!==i)throw Error('La imagen filtrada no contiene todas las muestras calculadas.');
-    if(reveal&&filter){announce('Presentando primer fotograma verificado…');const presentStart=localTime();canvas.hidden=false;canvas.getBoundingClientRect?.();await nextPaint();await r.present();state.presentationMs+=localTime()-presentStart;if(state.firstVisibleMs===null&&state.taskStartMs!==null)state.firstVisibleMs=localTime()-state.taskStartMs;}
-    if(i===target){const checkStart=localTime();await verifyStill(r);state.verificationMs+=localTime()-checkStart;}
+    if(binding&&filter){
+      requirePackedFrame(binding,r,signal);const presentStart=localTime();canvas.hidden=false;canvas.getBoundingClientRect?.();await nextPaint();
+      requirePackedFrame(binding,r,signal);await r.present();requirePackedFrame(binding,r,signal);
+      state.presentationMs+=localTime()-presentStart;if(state.firstVisibleMs===null&&state.taskStartMs!==null)state.firstVisibleMs=localTime()-state.taskStartMs;
+    }else if(reveal&&filter){announce('Presentando primer fotograma verificado…');const presentStart=localTime();canvas.hidden=false;canvas.getBoundingClientRect?.();await nextPaint();await r.present();state.presentationMs+=localTime()-presentStart;if(state.firstVisibleMs===null&&state.taskStartMs!==null)state.firstVisibleMs=localTime()-state.taskStartMs;}
+    if(!binding&&i===target){const checkStart=localTime();requirePackedFrame(binding,r,signal);await verifyStill(r,()=>requirePackedFrame(binding,r,signal));requirePackedFrame(binding,r,signal);state.verificationMs+=localTime()-checkStart;}
     const batchMs=localTime()-before;state.computeMs+=batchMs;
     state.batchSize=count;
     const measured=batchMs/count;
@@ -982,22 +1084,25 @@ async function sampleLoop(r,target,signal,onStep) {
     else {state.samples=i;updatePhysicalBadge();refreshMetrics();}
     if(onStep)onStep(i);
     if(signal.aborted||desiredPause)break;
-    if(i<target)await nextPaint();
+    if(i<target){await nextPaint();requirePackedFrame(binding,r,signal);}
   }
   // Pause/cancel after a fully computed accumulation-only batch: do not trace
   // any more samples. Filter just once so the retained image matches progress,
   // unless the user already changed scene/parameters or the device was lost.
-  if(deferred&&r.samples>0&&actualOutputSamples(r)!==r.samples&&(desiredPause||signal.aborted)&&!pendingPreview&&!pendingScrub&&r.isUsable!==false&&!r.lost&&!lostNotices.has(r)){
+  if(deferred&&r.samples>0&&actualOutputSamples(r)!==r.samples&&(desiredPause||signal.aborted)&&(!binding||!signal.aborted)&&!pendingPreview&&!pendingScrub&&r.isUsable!==false&&!r.lost&&!lostNotices.has(r)){
     const completed=r.samples,begin=localTime();
     announce('Conservando las '+completed+' muestras completadas: filtrando sin trazar nuevas muestras…');
     try{
-      await r.filterAccumulation({present:true});
+      requirePackedFrame(binding,r,signal);
+      await r.filterAccumulation({present:!binding});
+      requirePackedFrame(binding,r,signal);
+      if(binding){await verifyStill(r,()=>requirePackedFrame(binding,r,signal));requirePackedFrame(binding,r,signal);await r.present();requirePackedFrame(binding,r,signal);}
       if(r.samples!==completed||actualOutputSamples(r)!==completed)throw Error('La imagen retenida no coincide con las muestras completadas.');
       state.presentations++;showFrame();
     }catch(error){
       // A stale image is never promoted to FINAL or made capturable. If the
       // device is still valid, retain the previous presented view and count.
-      if(isDeviceLoss(error?.message||error)||r.lost||r.isUsable===false)throw error;
+      if(binding||isDeviceLoss(error?.message||error)||r.lost||r.isUsable===false)throw error;
       state.samples=Number(r.samples)||completed;updatePhysicalBadge();refreshMetrics();
     }finally{
       const elapsed=localTime()-begin;state.sampleMs+=elapsed;state.computeMs+=elapsed;
@@ -1007,22 +1112,27 @@ async function sampleLoop(r,target,signal,onStep) {
 function startStill(resume=false,{continuation=false}={}) {
   if(operation||loadingProject||pbCaptureInFlight||!apiPresent)return false;
   if(!continuation)perfMark('load-request');
-  if(!loadedSelection()){invalidatePreviewBuild();return loadSelectedThen(()=>startStill(resume,{continuation:true}),{measure:true});}
+  if(!loadedSelection()){invalidatePreviewBuild();return loadSelectedThen(()=>startStill(resume,{continuation:true}),{measure:true,packCold:workerPackScope()});}
   refreshSettings();state.autoScrub=true;
-  const opts=getStillOptions();
+  const opts=getStillOptions({allowPack:true});
+  // Retain original exact options on a paused packed accumulation, not a
+  // later mutable parameter snapshot. A fresh prepare may use the retry marker.
+  if(resume&&packedFrame&&state.prepared&&state.frameKey===opts.frameKey)opts.pack=packedFrame.options.pack;
   return runTask('rendering',async signal=>{
     let r;
     for(;;){
       try{
-        if(resume&&state.prepared&&state.frameKey===opts.frameKey&&state.renderer&&state.renderer.samples<opts.target)r=state.renderer;
+        if(resume&&state.prepared&&state.frameKey===opts.frameKey&&state.renderer&&state.renderer.samples<opts.target){r=state.renderer;requirePackedFrame(packedFrame,r,signal);}
         else r=await prepareFrame(opts,signal);
         announce('Calculando y acumulando muestras WebGPU…');
         await sampleLoop(r,opts.target,signal);
-        if(signal.aborted)throw new DOMException('Cancelado','AbortError');
+        if(signal.aborted)throw cancelled();
+        requirePackedFrame(packedFrame,r,signal);
         if(r.lost||lostNotices.has(r))throw Error('WebGPU device lost: '+(r.lost||lostNotices.get(r)));
         if(desiredPause&&r.samples<opts.target){state.mode='paused';announce('Render pausado: '+r.samples+' de '+opts.target+' muestras.'+(state.outputSamples<r.samples?' Vista de '+state.outputSamples+' spp.':'')+' Reanuda para acumular más.');}
         else if(!outputExact())throw Error('No hay imagen final filtrada con todas las muestras solicitadas.');
         else {
+          if(packedFrame)clearPackRetry();
           if(r.samples===opts.target&&verificationValid(state.frameVerification)&&state.frameKey===opts.frameKey&&key()===opts.frameKey&&state.parameters?.mode===opts.parameterMode){
             if(pbPreview?.frameKey!==opts.frameKey||pbPreview?.mode!==opts.parameterMode)pbPreview=null;
             pbFinal={renderer:r,frameKey:opts.frameKey,time:opts.time,mode:opts.parameterMode,samples:r.samples,width:r.width,height:r.height};
@@ -1033,7 +1143,13 @@ function startStill(resume=false,{continuation=false}={}) {
       }catch(error){
         const reason=error?.message||String(error),actual=r?.info?.mobileMode||state.renderer?.info?.mobileMode;
         const loss=isDeviceLoss(reason)||!!state.renderer?.lost||!!(state.renderer&&lostNotices.has(state.renderer));
-        if(finiteDryAdvertised(state.film)||!loss||actual!=='balanced'||state.retryCount!==0||signal.aborted||desiredPause||pendingPreview||pendingScrub)throw error;
+        if(finiteDryAdvertised(state.film)||!loss||actual!=='balanced'||state.retryCount!==0||signal.aborted||desiredPause||pendingPreview||pendingScrub){
+          // An attempted but failed/cancelled pack cannot leave partial/stale
+          // pixels or an accumulation eligible for resume. The retry marker
+          // survives until another explicit R or deliberate nonpack action.
+          if(opts.pack?.attempted){if(packSelected(opts.pack))markPackRetry();const verification=error?.name==='FrameVerificationError'?state.frameVerification:null;clearCurrentFrame();if(!loss)forgetDevice({preserveCount:false});if(verification)recordVerification(verification);}
+          throw error;
+        }
         state.retryCount=1;state.retryMs=localTime()-state.taskStartMs;restoreRetainedPreview();forgetDevice();clearCurrentFrame();state.awaitingFirst=true;state.initMs=0;
         state.mobileModeRequested='safe';$('gpu-mobile-mode').value='safe';state.mobileModeActual=null;
         $('gpu-mobile-mode-status').textContent='La carga equilibrada perdió el dispositivo. Reintento único seguro con la misma calidad.';
@@ -1048,7 +1164,7 @@ function startStill(resume=false,{continuation=false}={}) {
 function changeScene(id,time=null) {
   if(operation||pbCaptureInFlight)return false;
   const film=catalog.find(id)??catalog.project(id);if(!film)return false;
-  ++selectionEpoch;loadingProject=false;queryPending=null;modulePrepMs=0;moduleLoadedAt=0;projectLoadPromise=null;workerCompatibilitySelection=false;selectionWarning=null;
+  clearPackRetry();++selectionEpoch;loadingProject=false;queryPending=null;modulePrepMs=0;moduleLoadedAt=0;projectLoadPromise=null;workerCompatibilitySelection=false;selectionWarning=null;
   invalidatePreviewBuild();releaseFramePreparation();if(state.previewMode!=='off')perfMark('load-request');
   changeSceneLoaded(id,time,{film});
   return loadingProject&&projectLoadPromise?projectLoadPromise:true;
@@ -1083,6 +1199,7 @@ async function checkAdapterOnly() {
 }
 function runBenchmark() {
   if(loadingProject||operation)return false;
+  clearPackRetry();
   if(!loadedSelection())return loadSelectedThen(runBenchmark,{measure:true});
   refreshSettings();
   const opts=getStillOptions();
@@ -1124,6 +1241,7 @@ function presentExport(result,plan) {
 function runExport() {
   if(loadingProject||operation)return false;
   if(finiteDryAdvertised(state.film)){announce('Niebla finita: exportación de animación no disponible.','error');return false;}
+  clearPackRetry();
   if(!syncSelection())return loadSelectedThen(runExport,{measure:true,requireSync:true});
   refreshSettings();
   const plan=exportPlan();
@@ -1228,8 +1346,8 @@ $('gpu-readback-view').addEventListener('click',async()=>{
 $('gpu-pause').addEventListener('click',()=>{if(operation&&state.mode==='rendering'){desiredPause=true;announce('Pausa solicitada; espera la muestra o etapa actual.');refreshControls();}});
 $('gpu-cancel').addEventListener('click',()=>{
  pendingPreview=false;pendingScrub=false;clearTimeout(debounce);
- if(operation){operation.abort();releaseFramePreparation();state.renderer?.cancelFinitePreparation?.();announce('Cancelación solicitada. Esperando la etapa actual…');}
- else if(loadingProject||previewBuildRAF!==null||state.previewMode!=='off'){++selectionEpoch;loadingProject=false;modulePrepMs=0;moduleLoadedAt=0;invalidatePreviewBuild();setPreviewMode('off');refreshControls();announce('Carga cancelada. El proyecto sigue seleccionado; puedes iniciar de nuevo.');}
+ if(operation){operation.abort();releaseFramePreparation();state.renderer?.cancelFinitePreparation?.();state.renderer?.cancelOrdinaryWorkerPreparation?.();announce('Cancelación solicitada. Esperando la etapa actual…');}
+ else if(loadingProject||previewBuildRAF!==null||state.previewMode!=='off'){if(framePreparation?.packCold)releaseFramePreparation();++selectionEpoch;loadingProject=false;modulePrepMs=0;moduleLoadedAt=0;invalidatePreviewBuild();setPreviewMode('off');refreshControls();announce('Carga cancelada. El proyecto sigue seleccionado; puedes iniciar de nuevo.');}
 });
 $('gpu-adapter-test').addEventListener('click',checkAdapterOnly);
 $('gpu-benchmark').addEventListener('click',runBenchmark);
