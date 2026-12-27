@@ -3,7 +3,13 @@
  * have a one-frame, byte-compared delta cache, preserving identity for GPU
  * uploads. Unusual/shared meshes travel as an exact full graph instead. */
 const plainMeshKeys=new Set(['positions','normals','indices','surfacePhase','growth']);
-const typedPrototypes=new Set([Float32Array.prototype,Float64Array.prototype,Uint32Array.prototype,Uint16Array.prototype,Uint8Array.prototype,Int32Array.prototype,Int16Array.prototype,Int8Array.prototype,Uint8ClampedArray.prototype]);
+const typedPrototypes=new Map([Float32Array,Float64Array,Uint32Array,Uint16Array,Uint8Array,Int32Array,Int16Array,Int8Array,Uint8ClampedArray].map(T=>[T.name,T.prototype]));
+// Use intrinsic typed-array getters. Authored own length/buffer getters
+// must not run or spoof the element count before extras are rejected.
+const typedArrayPrototype=Object.getPrototypeOf(Float32Array.prototype);
+const viewLength=Object.getOwnPropertyDescriptor(typedArrayPrototype,'length').get;
+const viewBuffer=Object.getOwnPropertyDescriptor(typedArrayPrototype,'buffer').get;
+const viewKind=Object.getOwnPropertyDescriptor(typedArrayPrototype,Symbol.toStringTag).get;
 const fail=message=>{throw new TypeError('Transporte de fotograma: '+message);};
 const ownData=o=>{
  const ds=Object.getOwnPropertyDescriptors(o),keys=Reflect.ownKeys(ds);
@@ -12,7 +18,11 @@ const ownData=o=>{
 };
 const isBuffer=o=>o instanceof ArrayBuffer&&Object.getPrototypeOf(o)===ArrayBuffer.prototype;
 function checkBuffer(o){
- if(!isBuffer(o)||o.resizable===true||Reflect.ownKeys(o).length)fail('buffer compartido, extensible o no estándar');
+ if(!isBuffer(o)||Reflect.ownKeys(o).length||o.resizable===true)fail('buffer compartido, extensible o no estándar');
+}
+function visitArrayData(x,visit){
+ if(Object.getPrototypeOf(x)!==Array.prototype||x.length>1000000||Reflect.ownKeys(x).length!==x.length+1)fail('array disperso o no estándar');
+ for(let i=0;i<x.length;i++){const d=Object.getOwnPropertyDescriptor(x,String(i));if(!d||!d.enumerable||!Object.hasOwn(d,'value'))fail('array con accesores o huecos');visit(d.value);}
 }
 function standardMesh(x){
  if(!x||Object.getPrototypeOf(x)!==Object.prototype)return false;
@@ -62,8 +72,9 @@ export function createFrameTransportSender({maxCacheBytes=64*1024*1024,guardWork
  const guardedViews=new WeakSet();
  function pack(raw){
   const candidates=new Set();
-  if(!Array.isArray(raw?.objects))fail('objects ausente');
-  for(const o of raw.objects){const d=Object.getOwnPropertyDescriptor(o??{},'mesh');if(!d||!Object.hasOwn(d,'value'))fail('malla sin datos propios');if(standardMesh(d.value))candidates.add(d.value);}
+  const rootObjects=Object.getOwnPropertyDescriptor(raw??{},'objects');
+  if(!rootObjects||!rootObjects.enumerable||!Object.hasOwn(rootObjects,'value')||!Array.isArray(rootObjects.value))fail('objects ausente o no transportable');
+  visitArrayData(rootObjects.value,o=>{const d=Object.getOwnPropertyDescriptor(o??{},'mesh');if(!d||!d.enumerable||!Object.hasOwn(d,'value'))fail('malla sin datos propios');if(standardMesh(d.value))candidates.add(d.value);});
   const seen=new WeakSet(),owners=new WeakMap(),conflicts=new Set(),bufferSet=new Set();
   const claim=(x,owner)=>{
    if(owners.has(x)&&owners.get(x)!==owner){if(owner)conflicts.add(owner);const other=owners.get(x);if(other)conflicts.add(other);}
@@ -74,19 +85,19 @@ export function createFrameTransportSender({maxCacheBytes=64*1024*1024,guardWork
    if(typeof x!=='object')fail('función o dato no transportable');
    if(candidates.has(x))owner=x;
    if(ArrayBuffer.isView(x)){
-    claim(x,owner);claim(x.buffer,owner);
+    if(typedPrototypes.get(viewKind.call(x))!==Object.getPrototypeOf(x))fail('vista tipada no estándar');
+    const buffer=viewBuffer.call(x);claim(x,owner);claim(buffer,owner);
     if(seen.has(x))return;seen.add(x);
-    if(!typedPrototypes.has(Object.getPrototypeOf(x)))fail('vista tipada no estándar');
-    checkBuffer(x.buffer);
+    checkBuffer(buffer);
     // Enumerate once per view, before structured cloning can erase own extras.
-    if(x.length>8000000||(!(guardedViews.has(x)&&!Object.isExtensible(x))&&Reflect.ownKeys(x).length!==x.length))fail('vista tipada con propiedades extra o fuera del límite de 8M elementos');
-    bufferSet.add(x.buffer);return;
+    const length=viewLength.call(x);
+    if(length>8000000||(!(guardedViews.has(x)&&!Object.isExtensible(x))&&Reflect.ownKeys(x).length!==length))fail('vista tipada con propiedades extra o fuera del límite de 8M elementos');
+    bufferSet.add(buffer);return;
    }
    if(isBuffer(x)){claim(x,owner);if(!seen.has(x)){checkBuffer(x);bufferSet.add(x);seen.add(x);}return;}
    if(seen.has(x))return;seen.add(x);
    if(Array.isArray(x)){
-    if(Object.getPrototypeOf(x)!==Array.prototype||x.length>1000000||Reflect.ownKeys(x).length!==x.length+1)fail('array disperso o no estándar');
-    for(let i=0;i<x.length;i++){const d=Object.getOwnPropertyDescriptor(x,String(i));if(!d||!d.enumerable||!Object.hasOwn(d,'value'))fail('array con accesores o huecos');scan(d.value,owner);}
+    visitArrayData(x,v=>scan(v,owner));
    }else{
     if(![Object.prototype,null].includes(Object.getPrototypeOf(x)))fail('objeto no estándar');
     for(const [,v] of ownData(x))scan(v,owner);
