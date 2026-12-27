@@ -5,7 +5,8 @@ import { attachABWipe } from './ab-wipe.js';
 import { mountResearchStatus } from './research-status.js';
 import { researchProjectContext } from './research-validation.js';
 import {researchStillCandidates} from './research-still.js';
-import { createProjectCatalog, normalizeProjectTime } from './project-catalog.js';
+import { createProjectCatalog, normalizeProjectTime, validModuleName } from './project-catalog.js';
+import {createFramePreparation} from './frame-preparation.js';
 import { getLatestRender, deleteLatestRender } from './local-renders.js';
 import { createParameterPanel } from './parameter-panel.js';
 import { applyProjectParameters, parameterSettingsKey, parameterInteraction, loadParameterDraft, loadProjectParameters, saveParameterDraft, createProjectParameters } from './project-parameters.js';
@@ -17,6 +18,11 @@ const params = new URLSearchParams(location.search);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const finite = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 const allowedQualities = ['draft', 'auto', 'cine'];
+const exportMode=params.get('ui')==='0';
+let startupInitialShell=false;
+const startupMark=name=>{try{performance.mark('cineforge:p:'+name);}catch{}};
+const startupMeasure=(name,start,end)=>{try{performance.measure('cineforge:p:'+name,'cineforge:p:'+start,'cineforge:p:'+end);}catch{}};
+startupMark('entry');
 
 const catalog=createProjectCatalog();
 const library=catalog.films;
@@ -24,11 +30,13 @@ const state = {
   film: null, time: 0, projectCursor:0, playing: false, quality: 'cine', mesh: false, formula: false,
   captions: true, language: 'es', fps: 0, targetFps: 60, scale: 1,
   orbit: { yaw: 0, pitch: 0, zoom: 1 }, ready: false, error: null,
-  fixedResolution: null, resolutionMode:null, stats: null, mode:'live', parameters:null,liveFailure:null,compareActive:false
+  fixedResolution: null, resolutionMode:null, stats: null, mode:'live', parameters:null,liveFailure:null,compareActive:false,
+  cpuPreparation:{mode:'none',pending:false,timings:null,displayedTime:null}
 };
 let localRenderRequest=0,localRenderUrl=null,localRenderKey=null;
 let renderer = null, raf = 0, last = 0, lastDraw = 0, fpsSamples = [], lastAdapt = 0;
 let parameterPanel=null,compareWipe=null;
+let framePreparation=null,preparedRaw=null,frameRequest=null;
 function stopCompare(){state.compareActive=false;compareWipe?.invalidate();parameterPanel?.setCompare(false,{notify:false});}
 function setCompareMode(enabled){
   if(!enabled){stopCompare();if(state.ready&&state.mode==='live')render();return true;}
@@ -41,6 +49,7 @@ function selectParameters(film){
   state.parameters=initial;
   const root=$('parameter-panel');
   if(params.get('ui')==='0'||!root?.replaceChildren)return;
+  root.hidden=false;
   if(parameterPanel){parameterPanel.setProject(film.id,initial,{localLights:film.hasLocalLights===true,clouds:film.hasClouds===true,water:film.hasWater===true});return;}
   parameterPanel=createParameterPanel(root,{projectId:film.id,state:initial,capabilities:{localLights:film.hasLocalLights===true,clouds:film.hasClouds===true,water:film.hasWater===true},onCompareChange:setCompareMode,onChange(next){
     state.parameters=next;saveParameterDraft(next);if(!state.playing)schedulePausedRender();
@@ -73,15 +82,18 @@ function makeRenderer() {
   }
 }
 function syncModeControls() {
-  const live=state.ready && state.mode==='live';if(!live&&state.compareActive)stopCompare();
+  const live=state.ready && state.mode==='live',pending=state.mode==='pending',loading=state.mode==='loading';if(!live&&state.compareActive)stopCompare();
   for (const id of ['play','scrub','quality','reset-camera','mesh-toggle','caption-toggle','lang','formula-toggle']) $(id).disabled=!live;
   viewport.classList.toggle('offline-mode',!live);
-  $('transport').hidden=!live; $('static-info').hidden=live;$('retry-live').hidden=state.mode!=='fallback';
+  $('transport').hidden=!live&&!pending&&!loading; $('static-info').hidden=live;$('retry-live').hidden=!pending&&!loading&&state.mode!=='fallback';
+  $('retry-live').textContent=loading?'Cancelar carga':pending?'Cargar vista 3D':'Reintentar vista 3D';
+  if(pending){$('scrub').disabled=false;$('quality').disabled=false;}
+  $('retry-live').disabled=false;
   $('mode-live').disabled=!state.ready;
   $('mode-live').setAttribute('aria-pressed',String(live));
   $('mode-physical').setAttribute('aria-pressed',String(state.mode==='physical'));
-  $('mode-live').hidden=state.film?.id!=='alta';
-  $('mode-physical').hidden=state.film?.id!=='alta';
+  $('mode-live').hidden=state.film?.id!=='alta'||pending||loading;
+  $('mode-physical').hidden=state.film?.id!=='alta'||pending||loading;
 }
 function showStill(physical=false) {
   const film=state.film, image=$('offline-preview'), req=++imageRequest;
@@ -169,11 +181,9 @@ function setMode(mode) {
   showStill(state.film.id==='alta');
   return false;
 }
-function resizeFramebuffer() {
+function framebufferDimensions() {
   if (state.fixedResolution) {
-    const [w, h] = state.fixedResolution;
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    return;
+    const [w,h]=state.fixedResolution;return {w,h,factor:null};
   }
   const rect = viewport.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, state.quality === 'cine' ? 2 : 1.5);
@@ -184,8 +194,12 @@ function resizeFramebuffer() {
   if (h > 1920) { w = Math.max(2, Math.round(w * 1920 / h)); h = 1920; }
   // Even dimensions simplify H.264 export.
   w = Math.max(2, w - w % 2); h = Math.max(2, h - h % 2);
+  return {w,h,factor};
+}
+function resizeFramebuffer() {
+  const {w,h,factor}=framebufferDimensions();
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  state.scale = factor;
+  if(factor!==null)state.scale=factor;
 }
 function inspectCamera(camera) {
   const {yaw, pitch, zoom} = state.orbit;
@@ -244,7 +258,7 @@ $('local-render-delete').addEventListener('click',async ()=>{
   catch(e){$('local-render-error').textContent=e?.message||String(e);$('local-render-error').hidden=false;}
 });
 window.addEventListener('focus',refreshLocalRender);
-window.addEventListener('pagehide',()=>{++localRenderRequest;releaseLocalRender();});
+window.addEventListener('pagehide',()=>{abortPreviewLoad();++localRenderRequest;releaseLocalRender();});
 try{
   const channel=new BroadcastChannel('cineforge-local-renders');
   channel.addEventListener('message',e=>{if(e.data?.projectId===state.film?.id)refreshLocalRender();});
@@ -253,7 +267,13 @@ function updateProjectLinks() {
   const film=state.film;if(!film)return;
   // Do not mistake a static capture's timestamp for a user's selected cursor.
   if(state.mode==='live')state.projectCursor=state.time;
-  const href=catalog.link('./gpu.html',film,state.projectCursor,state.fixedResolution);
+  let href=catalog.link('./gpu.html',film,state.projectCursor,state.fixedResolution);
+  if(pendingSelection?.descriptor?.requiresModule&&validModuleName(pendingSelection.descriptor.requestedModule)){
+    const q=new URLSearchParams({module:pendingSelection.descriptor.requestedModule,t:String(state.projectCursor)});
+    const id=pendingSelection.query.get('film');if(id)q.set('film',id);
+    if(state.fixedResolution){q.set('w',String(state.fixedResolution[0]));q.set('h',String(state.fixedResolution[1]));}
+    href=releasePageUrl('./gpu.html',q);
+  }
   const {study,experiment}=researchProjectContext(catalog.studies,film.id),studyLink=$('project-study-link');
   studyLink.setAttribute('href',releasePageUrl('./research.html',{film:study?.id??film.id}));
   const physical=!!(experiment??study)&&/WGSL|Cycles|físico|path.trac/i.test((experiment??study).backend||'');
@@ -278,7 +298,7 @@ function updateLabels() {
   $('scrub').value = String(state.time);
   $('play').textContent = state.playing ? 'Ⅱ' : '▶';
   $('play').setAttribute('aria-label', state.playing ? 'Pausar' : 'Reproducir');
-  $('quality-badge').textContent = !live ? 'CAPTURA' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
+  $('quality-badge').textContent = state.mode==='pending'?'SIN CARGAR':state.mode==='loading'?'PREPARANDO':!live ? 'CAPTURA' : state.cpuPreparation.pending?'RASTER · VISTA ANTERIOR' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
   $('fps-badge').textContent = (state.playing && state.fps ? state.fps.toFixed(1) : '—') + ' FPS';
   $('inspect-badge').hidden = !(state.orbit.yaw || state.orbit.pitch || state.orbit.zoom !== 1);
   // A cue at the exact end has the same semantics as its last displayed frame.
@@ -294,11 +314,49 @@ function updateLabels() {
   $('lang').textContent = state.language.toUpperCase();
   $('quality').value = state.quality;
 }
-function render() {
+// The selected worker remains attached only to its own project. Camera and
+// parameter edits at an unchanged time reuse exact authored geometry; only
+// the latest different timeline cursor is accepted as a current frame.
+function disposeFramePreparation({retainTelemetry=false}={}){
+  const old=framePreparation;framePreparation=null;preparedRaw=null;
+  const req=frameRequest;frameRequest=null;req?.controller.abort();old?.dispose();
+  state.cpuPreparation=retainTelemetry?{...state.cpuPreparation,pending:false}:{mode:'none',pending:false,timings:null,displayedTime:null};
+}
+function requestWorkerFrame(time){
+  const session=framePreparation;if(!session)return null;
+  if(frameRequest?.time===time)return frameRequest.promise;
+  if(frameRequest)frameRequest.controller.abort();
+  const controller=new AbortController(),req={session,time,controller,promise:null};
+  frameRequest=req;state.cpuPreparation={...state.cpuPreparation,pending:true};
+  $('stats').textContent='Preparando fotograma '+time.toFixed(2)+' s en trabajador CPU · vista anterior hasta terminar';
+  updateLabels();
+  const current=()=>frameRequest===req&&framePreparation===session&&!controller.signal.aborted;
+  req.promise=session.frame(time,{signal:controller.signal}).then(result=>{
+    if(!current())return false;
+    frameRequest=null;state.cpuPreparation={...state.cpuPreparation,pending:false,timings:result.timings};
+    if(state.time!==result.time||!state.ready||state.mode!=='live')return false;
+    preparedRaw={session,time:result.time,raw:result.raw};
+    return render({raw:result.raw});
+  }).catch(e=>{
+    if(!current())return false;
+    frameRequest=null;disposeFramePreparation({retainTelemetry:true});
+    pause();stopCompare();state.liveFailure=e?.message||String(e);state.ready=false;state.mode='fallback';
+    try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
+    error('No se pudo preparar el fotograma en el trabajador: '+state.liveFailure);
+    if(state.film)showStill(state.film.id==='alta');console.error(e);return false;
+  });
+  return req.promise;
+}
+function render(precomputed=null) {
   if (!renderer || !state.film || contextLost || state.mode!=='live') return false;
   try {
     resizeFramebuffer();
-    const raw=assertFiniteDryFilmFrame(state.film,state.film.frame(state.time)),frame=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));
+    if(framePreparation&&!precomputed?.raw){
+      if(preparedRaw?.session!==framePreparation||preparedRaw.time!==state.time){requestWorkerFrame(state.time);return true;}
+      if(frameRequest){frameRequest.controller.abort();frameRequest=null;state.cpuPreparation={...state.cpuPreparation,pending:false};}
+      precomputed={raw:preparedRaw.raw};
+    }
+    const raw=precomputed?.raw??assertFiniteDryFilmFrame(state.film,state.film.frame(state.time)),frame=precomputed?.frame??assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));
     const options={quality:effectiveQuality,mesh:state.mesh,aspect:canvas.width/canvas.height};
     let result;
     if(state.compareActive&&compareWipe){
@@ -311,13 +369,14 @@ function render() {
       const camera=inspectCamera(frame.camera);result=renderer.render({...frame,camera},options);
     }
     state.stats = result || renderer.stats || null;
+    if(framePreparation)state.cpuPreparation={...state.cpuPreparation,pending:false,displayedTime:state.time};
     $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}${state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(state.film)?' · P SIN VOLUMEN (niebla finita solo R)':''}`;
     updateLabels();
     return true;
   } catch (e) {
     if(state.compareActive){stopCompare();const ok=render();error('Comparación A|B no disponible: '+(e?.message||e));return false;}
     pause();state.liveFailure=e?.message||String(e);state.ready=false;state.mode='fallback';
-    try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
+    disposeFramePreparation({retainTelemetry:true});try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
     error('La escena no se pudo renderizar: ' + state.liveFailure);
     if(state.film)showStill(state.film.id==='alta');
     console.error(e);
@@ -343,6 +402,8 @@ function resetCamera() {
 }
 function frameLoop(now) {
   if (!state.playing || document.hidden) { last = 0; raf = 0; return; }
+  // One ordinary playback pose in flight; don't supersede all heavy frames.
+  if(framePreparation&&frameRequest){raf=requestAnimationFrame(frameLoop);return;}
   const delta = last ? (now - last) / 1000 : 0;
   last = now;
   const t = state.time + Math.max(0, delta);
@@ -377,12 +438,142 @@ function play() {
 function setTime(t) {
   if(!state.film)return false;
   const cursor=normalizeProjectTime(t,state.film);
-  if(!state.ready||state.mode!=='live'){state.projectCursor=cursor;savedLiveTime=cursor;updateProjectLinks();if(state.mode==='fallback')showStill(state.film.id==='alta');return false;}
+  if(!state.ready||state.mode!=='live'){if(state.mode==='loading')return false;state.projectCursor=cursor;savedLiveTime=cursor;if(state.mode==='pending'){state.time=cursor;updateLabels();}else updateProjectLinks();if(state.mode==='fallback')showStill(state.film.id==='alta');return false;}
   pause();state.time=cursor;state.projectCursor=cursor;
-  return render();
+  const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:ok;
 }
-let selectionEpoch=0;
+let selectionEpoch=0,previewLoad=null,pendingSelection=null;
+const yieldStartup=()=>new Promise(resolve=>setTimeout(resolve,0));
+function abortPreviewLoad(){
+  ++selectionEpoch;
+  if(previewLoad){previewLoad.controller.abort();previewLoad=null;}
+  disposeFramePreparation();
+}
+function selectionParams(id,t=0){
+  const q=new URLSearchParams({film:id,t:String(t)});
+  const source=catalog.moduleFor(id);if(source)q.set('module',source);
+  if(state.fixedResolution){q.set('w',String(state.fixedResolution[0]));q.set('h',String(state.fixedResolution[1]));}
+  return q;
+}
+function showPending(query,descriptor,{keepResolution=false}={}){
+  startupMark('shell-start');abortPreviewLoad();
+  pause();stopCompare();
+  try{renderer?.dispose();}catch{}renderer=null;contextLost=false;
+  ++imageRequest;++localRenderRequest;releaseLocalRender();
+  state.film=descriptor.film;state.time=descriptor.time;state.projectCursor=descriptor.time;savedLiveTime=descriptor.time;
+  if(!keepResolution){state.fixedResolution=descriptor.resolution;state.resolutionMode=descriptor.resolution?(query.has('w')&&query.has('h')?'manual':'study'):null;}
+  state.mode='pending';state.ready=false;state.stats=null;state.error=null;state.liveFailure=null;state.still=null;
+  state.orbit={yaw:0,pitch:0,zoom:1};state.fps=0;
+  pendingSelection={query:new URLSearchParams(query),descriptor};
+  const film=state.film;for(const entry of catalog.projects)addOption(entry);
+  $('film-select').value=catalog.project(film.id)?film.id:'';$('film-title').textContent=film.title;$('film-desc').textContent=film.description||'Proyecto procedural · la geometría se carga bajo demanda.';
+  $('scrub').max=String(film.duration);$('parameter-panel').hidden=true;
+  $('proof-panel').hidden=true;$('watch-render').hidden=true;$('watch-physical').hidden=true;$('watch-physical-fixed').hidden=true;
+  for(const [panel,button,video] of [['recorded-film','watch-render','rendered-video'],['physical-film','watch-physical','physical-video'],['physical-fixed-film','watch-physical-fixed','physical-fixed-video']]){$(panel).hidden=true;$(button).setAttribute('aria-expanded','false');$(video).pause();}
+  $('offline-preview').hidden=true;$('offline-label').hidden=true;$('open-still').hidden=true;$('static-title').textContent='Vista 3D sin cargar';
+  $('static-details').textContent='La escena y los programas gráficos se prepararán al pulsar Cargar vista 3D. Puedes elegir otro proyecto, calidad o tiempo antes.';
+  $('engine-status').textContent='VISTA 3D · SIN CARGAR';$('stats').textContent='Sin cálculo de geometría ni WebGL2';
+  syncModeControls();updateLabels();refreshStudyStrip();refreshLocalRender();
+  error(descriptor.warning||'');
+  startupMark('shell-ready');if(!startupInitialShell){startupInitialShell=true;startupMeasure('entry-to-shell','entry','shell-ready');}else startupMeasure('switch-to-shell','shell-start','shell-ready');
+  return true;
+}
+function queueProject(id){
+  if(!catalog.project(id))throw new RangeError('Escena desconocida: '+id);
+  if(state.film?.id!==id&&state.resolutionMode!=='manual'){const r=catalog.preferredResolution(id);state.fixedResolution=r;state.resolutionMode=r?'study':null;}
+  const q=selectionParams(id);return showPending(q,catalog.describeQuery(q),{keepResolution:true});
+}
+function cancelPreview(){
+  if(!previewLoad)return false;
+  const {query,descriptor}=pendingSelection;const cursor=state.projectCursor;
+  return showPending(query,{...descriptor,time:cursor},{keepResolution:true});
+}
+async function loadPreview(){
+  if(exportMode||state.mode==='loading')return false;
+  if(!pendingSelection){if(!state.film)return false;const q=selectionParams(state.film.id,state.projectCursor);showPending(q,catalog.describeQuery(q),{keepResolution:true});}
+  const current=pendingSelection;
+  const q=new URLSearchParams(current.query),handoffQuery=new URLSearchParams(current.query);
+  // A metadata-only unknown module may have only provisional bounds. Preserve
+  // its original exact query unless the user deliberately changed the cursor.
+  {
+    const implicitLocalDefault=!q.has('film')&&!q.has('module')&&!q.has('t')&&catalog.isLocal(current.descriptor.film.id)&&state.projectCursor===current.descriptor.time;
+    if(!implicitLocalDefault&&(!current.descriptor.unresolved||state.projectCursor!==current.descriptor.time))q.set('t',String(state.projectCursor));
+    if(state.fixedResolution){q.set('w',String(state.fixedResolution[0]));q.set('h',String(state.fixedResolution[1]));}else{q.delete('w');q.delete('h');}
+  }
+  const epoch=++selectionEpoch,controller=new AbortController();previewLoad={epoch,controller};
+  const signal=controller.signal,active=()=>!signal.aborted&&epoch===selectionEpoch;
+  const stage=(message)=>{if(!active())return;$('static-title').textContent='Preparando vista 3D';$('static-details').textContent=message;$('stats').textContent=message;$('engine-status').textContent='VISTA 3D · PREPARANDO';};
+  startupMark('load-request');state.ready=false;state.mode='loading';state.stats=null;error('');syncModeControls();updateLabels();
+  stage('Cargando el módulo procedural…');
+  let candidate=null,selected=null,raw=null,frame=null;
+  try{
+    await yieldStartup();if(!active())return false;
+    // Keep explicit module discovery, runtime JS registrations, and export
+    // compatibility on their original route. All ordinary known catalogue
+    // scenes, including built-ins, prepare in a dedicated module worker.
+    const d=current.descriptor,source=catalog.moduleFor(d.film.id);
+    const implicitDefault=!q.has('film')&&!q.has('module');
+    // Keep dynamic modules registered by JS on their original local route.
+    // The static public registry and official catalogue can be resolved again
+    // inside the dedicated Worker (including newest-working local fallback).
+    const registeredOnly=source!==''&&!catalog.isLocal(d.film.id)&&!catalog.isStudy(d.film.id)&&!!catalog.find(d.film.id);
+    const workerEligible=!d.unresolved&&!d.requiresModule&&!registeredOnly&&source!==null&&source!==undefined;
+    framePreparation=workerEligible?createFramePreparation():null;
+    state.cpuPreparation={mode:framePreparation?'worker':'main',pending:false,timings:null,displayedTime:null};
+    if(framePreparation){
+      stage('Cargando módulo procedural en un trabajador CPU…');
+      selected=await framePreparation.load(q,{prepareFrame:false,signal});
+      const known=catalog.project(selected.film.id);
+      if(!known||catalog.moduleFor(selected.film.id)!==selected.moduleName||known.duration!==selected.film.duration||known.fps!==selected.film.fps)throw Error('Metadatos de trabajador no coinciden con el catálogo');
+      if(!implicitDefault&&selected.film.id!==d.film.id)throw Error(selected.warning||'El proyecto preparado no coincide');
+    }else{
+      stage('Trabajador no disponible para esta ruta; la preparación local puede bloquear temporalmente…');
+      await yieldStartup();if(!active())return false;
+      selected=await catalog.fromQuery(q);
+    }
+    if(!active())return false;startupMark('module-ready');startupMeasure('module','load-request','module-ready');
+    for(const entry of catalog.projects)addOption(entry);
+    state.fixedResolution=selected.resolution;
+    selectLoaded(selected.film.id,selected.time,{deferDraw:true,filmOverride:framePreparation?selected.film:null});$('parameter-panel').hidden=true;
+    if(framePreparation){
+      // Worker generation precedes GL initialization. The first expensive
+      // module + geometry work cannot stall controls, even when WebGL fails.
+      stage('Calculando el fotograma solicitado en trabajador CPU…');
+      startupMark('frame-start');const result=await framePreparation.frame(state.time,{signal});if(!active())return false;
+      startupMark('frame-ready');startupMeasure('cpu-frame','frame-start','frame-ready');
+      raw=assertFiniteDryFilmFrame(state.film,result.raw);preparedRaw={session:framePreparation,time:result.time,raw};
+      state.cpuPreparation={mode:'worker',pending:false,timings:{moduleMs:selected.timings.moduleMs,...result.timings},displayedTime:null};
+      frame=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));
+    }
+    stage('Preparando programas gráficos WebGL2…');
+    await yieldStartup();if(!active())return false;
+    const onStatus=event=>stage(event?.message||'Preparando programas gráficos WebGL2…');
+    candidate=typeof Renderer.createAsync==='function'?await Renderer.createAsync(canvas,{signal,onStatus}):new Renderer(canvas);
+    if(!active()){try{candidate?.dispose();}catch{}return false;}
+    if(!raw){
+      stage('Calculando el fotograma solicitado…');await yieldStartup();if(!active()){try{candidate?.dispose();}catch{}return false;}
+      startupMark('frame-start');raw=assertFiniteDryFilmFrame(state.film,state.film.frame(state.time));frame=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));startupMark('frame-ready');startupMeasure('cpu-frame','frame-start','frame-ready');
+    }
+    viewport.classList.toggle('offline-mode',false);const {w,h}=framebufferDimensions();
+    if(typeof candidate.prepareFrameAsync==='function')await candidate.prepareFrameAsync(frame,{aspect:w/h,quality:effectiveQuality,signal,onStatus});
+    if(!active()){try{candidate?.dispose();}catch{}return false;}
+    renderer=candidate;candidate=null;state.ready=true;state.mode='live';state.liveFailure=null;$('parameter-panel').hidden=!parameterPanel;
+    $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';error('');syncModeControls();
+    // Exactly one authored frame at the requested cursor, never a t=0 warmup.
+    const ok=render({raw,frame});
+    if(ok){pendingSelection=null;previewLoad=null;applyEntryQuery(selected,handoffQuery);startupMark('first-frame');startupMeasure('request-to-first-frame','load-request','first-frame');if(selected.warning)console.warn(selected.warning);return true;}
+    previewLoad=null;return false;
+  }catch(e){
+    try{candidate?.dispose();}catch{}if(!active())return false;
+    previewLoad=null;disposeFramePreparation({retainTelemetry:true});state.ready=false;state.mode='fallback';state.liveFailure=e?.message||String(e);
+    $('engine-status').textContent='VISTA 3D NO DISPONIBLE';syncModeControls();
+    error('No se pudo preparar la vista 3D: '+state.liveFailure);
+    if(selected?.film){showStill(selected.film.id==='alta');applyEntryQuery(selected,handoffQuery);}else{$('static-title').textContent='Vista 3D no disponible';$('static-details').textContent='Puedes reintentar o seleccionar otro proyecto.';}
+    console.error(e);return false;
+  }
+}
 function select(id) {
+  if(!exportMode){queueProject(id);return loadPreview();}
   const epoch=++selectionEpoch;
   if(catalog.find(id))return selectLoaded(id);
   if(!catalog.project(id))throw new RangeError('Escena desconocida: '+id);
@@ -396,12 +587,12 @@ function select(id) {
     return false;
   });
 }
-function selectLoaded(id) {
-  const film = library.find(f => f.id === id);
+function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null}={}) {
+  const film = filmOverride??library.find(f => f.id === id);
   if (!film) throw new RangeError('Escena desconocida: ' + id);
   stopCompare();if (state.film?.id !== film.id) renderer?.clearMeshes?.();
-  if(params.get('ui')!=='0'&&state.film&&state.film.id!==id&&state.resolutionMode!=='manual'){const r=catalog.preferredResolution(id);state.fixedResolution=r;state.resolutionMode=r?'study':null;}
-  pause();++localRenderRequest;releaseLocalRender(); state.film = film; state.time = 0; state.projectCursor=0; state.orbit = {yaw:0,pitch:0,zoom:1}; state.fps = 0;
+  if(!deferDraw&&params.get('ui')!=='0'&&state.film&&state.film.id!==id&&state.resolutionMode!=='manual'){const r=catalog.preferredResolution(id);state.fixedResolution=r;state.resolutionMode=r?'study':null;}
+  pause();++localRenderRequest;releaseLocalRender(); state.film = film; state.time = normalizeProjectTime(initialTime,film); state.projectCursor=state.time; state.orbit = {yaw:0,pitch:0,zoom:1}; state.fps = 0;
   selectParameters(film);
   $('film-select').value = id;
   $('film-title').textContent = film.title;
@@ -414,11 +605,12 @@ function selectLoaded(id) {
   for(const [panel,button,video] of [['recorded-film','watch-render','rendered-video'],['physical-film','watch-physical','physical-video'],['physical-fixed-film','watch-physical-fixed','physical-fixed-video']]){
     $(panel).hidden=true;$(button).setAttribute('aria-expanded','false');$(video).pause();
   }
-  savedLiveTime=0;
-  state.mode=state.ready?'live':'fallback';state.still=null;
+  savedLiveTime=state.time;
+  state.mode=deferDraw?'loading':state.ready?'live':'fallback';state.still=null;
   ++imageRequest;
   $('offline-preview').hidden=true;$('offline-label').hidden=true;
   syncModeControls();updateProjectLinks();refreshLocalRender();refreshStudyStrip();
+  if(deferDraw){updateLabels();return true;}
   if (!renderer) {
     updateLabels();
     $('stats').textContent = 'WebGL2 no disponible · fotograma estático';
@@ -455,23 +647,26 @@ async function registerProjectModule(name){
   return entries;
 }
 function setQuality(q) {
+  if(state.mode==='loading')return false;
   if (!allowedQualities.includes(q)) throw new Error('Calidad desconocida: '+q);
   state.quality = q; effectiveQuality = q; autoScale=1; fpsSamples=[]; lastDraw=0; state.fps=0;
   updateLabels();
   if (!state.playing) render();
 }
 function setResolution(w,h) {
+  if(state.mode==='loading')return false;
   w=Math.trunc(finite(w)); h=Math.trunc(finite(h));
   if(w<2||h<2||w>8192||h>8192)throw new RangeError('Dimensiones entre 2 y 8192');
   state.fixedResolution=[w,h];state.resolutionMode='manual'; return render();
 }
 function clearResolution() {
+  if(state.mode==='loading')return false;
   state.fixedResolution=null;state.resolutionMode=null; return render();
 }
 
 for(const id of ['gpu-nav','project-gpu-link'])$(id).addEventListener('click',e=>{if($(id).getAttribute('aria-disabled')==='true')e.preventDefault();});
-$('film-select').addEventListener('change', e => select(e.target.value));
-$('retry-live').addEventListener('click',()=>{if(!state.film)return;try{renderer?.dispose();}catch{}renderer=null;contextLost=false;++imageRequest;makeRenderer();syncModeControls();if(state.ready)setTime(state.projectCursor);else showStill(state.film.id==='alta');});
+$('film-select').addEventListener('change',e=>exportMode?select(e.target.value):queueProject(e.target.value));
+$('retry-live').addEventListener('click',()=>{if(exportMode){if(!state.film)return;try{renderer?.dispose();}catch{}renderer=null;contextLost=false;++imageRequest;makeRenderer();syncModeControls();if(state.ready)setTime(state.projectCursor);else showStill(state.film.id==='alta');}else if(state.mode==='loading')cancelPreview();else loadPreview();});
 $('play').addEventListener('click', () => state.playing ? pause() : play());
 $('mode-live').addEventListener('click',()=>setMode('live'));
 $('mode-physical').addEventListener('click',()=>setMode('physical'));
@@ -587,15 +782,15 @@ window.addEventListener('keydown', e => {
   if (e.key === ' ') { e.preventDefault(); state.playing ? pause() : play(); }
   if(e.key === 'ArrowLeft'||e.key === 'ArrowRight') { e.preventDefault();setTime(state.time+(e.key==='ArrowRight'?.2:-.2)); }
 });
-if (typeof ResizeObserver === 'function') new ResizeObserver(schedulePausedRender).observe(viewport);
-else window.addEventListener('resize', schedulePausedRender);
+const viewportChanged=()=>{if(!renderer||!state.ready||state.mode!=='live')return;if(state.stats){const {w,h}=framebufferDimensions();if(w===canvas.width&&h===canvas.height)return;}schedulePausedRender();};
+if(typeof ResizeObserver==='function')new ResizeObserver(viewportChanged).observe(viewport);else window.addEventListener('resize',viewportChanged);
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){cancelAnimationFrame(raf);raf=0;last=0;lastDraw=0;}
   else if(state.playing&&!raf) {last=0;raf=requestAnimationFrame(frameLoop);} else schedulePausedRender();
 });
-canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();contextLost=true;pause();state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill(state.film.id==='alta');});
+canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();contextLost=true;pause();disposeFramePreparation({retainTelemetry:true});state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill(state.film.id==='alta');});
 canvas.addEventListener('webglcontextrestored',()=>{
-  contextLost=false; ++imageRequest; makeRenderer(); syncModeControls(); render();
+  contextLost=false; ++imageRequest; if(exportMode){makeRenderer();syncModeControls();render();}else if(state.mode==='fallback')loadPreview();
 });
 window.addEventListener('error', e=>{
   if(!state.ready)error('No se pudo cargar el reproductor: '+e.message);
@@ -604,23 +799,31 @@ window.addEventListener('error', e=>{
 window.cineforge = {
   select, addFilm, registerProjectModule, setTime, renderFrame:setTime, play, pause, resetCamera, setQuality,
   resize:setResolution, clearResolution, getCanvas:()=>canvas, state, films:library, projects:catalog.projects, get parameterPanel(){return parameterPanel;},setCompareMode,
-  get renderer(){return renderer;}, get ready(){return state.ready && state.mode==='live' && !state.error;}, setMode
+  get renderer(){return renderer;}, get ready(){return state.ready && state.mode==='live' && !state.error;}, setMode,loadPreview,cancelPreview
 };
 
+function applyEntryQuery(selected,query){
+ if(query.get('mode')==='physical'&&state.film.id==='alta')setMode('physical');
+ if(query.get('play')==='1')play();
+ if(!exportMode){checkPhysicalMotion();refreshPhysicalComparison();}
+}
 async function initialize() {
-  if(params.get('ui')!=='0'){refreshStudyStrip();mountResearchStatus('main-cycle');}
+  state.quality=allowedQualities.includes(params.get('quality'))?params.get('quality'):'cine';effectiveQuality=state.quality;
+  if(!exportMode){
+    const selected=catalog.describeQuery(params);
+    showPending(params,selected);mountResearchStatus('main-cycle');
+    // Automated export (below) and explicit playback/inspection handoffs remain
+    // automatic. Ordinary shared scene URLs never run geometry or GL on entry.
+    const explicit=params.get('play')==='1'||params.get('mode')==='physical';
+    if(explicit)await loadPreview();
+    return;
+  }
   const selected=await catalog.fromQuery(params);
   for(const film of catalog.projects)addOption(film);
-  state.quality = allowedQualities.includes(params.get('quality')) ? params.get('quality') : 'cine';
-  effectiveQuality=state.quality;
-  if(selected.resolution){state.fixedResolution=selected.resolution;state.resolutionMode=params.get('ui')==='0'||!catalog.preferredResolution(selected.film.id)?'manual':'study';}
+  if(selected.resolution){state.fixedResolution=selected.resolution;state.resolutionMode='manual';}
   makeRenderer();
-  if (!library.length) {error('No hay escenas cargadas');return;}
-  select(selected.film.id);
-  if(params.has('t')||catalog.isLocal(selected.film.id))setTime(selected.time);
-  if(selected.warning)console.warn(selected.warning);
-  if (params.get('mode')==='physical'&&state.film.id==='alta') setMode('physical');
-  if (params.get('play')==='1') play();
-  if(params.get('ui')!=='0'){checkPhysicalMotion();refreshPhysicalComparison();}
+  if(!library.length){error('No hay escenas cargadas');return;}
+  ++selectionEpoch;selectLoaded(selected.film.id,selected.time);
+  applyEntryQuery(selected,params);if(selected.warning)console.warn(selected.warning);
 }
 initialize();

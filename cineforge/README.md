@@ -16,7 +16,7 @@ Motor de cine procedural para agentes de código. Convierte una descripción en 
 
 Eso es todo. `AGENTS.md` indica al agente que aplique automáticamente `skills/procedural-cinema/SKILL.md`. La skill se ocupa del motor, geometría procedural, módulo editable, cámara y luces, fotograma real temprano, revisión por piezas, P/R/F cuando esté disponible y verificación del movimiento antes de exportar. No necesitas repetir esas indicaciones ni instalar la skill globalmente. Si tu cliente no lee `AGENTS.md`, pídele una vez que use la skill `procedural-cinema` incluida en el proyecto.
 
-El agente arranca o reutiliza el servidor local correcto, registra el borrador cuando obtiene un fotograma válido y te entrega sus enlaces directos de **visor 3D, Mi GPU y Estudios**, con el puerto y el instante reales. La portada abre el último proyecto local por defecto. Los doce estudios oficiales no cambian y nada se publica automáticamente. La validación del descriptor y de las rutas permite abrir el proyecto; no equivale a aprobación visual. Si aportas una referencia para reproducirla, la skill exige medir y comparar proporciones, silueta, rasgos, pose y color: la fidelidad precede a la estética.
+El agente arranca o reutiliza el servidor local correcto, registra el borrador cuando obtiene un fotograma válido y te entrega sus enlaces directos de **visor 3D, Mi GPU y Estudios**, con el puerto y el instante reales. La portada selecciona el último proyecto local por defecto y, al cargarlo, recupera el último válido si el más reciente falla. Los doce estudios oficiales no cambian y nada se publica automáticamente. La validación del descriptor y de las rutas permite abrir el proyecto; no equivale a aprobación visual. Si aportas una referencia para reproducirla, la skill exige medir y comparar proporciones, silueta, rasgos, pose y color: la fidelidad precede a la estética.
 
 ### Explorar los ejemplos sin agente
 
@@ -26,7 +26,7 @@ Desde `cineforge/`, ejecuta:
 npm run serve
 ```
 
-Abre la **URL que devuelve el comando**. Puede ser `http://127.0.0.1:8000/` u otro puerto si el anterior está ocupado. Desde el visor elige un proyecto y abre **Mi GPU** cuando quieras renderizarlo. No abras el HTML mediante `file://`. Empieza con 480p/1 spp en el trazador para ajustar iluminación y después sube resolución y muestras.
+Abre la **URL que devuelve el comando**. Puede ser `http://127.0.0.1:8000/` u otro puerto si el anterior está ocupado. Desde el visor elige un proyecto y pulsa **Cargar vista 3D**. Los enlaces ordinarios muestran primero los controles, sin calcular la escena ni arrancar la GPU. En **Mi GPU**, la vista 3D está desactivada inicialmente; puedes cargarla o pulsar **Iniciar** para calcular el fotograma físico sin generar una vista raster oculta. La geometría de proyectos conocidos se prepara en un Worker cuando la ruta lo admite; el BVH, la subida y el render aún pueden esperar o bloquear por el navegador/dispositivo. Si Mi GPU no admite el Worker, `worker=off` añadido a la URL fuerza conscientemente la ruta local de compatibilidad. No abras el HTML mediante `file://`. Empieza con 480p/1 spp para ajustar iluminación y después sube resolución y muestras.
 
 ### Recuperar un módulo ya creado (solo si hace falta)
 

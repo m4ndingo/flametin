@@ -45,6 +45,11 @@ function blade(b,p,dir,len,w){
 function organicLeaf(b,p,dir,len,w,detail=3){
  appendLeaf(b,p,dir,len,w,{segments:detail,curve:.14,fold:.22,serration:.06,asymmetry:.07,seed:Math.round(Math.abs(p[0]*137+p[2]*277))});
 }
+// No forest generation on unrelated viewer/catalog imports. The original seed
+// and complete object/mesh order are retained; cache only a successful build.
+let cachedObjects;
+function buildObjects(){
+seed=0x9d8cde;
 const objs=[];
 // Adjacent terrain strips share path-edge vertices exactly; no intersecting ribbon.
 const pathWidth=z=>1.45+.22*Math.sin(z*.73)+.08*Math.sin(z*3.1);
@@ -200,12 +205,14 @@ for(const [x,z,l,a] of [[-4,-6,2.6,.4],[-5,-22,3.4,1.1],[6,-12,2.5,.75]]){
  tube(trunks,[[x,groundY(x,z)+.28,z],q],[.23,.13],12);
 }
 objs.push(instance(mesh(trunks.p,trunks.i),bark[1]));
+return objs;
+}
 export const silvae={
  id:'silvae', title:'SÍLVAE · El bosque húmedo', description:'Un travelling a ras de un sendero de bosque, entre helechos y un riachuelo de luz verde. Mallas y materiales calculados, sin modelos ni texturas externas.',
  duration:12,fps:24,
  frame(t){
   const u=clamp(t/12,0,1), z=8-20*u, x=pathX(z)+.13*Math.sin(u*TAU);
-  return {objects:objs,camera:{eye:[x,groundY(x,z)+1.47+.10*Math.sin(u*TAU),z],target:[river(z-7)+1.05,1.22+.4*Math.sin(u*Math.PI),z-8],fov:66,near:.045,far:90},
+  return {objects:cachedObjects??(cachedObjects=buildObjects()),camera:{eye:[x,groundY(x,z)+1.47+.10*Math.sin(u*TAU),z],target:[river(z-7)+1.05,1.22+.4*Math.sin(u*Math.PI),z-8],fov:66,near:.045,far:90},
     time:t,shadowRadius:24,sun:{direction:[-.63,.69,-.35],color:[1,.87,.61],intensity:3.7},
     environment:{skyTop:[.46,.63,.74],skyHorizon:[.49,.57,.45],fogColor:[.52,.62,.49],fogDensity:.018,ambient:.62,exposure:1.03}};
  },

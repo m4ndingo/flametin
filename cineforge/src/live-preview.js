@@ -9,6 +9,7 @@ const MODES=new Set(['off','raster','physical']);
 const clock=()=>globalThis.performance?.now()??Date.now();
 const nextFrame=fn=>globalThis.requestAnimationFrame(fn);
 const cancelFrame=id=>globalThis.cancelAnimationFrame(id);
+const defaultRaster=(canvas,options)=>typeof Renderer.createAsync==='function'?Renderer.createAsync(canvas,options):new Renderer(canvas);
 const errorMessage=e=>e instanceof Error?e.message:String(e);
 function dimensions(aspect,maxWidth,maxHeight){
   aspect=Number.isFinite(aspect)&&aspect>0?Math.max(.25,Math.min(4,aspect)):16/9;
@@ -18,14 +19,14 @@ function dimensions(aspect,maxWidth,maxHeight){
 
 export function createLivePreview({
   rasterCanvas,physicalCanvas,onStatus=()=>{},
-  createRaster=canvas=>new Renderer(canvas),
+  createRaster=defaultRaster,
   createPhysical=(canvas,options)=>WebGpuRenderer.create(canvas,options),
   requestFrame=nextFrame,cancel=requestFrame===nextFrame?cancelFrame:()=>{},
   now=clock,afterPaint=()=>new Promise(resolve=>setTimeout(resolve,16)),
 }={}){
   if(!rasterCanvas||!physicalCanvas||rasterCanvas===physicalCanvas)throw Error('Live preview requires two separate canvases');
   let mode='off',suspended=false,disposed=false,failed=false,epoch=0,seq=0;
-  let latest=null,scheduled=null,running=null,raster=null,physical=null;
+  let latest=null,scheduled=null,running=null,raster=null,physical=null,rasterController=null;
   let rasterLost=false,rasterProjectKey=null,lastDisplayed=null,rasterValid=false;
   let physicalPairCache={a:null,b:null};
   function status(state,details={}){
@@ -36,6 +37,7 @@ export function createLivePreview({
     if(scheduled!==null){cancel(scheduled);scheduled=null;}
   }
   function valid(token,expected){return !disposed&&!suspended&&epoch===token&&mode===expected&&!failed;}
+  function abortRaster(){rasterController?.abort();}
   function releaseRaster(){
     const old=raster;raster=null;rasterProjectKey=null;rasterValid=false;
     if(lastDisplayed==='raster')lastDisplayed=null;
@@ -48,7 +50,7 @@ export function createLivePreview({
   }
   function handleRasterLoss(event){
     event?.preventDefault?.();rasterLost=true;
-    releaseRaster();
+    abortRaster();releaseRaster();
     if(mode==='raster'){failed=true;stopScheduled();status('error',{message:'Contexto WebGL2 perdido. Esperando recuperación.'});}
   }
   function handleRasterRestore(){
@@ -57,7 +59,7 @@ export function createLivePreview({
   }
   rasterCanvas.addEventListener?.('webglcontextlost',handleRasterLoss);
   rasterCanvas.addEventListener?.('webglcontextrestored',handleRasterRestore);
-  function metadata(edit){return {sequence:edit.sequence,projectKey:edit.projectKey,parameterMode:edit.parameterMode,frameFingerprint:edit.frameFingerprint,time:edit.time,superseded:latest?.sequence!==edit.sequence};}
+  function metadata(edit){return {sequence:edit.sequence,projectKey:edit.projectKey,parameterMode:edit.parameterMode,frameFingerprint:edit.frameFingerprint,time:edit.time,preparation:edit.preparation,superseded:latest?.sequence!==edit.sequence};}
   function schedule(){
     if(disposed||suspended||failed||mode==='off'||!latest||scheduled!==null||running)return;
     scheduled=requestFrame(()=>{
@@ -65,6 +67,15 @@ export function createLivePreview({
       if(disposed||suspended||failed||mode==='off'||!latest||running)return;
       const token=epoch,selected=mode;
       if(selected==='raster'){
+        if(createRaster===defaultRaster&&typeof Renderer.createAsync==='function'){
+          const task=runRasterAsync(token);
+          running=task;
+          task.finally(()=>{
+            if(running===task)running=null;
+            if(valid(token,selected)&&latest?.sequence!==lastRaster||!disposed&&!suspended&&!failed&&mode!=='off'&&epoch!==token&&latest)schedule();
+          });
+          return;
+        }
         try{
           if(rasterLost)throw Error('El contexto WebGL2 sigue perdido.');
           const edit=latest,start=now(),size=dimensions(edit.aspect,768,432);
@@ -101,6 +112,45 @@ export function createLivePreview({
         }
       });
     });
+  }
+  let lastRaster=-1;
+  async function runRasterAsync(token){
+    const selected='raster',edit=latest,start=now(),size=dimensions(edit.aspect,768,432);
+    const controller=new AbortController();rasterController=controller;
+    const current=()=>valid(token,selected)&&!controller.signal.aborted&&latest?.sequence===edit.sequence;
+    const onStatus=event=>{if(current())status('initializing',{message:event?.message||'Preparando programas WebGL2…',...metadata(edit)});};
+    let candidate=null;
+    try{
+      if(rasterLost)throw Error('El contexto WebGL2 sigue perdido.');
+      if(!raster){
+        status('initializing',{message:'Preparando programas WebGL2 bajo demanda…',...metadata(edit)});
+        candidate=await createRaster(rasterCanvas,{signal:controller.signal,onStatus});
+        if(!current())return;
+        raster=candidate;candidate=null;rasterProjectKey=edit.projectKey;
+      }else if(rasterProjectKey!==edit.projectKey){raster.clearMeshes?.();rasterProjectKey=edit.projectKey;}
+      if(rasterCanvas.width!==size.width)rasterCanvas.width=size.width;
+      if(rasterCanvas.height!==size.height)rasterCanvas.height=size.height;
+      const opts={quality:'draft',aspect:Number.isFinite(edit.aspect)&&edit.aspect>0?edit.aspect:size.width/size.height};
+      const makeOptions={...opts,signal:controller.signal,onStatus};
+      if(edit.comparison){
+        const q=edit.comparison;
+        await raster.prepareFrameAsync(q.frameA,makeOptions);if(!current())return;
+        await raster.prepareFrameAsync(q.frameB,makeOptions);if(!current())return;
+        q.draw({source:rasterCanvas,width:size.width,height:size.height,aKey:q.aKey+'|'+size.width+'x'+size.height,bKey:q.bKey+'|'+size.width+'x'+size.height,renderA:()=>raster.render(q.frameA,opts),renderB:()=>raster.render(q.frameB,opts),time:edit.time,identity:q.identity});
+      }else{
+        await raster.prepareFrameAsync(edit.frame,makeOptions);if(!current())return;
+        raster.render(edit.frame,opts);
+      }
+      if(current()){
+        lastRaster=edit.sequence;rasterValid=true;lastDisplayed='raster';
+        status('frame',{...size,elapsedMs:now()-start,samples:null,quality:'draft',comparison:!!edit.comparison,rasterLightingMode:edit.frame?.environment?.rasterLightingMode??'legacy',...(raster.stats?.extendedLighting?{extendedLighting:true,experimentalShaftApproximation:!!raster.stats.experimentalShaftApproximation,localLights:raster.stats.localLights,bloomKernel:raster.stats.bloomKernel,...(raster.stats.finiteVolumePreview?{finiteVolumePreview:raster.stats.finiteVolumePreview}:{})}:{}),...metadata(edit)});
+      }
+    }catch(error){
+      if(current()){failed=true;releaseRaster();status('error',{message:errorMessage(error)});}
+    }finally{
+      if(candidate)try{candidate.dispose();}catch{}
+      if(rasterController===controller)rasterController=null;
+    }
   }
   let lastPhysical=-1;
   async function runPhysical(token){
@@ -197,15 +247,19 @@ export function createLivePreview({
     setMode(next){
       if(disposed)throw Error('Live preview disposed');
       if(!MODES.has(next))throw Error('Invalid live preview mode: '+next);
-      epoch++;stopScheduled();mode=next;failed=false;lastPhysical=-1;
+      epoch++;abortRaster();stopScheduled();mode=next;failed=false;lastPhysical=-1;
       if(next==='raster'&&rasterLost)failed=true;
       status(next==='off'?'off':failed?'error':'ready',failed?{message:'El contexto WebGL2 sigue perdido.'}:{});
       schedule();
     },
-    request(frame,{reuseKey=null,aspect=16/9,projectKey=null,parameterMode=null,frameFingerprint=null,time=frame?.time??null,comparison=null,physicalComparison=null}={}){
+    invalidateIntent(){
+      epoch++;abortRaster();stopScheduled();latest=null;
+    },
+    request(frame,{reuseKey=null,aspect=16/9,projectKey=null,parameterMode=null,frameFingerprint=null,time=frame?.time??null,comparison=null,physicalComparison=null,preparation=null}={}){
       if(disposed)return;
       if(!frame||!Array.isArray(frame.objects))throw Error('Live preview requires a parameterized frame');
-      latest={frame,reuseKey,aspect,projectKey,parameterMode,frameFingerprint,time,comparison,physicalComparison,sequence:++seq};
+      if(rasterController)abortRaster();
+      latest={frame,reuseKey,aspect,projectKey,parameterMode,frameFingerprint,time,comparison,physicalComparison,preparation,sequence:++seq};
       schedule();
     },
     /** Capture the actual last displayed preview as an independent PNG Blob.
@@ -241,11 +295,14 @@ export function createLivePreview({
       if(disposed||!suspended||rasterLost||!frame||!Array.isArray(frame.objects))return null;
       try{
         const size=dimensions(aspect,768,432);
-        if(!raster){raster=createRaster(rasterCanvas);rasterProjectKey=projectKey;}
+        if(!raster){raster=await createRaster(rasterCanvas);rasterProjectKey=projectKey;}
         else if(rasterProjectKey!==projectKey){raster.clearMeshes?.();rasterProjectKey=projectKey;}
         if(rasterCanvas.width!==size.width)rasterCanvas.width=size.width;
         if(rasterCanvas.height!==size.height)rasterCanvas.height=size.height;
-        raster.render(frame,{quality:'draft',aspect:Number.isFinite(aspect)&&aspect>0?aspect:size.width/size.height});
+        const opts={quality:'draft',aspect:Number.isFinite(aspect)&&aspect>0?aspect:size.width/size.height};
+        await raster.prepareFrameAsync?.(frame,opts);
+        if(disposed||!suspended)return null;
+        raster.render(frame,opts);
         rasterValid=true;lastDisplayed='raster';
         const blob=await this.snapshot({mode:'raster'});
         return blob?{blob,...size}:null;
@@ -253,8 +310,9 @@ export function createLivePreview({
     },
     async suspend({releasePhysical:release=true,releaseRaster:releaseRasterResources=false}={}){
       if(disposed)return;
-      suspended=true;epoch++;stopScheduled();lastPhysical=-1;
+      suspended=true;const token=++epoch;abortRaster();stopScheduled();lastPhysical=-1;
       const task=running;if(task)await task;
+      if(epoch!==token||!suspended)return;
       // No compute remains in flight after this promise resolves.
       if(release)releasePhysical();
       if(releaseRasterResources)releaseRaster();
@@ -267,12 +325,11 @@ export function createLivePreview({
     },
     async dispose(){
       if(disposed)return;
-      disposed=true;epoch++;stopScheduled();latest=null;
+      disposed=true;epoch++;abortRaster();stopScheduled();latest=null;
       rasterCanvas.removeEventListener?.('webglcontextlost',handleRasterLoss);
       rasterCanvas.removeEventListener?.('webglcontextrestored',handleRasterRestore);
-      releaseRaster();
       const task=running;if(task)await task;
-      releasePhysical();
+      releaseRaster();releasePhysical();
     }
   };
 }

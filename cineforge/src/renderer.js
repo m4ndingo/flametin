@@ -20,6 +20,7 @@ import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {physicalAtmosphereRasterSources,rasterAtmosphereUniforms} from './raster-physical-atmosphere.js';
 import {LEGACY_POINT_LIGHT_SLOTS,normalizeExtendedLights,volumetricFogUniforms,extendedLightingRequested,extendedLightingRoute,extendedLightingPreviewBloom} from './extended-lighting.js';
 import {finiteDryPreview} from './finite-dry-route.js';
+import {makeProgramsAsync,awaitProgramJob} from './webgl-program-async.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -1661,21 +1662,41 @@ const isClearWater=kind=>kind==='water-clear-pool'||kind==='water-clear-droplet'
 const opticalAbsorption=mat=>waterOpticalCoefficients(mat)??[-1,-1,-1];
 const radians=x=>x*Math.PI/180;
 export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='water-clear-pool'?43:kind==='water-clear-droplet'?46:kind==='planetary-surface'?47:kind==='orbital-clouds'?48:kind==='atmosphere-shell'?49:kind==='weathered-cut-stone'?50:0;
+// Keep recently hidden/A-B geometry warm, but never let retired animation
+// frames retain unlimited buffers. Current-frame geometry is never budgeted
+// down: this is retention only, not a quality or triangle limit.
+const MESH_GRACE_EPOCHS=2, MESH_STALE_BYTES=32*1024*1024, MESH_STALE_ENTRIES=512;
 const GL_ERROR_NAMES={0x0500:'GL_INVALID_ENUM',0x0501:'GL_INVALID_VALUE',0x0502:'GL_INVALID_OPERATION',0x0505:'GL_OUT_OF_MEMORY',0x0506:'GL_INVALID_FRAMEBUFFER_OPERATION',0x9242:'CONTEXT_LOST_WEBGL'};
 
 
 export class Renderer {
- constructor(canvas){
+ /** Viewer-facing asynchronous startup. The old synchronous constructor is
+  * still supported by direct callers, tests and native source consumers. */
+ static async createAsync(canvas,{signal,onStatus,yieldToMain,maxWaitMs}={}){
+  let r;try{
+   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+   try{onStatus?.({state:'initializing',message:'Inicializando WebGL2…'});}catch{}
+   await (yieldToMain??(ms=>new Promise(resolve=>setTimeout(resolve,ms))))(0);
+   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+   r=new Renderer(canvas,{deferPrograms:true});
+   await r._prepareBaseProgramsAsync({signal,onStatus,yieldToMain,maxWaitMs});
+   return r;
+  }catch(error){r?.dispose();throw error;}
+ }
+ constructor(canvas,{deferPrograms=false}={}){
   this.canvas=canvas;
   this.gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true,powerPreference:'high-performance'})||canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,powerPreference:'default'});
   if(!this.gl)throw Error('WebGL2 is required (hardware acceleration may be disabled).');
   const g=this.gl;
-  this.program=makeProgram(g,VERTEX,FRAGMENT);
-  this.depth=makeProgram(g,SHADOW_VERT,SHADOW_FRAG);
+  this._disposed=false;this._asyncProgramMode=deferPrograms;this._programJobs=new Map();this._programAbort=new AbortController();
+  this._waterPresentProgram=null;this._bloomProgramBundle=null;
+  this.program=deferPrograms?null:makeProgram(g,VERTEX,FRAGMENT);
+  this.depth=deferPrograms?null:makeProgram(g,SHADOW_VERT,SHADOW_FRAG);
   this.atmospherePrograms=null;this.snellShaders=null;this.clearcoatProgram=null;this.energySubstrateProgram=null;this.extendedLightingProgram=null;this.inspectionReceiver=null;this.inspectionAbove=null;this.inspectionReceiverEpoch=0;
-  this.sky=makeProgram(g,SKY_VERT,SKY_FRAG);
+  this.sky=deferPrograms?null:makeProgram(g,SKY_VERT,SKY_FRAG);
   this.skyVAO=g.createVertexArray();
   this.cache=new WeakMap();this.resources=new Set();
+  this._meshEpoch=0;this._meshRenderDepth=0;this._meshFrameUpload=null;
   this.shadowSize=0;this.shadowTexture=null;this.shadowFBO=null;this.submergedShadowSize=0;this.submergedShadowTexture=null;this.submergedShadowFBO=null;this.poolOpaqueTexture=null;this.planarTexture=null;this.opaqueDepthTexture=null;this.opaqueDepthFBO=null;this.opaqueDepthSize=null;this.surfaceDepthTexture=null;this.surfaceDepthFBO=null;this.surfaceDepthSize=null;this.transmissionDepthTexture=null;this.transmissionDepthFBO=null;this.transmissionDepthSize=null;this.transmissionTexture=null;
   this.bloom=null;this.captureFBO=null;this.captureSizes=new WeakMap();this.waterColor=null;
   this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:0};
@@ -1683,6 +1704,64 @@ export class Renderer {
   if(!this.skyVAO)throw this._glFailure('inicialización','no se pudo reservar el VAO del cielo');
   g.clearColor(0,0,0,1);g.clearDepth(1);g.depthFunc(g.LEQUAL);
   this._checkGl('inicialización de WebGL2');
+ }
+ /** Shared transactional per-context jobs. A superseded caller can stop
+  * waiting without cancelling another caller's identical shader job. */
+ _prepareProgramGroup(key,specs,install,options={}){
+  if(this._disposed)return Promise.reject(Error('Renderer WebGL2 liberado'));
+  let job=this._programJobs.get(key);
+  if(!job){
+   const {onStatus,yieldToMain,maxWaitMs}=options;
+   job=(async()=>{
+    const group=await makeProgramsAsync(this.gl,specs,{signal:this._programAbort.signal,onStatus:e=>{try{onStatus?.({...e,group:key});}catch{}},yieldToMain,maxWaitMs});
+    if(this._disposed||this.gl.isContextLost?.()){
+     for(const p of Object.values(group))this.gl.deleteProgram(p.p);
+     throw Error('WebGL2 renderer/contexto ya no disponible');
+    }
+    install(group);return group;
+   })();
+   this._programJobs.set(key,job);
+   job.then(()=>{if(this._programJobs.get(key)===job)this._programJobs.delete(key);},()=>{if(this._programJobs.get(key)===job)this._programJobs.delete(key);});
+  }
+  return awaitProgramJob(job,options.signal);
+ }
+ _prepareBaseProgramsAsync(options){
+  if(this.program&&this.depth&&this.sky)return Promise.resolve();
+  return this._prepareProgramGroup('base',[
+   {key:'program',label:'materiales',vs:VERTEX,fs:FRAGMENT},
+   {key:'depth',label:'sombras',vs:SHADOW_VERT,fs:SHADOW_FRAG},
+   {key:'sky',label:'cielo',vs:SKY_VERT,fs:SKY_FRAG}
+  ],group=>{this.program=group.program;this.depth=group.depth;this.sky=group.sky;},options);
+ }
+ /** Prewarm only optional shader families actually requested by this frame.
+  * No geometry upload/draw, resolution changes, FBO allocation or quality
+  * downgrade. Call with the selected camera/parameters before render().
+  * Explicit inspection receiver programs remain opt-in in their own runtime. */
+ async prepareFrameAsync(frame,options={}){
+  if(this._disposed)throw Error('Renderer WebGL2 liberado');
+  const {signal,onStatus,yieldToMain,maxWaitMs}=options,prep={signal,onStatus,yieldToMain,maxWaitMs};
+  if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+  await this._prepareBaseProgramsAsync(prep);
+  const env=frame.environment??{},objects=frame.objects??[];
+  const finiteView=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
+  const ext=finiteView?.lights??extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
+  const jobs=[],group=(key,specs,install)=>jobs.push(this._prepareProgramGroup(key,specs,install,prep));
+  if(ext&&!this.extendedLightingProgram){group('extended',[{key:'color',label:'luces ampliadas',vs:VERTEX,fs:this._extendedLightingFragment()}],x=>{this.extendedLightingProgram=x.color;});}
+  if(atmosphereFrameEnabled(frame)&&!this.atmospherePrograms){const src=rasterAtmosphereShaderSources(true);group('atmosphere',[{key:'color',label:'atmósfera materiales',vs:src.VERTEX,fs:src.FRAGMENT},{key:'sky',label:'atmósfera cielo',vs:src.SKY_VERT,fs:src.SKY_FRAG}],x=>{this.atmospherePrograms=x;});}
+  if(energySubstrateFrameEnabled(frame)&&!this.energySubstrateProgram){const src=energySubstrateRasterSources(rasterShaderSources(false),true);group('substrate',[{key:'color',label:'sustrato',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.energySubstrateProgram=x.color;});}
+  if(clearcoatFrameEnabled(frame)&&!this.clearcoatProgram){const src=clearcoatRasterSources(rasterShaderSources(false),true);group('clearcoat',[{key:'color',label:'barniz',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.clearcoatProgram=x.color;});}
+  const directWater=!!(options._reflectionPass||options._transmissionPass||objects.some(o=>o&&o.visible!==false&&isClearWater(o.material?.kind)));
+  if(directWater){
+   if(!this._waterPresentProgram&&!this.waterColor?.present)group('water-present',[{key:'present',label:'composición agua',vs:SKY_VERT,fs:WATER_COLOR_PRESENT_FRAG}],x=>{this._waterPresentProgram=x.present;});
+   const aspect=finite(options.aspect,this.canvas.width/Math.max(1,this.canvas.height));
+   const transmission=options._transmissionPass?.projection==='planar-snell'?options._transmissionPass:waterRefractionCamera(frame,aspect);
+   if(transmission?.projection==='planar-snell'&&!this.snellShaders){const src=rasterShaderSources(true);group('snell',[{key:'program',label:'refracción Snell',vs:src.VERTEX,fs:src.FRAGMENT},{key:'depth',label:'profundidad Snell',vs:src.SHADOW_VERT,fs:src.SHADOW_FRAG}],x=>{this.snellShaders=x;});}
+  }else if(!this._bloomProgramBundle&&!this.bloom&&this.gl.getExtension?.('EXT_color_buffer_float')){
+   const b=extendedLightingPreviewBloom(env,bloomUniforms(env),!!ext);
+   const transparent=objects.some(o=>o?.mesh&&o.visible!==false&&(Math.max(0,Math.min(1,finite(o.material?.opacity,1)))<0.999||[48,49].includes(rasterMaterialKind(o.material?.kind))));
+   if(b.intensity>0||transparent)group('bloom',[{key:'bright',label:'bloom brillante',vs:SKY_VERT,fs:BLOOM_BRIGHT_FRAG},{key:'blur',label:'bloom filtro',vs:SKY_VERT,fs:BLOOM_BLUR_FRAG},{key:'composite',label:'bloom compuesto',vs:SKY_VERT,fs:BLOOM_COMPOSITE_FRAG}],x=>{this._bloomProgramBundle=x;});
+  }
+  await Promise.all(jobs);return this;
  }
  _ensureAtmospherePrograms(){
   if(!this.atmospherePrograms){
@@ -1709,8 +1788,7 @@ export class Renderer {
   }
   return this.clearcoatProgram;
  }
- _ensureExtendedLightingProgram(){
-  if(!this.extendedLightingProgram){
+ _extendedLightingFragment(){
    let frag=FRAGMENT;
    frag=frag.replace(
     'uniform vec3 uPointPosition[8];\nuniform vec4 uPointColorIntensity[8];',
@@ -1769,7 +1847,11 @@ export class Renderer {
   }
   if((viewUnderwater||uCameraMedium==2)&&submerged){`
    );
-   try{this.extendedLightingProgram=makeInspectionProgram(this.gl,VERTEX,frag);}
+   return frag;
+ }
+ _ensureExtendedLightingProgram(){
+  if(!this.extendedLightingProgram){
+   try{this.extendedLightingProgram=makeInspectionProgram(this.gl,VERTEX,this._extendedLightingFragment());}
    catch(error){throw Error('Extended lighting/volumetric P: '+(error?.message??error));}
   }
   return this.extendedLightingProgram;
@@ -1923,7 +2005,8 @@ export class Renderer {
    this.waterColor={w,h,rb,targets:new Map(),present:null};
    try{
     g.bindRenderbuffer(g.RENDERBUFFER,rb);g.renderbufferStorage(g.RENDERBUFFER,g.DEPTH_COMPONENT24,w,h);g.bindRenderbuffer(g.RENDERBUFFER,null);
-    this.waterColor.present=makeProgram(g,SKY_VERT,WATER_COLOR_PRESENT_FRAG);
+    this.waterColor.present=this._waterPresentProgram??makeProgram(g,SKY_VERT,WATER_COLOR_PRESENT_FRAG);
+    if(this._asyncProgramMode)this._waterPresentProgram=this.waterColor.present;
     this._checkGl('reserva de agua fuera de pantalla');
    }catch(error){this._disposeWaterColor();throw error;}
   }
@@ -1945,7 +2028,7 @@ export class Renderer {
  _disposeWaterColor(){
   const state=this.waterColor;if(!state)return;const g=this.gl;
   for(const t of state.targets.values()){g.deleteFramebuffer(t.fbo);g.deleteTexture(t.tex);}
-  g.deleteRenderbuffer(state.rb);if(state.present)g.deleteProgram(state.present.p);this.waterColor=null;
+  g.deleteRenderbuffer(state.rb);if(state.present&&state.present!==this._waterPresentProgram)g.deleteProgram(state.present.p);this.waterColor=null;
  }
  /** A textured draw, not copy/blit/readback, initializes the color of a
   * second target without touching shared depth, or presents to the canvas. */
@@ -2012,31 +2095,82 @@ export class Renderer {
  }
  _mesh(mesh){
   const g=this.gl;
-  let m=this.cache.get(mesh);if(m)return m;
+  let m=this.cache.get(mesh);if(m){m.lastMeshEpoch=this._meshEpoch;return m;}
   if(!mesh || !mesh.positions || !mesh.normals || !mesh.indices)throw Error('Invalid procedural mesh');
   const growth=mesh.surfacePhase??mesh.growth;
   if(growth!=null&&(!(growth instanceof Float32Array)||growth.length!==mesh.positions.length/3||!growth.every(Number.isFinite)))throw Error('Invalid surface phase attribute');
-  const vao=g.createVertexArray(),vb=g.createBuffer(),nb=g.createBuffer(),ib=g.createBuffer(),gb=growth?g.createBuffer():null;
-  if(!vao||!vb||!nb||!ib||(growth&&!gb)){
-   if(vao)g.deleteVertexArray(vao);for(const buffer of [vb,nb,ib,gb])if(buffer)g.deleteBuffer(buffer);
-   this._checkGl('reserva de malla');throw this._glFailure('reserva de malla','no se pudo crear VAO/buffers');
-  }
-  g.bindVertexArray(vao);
-  g.bindBuffer(g.ARRAY_BUFFER,vb);g.bufferData(g.ARRAY_BUFFER,mesh.positions,g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,g.FLOAT,false,0,0);
-  g.bindBuffer(g.ARRAY_BUFFER,nb);g.bufferData(g.ARRAY_BUFFER,mesh.normals,g.STATIC_DRAW);g.enableVertexAttribArray(1);g.vertexAttribPointer(1,3,g.FLOAT,false,0,0);
-  if(gb){g.bindBuffer(g.ARRAY_BUFFER,gb);g.bufferData(g.ARRAY_BUFFER,growth,g.STATIC_DRAW);g.enableVertexAttribArray(2);g.vertexAttribPointer(2,1,g.FLOAT,false,0,0);}
-  g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,ib);const indices=mesh.indices instanceof Uint32Array?mesh.indices:new Uint32Array(mesh.indices);
-  g.bufferData(g.ELEMENT_ARRAY_BUFFER,indices,g.STATIC_DRAW);
-  let min=[Infinity,Infinity,Infinity], max=[-Infinity,-Infinity,-Infinity];
-  for(let i=0;i<mesh.positions.length;i+=3){for(let d=0;d<3;d++){const v=mesh.positions[i+d];min[d]=Math.min(min[d],v);max[d]=Math.max(max[d],v);}}
-  g.bindVertexArray(null);m={vao,vb,nb,ib,gb,count:indices.length,indices,min,max,wire:null};this.cache.set(mesh,m);this.resources.add(m);this.stats.uploadedMeshes++;
+  // Publish only a complete upload. If allocation or an upload throws, the
+  // partial handles must not survive as uncached GPU resources.
+  m={vao:null,vb:null,nb:null,ib:null,gb:null,wire:null};
+  try{
+   m.vao=g.createVertexArray();m.vb=g.createBuffer();m.nb=g.createBuffer();m.ib=g.createBuffer();m.gb=growth?g.createBuffer():null;
+   if(!m.vao||!m.vb||!m.nb||!m.ib||(growth&&!m.gb)){
+    this._checkGl('reserva de malla');throw this._glFailure('reserva de malla','no se pudo crear VAO/buffers');
+   }
+   g.bindVertexArray(m.vao);
+   g.bindBuffer(g.ARRAY_BUFFER,m.vb);g.bufferData(g.ARRAY_BUFFER,mesh.positions,g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,g.FLOAT,false,0,0);
+   g.bindBuffer(g.ARRAY_BUFFER,m.nb);g.bufferData(g.ARRAY_BUFFER,mesh.normals,g.STATIC_DRAW);g.enableVertexAttribArray(1);g.vertexAttribPointer(1,3,g.FLOAT,false,0,0);
+   if(m.gb){g.bindBuffer(g.ARRAY_BUFFER,m.gb);g.bufferData(g.ARRAY_BUFFER,growth,g.STATIC_DRAW);g.enableVertexAttribArray(2);g.vertexAttribPointer(2,1,g.FLOAT,false,0,0);}
+   g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,m.ib);const indices=mesh.indices instanceof Uint32Array?mesh.indices:new Uint32Array(mesh.indices);
+   g.bufferData(g.ELEMENT_ARRAY_BUFFER,indices,g.STATIC_DRAW);
+   let min=[Infinity,Infinity,Infinity], max=[-Infinity,-Infinity,-Infinity];
+   for(let i=0;i<mesh.positions.length;i+=3){for(let d=0;d<3;d++){const v=mesh.positions[i+d];min[d]=Math.min(min[d],v);max[d]=Math.max(max[d],v);}}
+   g.bindVertexArray(null);
+   Object.assign(m,{mesh,count:indices.length,indices,min,max,lastMeshEpoch:this._meshEpoch,createdMeshEpoch:this._meshEpoch,
+    bytes:(mesh.positions.byteLength??0)+(mesh.normals.byteLength??0)+indices.byteLength+(growth?.byteLength??0),wireBytes:0,wireEpoch:null});
+  }catch(error){g.bindVertexArray(null);this._deleteMesh(m);throw error;}
+  this.cache.set(mesh,m);this.resources.add(m);this.stats.uploadedMeshes++;
+  if(this._meshFrameUpload){this._meshFrameUpload.meshes++;this._meshFrameUpload.bytes+=m.bytes;}
   return m;
  }
  _wire(m){
   if(m.wire)return m.wire;
   const g=this.gl,idx=m.indices,lines=new Uint32Array(idx.length*2);
   for(let i=0,j=0;i<idx.length;i+=3){lines[j++]=idx[i];lines[j++]=idx[i+1];lines[j++]=idx[i+1];lines[j++]=idx[i+2];lines[j++]=idx[i+2];lines[j++]=idx[i];}
-  m.wire=g.createBuffer();if(!m.wire){this._checkGl('reserva de malla alámbrica');throw this._glFailure('reserva de malla alámbrica','no se pudo crear el buffer');}g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,m.wire);g.bufferData(g.ELEMENT_ARRAY_BUFFER,lines,g.STATIC_DRAW);return m.wire;
+  const wire=g.createBuffer();if(!wire){this._checkGl('reserva de malla alámbrica');throw this._glFailure('reserva de malla alámbrica','no se pudo crear el buffer');}
+  try{g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,wire);g.bufferData(g.ELEMENT_ARRAY_BUFFER,lines,g.STATIC_DRAW);}
+  catch(error){g.deleteBuffer(wire);throw error;}
+  m.wire=wire;m.wireBytes=lines.byteLength;m.wireEpoch=this._meshEpoch;
+  if(this._meshFrameUpload){this._meshFrameUpload.bytes+=m.wireBytes;}
+  return wire;
+ }
+ _deleteMesh(m){
+  const g=this.gl;if(m.vao)g.deleteVertexArray(m.vao);for(const b of [m.vb,m.nb,m.ib,m.gb,m.wire])if(b)g.deleteBuffer(b);
+ }
+ _dropMesh(m){
+  this._deleteMesh(m);this.cache.delete(m.mesh);this.resources.delete(m);
+ }
+ _pruneMeshFrame(success){
+  const epoch=this._meshEpoch;
+  if(!success){
+   // A failed outer render may have allocated buffers that were never
+   // validated by the batched GL check. Remove only allocations from it.
+   for(const m of this.resources){
+    if(m.createdMeshEpoch===epoch)this._dropMesh(m);
+    else if(m.wire&&m.wireEpoch===epoch){this.gl.deleteBuffer(m.wire);m.wire=null;m.wireBytes=0;m.wireEpoch=null;}
+   }
+   return;
+  }
+  let currentEntries=0,currentBytes=0,staleEntries=0,staleBytes=0,evictedMeshes=0,evictedBytes=0;
+  const evict=m=>{evictedMeshes++;evictedBytes+=m.bytes+m.wireBytes;this._dropMesh(m);};
+  const stale=[];
+  for(const m of this.resources){
+   const age=epoch-m.lastMeshEpoch,bytes=m.bytes+m.wireBytes;
+   if(age===0){currentEntries++;currentBytes+=bytes;}
+   else if(age>MESH_GRACE_EPOCHS)evict(m);
+   else{stale.push(m);staleEntries++;staleBytes+=bytes;}
+  }
+  if(staleEntries>MESH_STALE_ENTRIES||staleBytes>MESH_STALE_BYTES){
+   // Oldest first, stable insertion order for equal ages. Current-frame
+   // meshes can never enter this list, even in a very heavy scene.
+   stale.sort((a,b)=>a.lastMeshEpoch-b.lastMeshEpoch);
+   for(const m of stale){
+    if(staleEntries<=MESH_STALE_ENTRIES&&staleBytes<=MESH_STALE_BYTES)break;
+    staleEntries--;staleBytes-=m.bytes+m.wireBytes;evict(m);
+   }
+  }
+  return {entries:currentEntries+staleEntries,bytes:currentBytes+staleBytes,currentEntries,currentBytes,staleEntries,staleBytes,evictedMeshes,evictedBytes,
+   uploadedMeshes:this._meshFrameUpload.meshes,uploadedBytes:this._meshFrameUpload.bytes};
  }
  _u(p,name,type,value){const loc=p.uniforms[name];if(loc===undefined||loc===null)return;const g=this.gl;if(type==='m')g.uniformMatrix4fv(loc,false,value);else if(type==='v')g.uniform3fv(loc,value);else if(type==='v2')g.uniform2fv(loc,value);else if(type==='v4')g.uniform4fv(loc,value);else if(type==='fv')g.uniform1fv(loc,value);else if(type==='i')g.uniform1i(loc,value);else g.uniform1f(loc,value);}
  _ensureBloom(w,h){
@@ -2066,7 +2200,8 @@ export class Renderer {
    for(const t of [scene,ping,pong])if(t){g.deleteFramebuffer(t.fbo);g.deleteTexture(t.tex);if(t.rb)g.deleteRenderbuffer(t.rb);}
    return null;
   }
-  const bright=makeProgram(g,SKY_VERT,BLOOM_BRIGHT_FRAG),blur=makeProgram(g,SKY_VERT,BLOOM_BLUR_FRAG),composite=makeProgram(g,SKY_VERT,BLOOM_COMPOSITE_FRAG);
+  const {bright,blur,composite}=this._bloomProgramBundle??{bright:makeProgram(g,SKY_VERT,BLOOM_BRIGHT_FRAG),blur:makeProgram(g,SKY_VERT,BLOOM_BLUR_FRAG),composite:makeProgram(g,SKY_VERT,BLOOM_COMPOSITE_FRAG)};
+  if(this._asyncProgramMode&&!this._bloomProgramBundle)this._bloomProgramBundle={bright,blur,composite};
   this.bloom={w,h,bw,bh,scene,ping,pong,bright,blur,composite};
   return this.bloom;
  }
@@ -2074,7 +2209,7 @@ export class Renderer {
   if(!this.bloom)return;
   const g=this.gl,b=this.bloom;
   for(const t of [b.scene,b.ping,b.pong])if(t){g.deleteFramebuffer(t.fbo);g.deleteTexture(t.tex);if(t.rb)g.deleteRenderbuffer(t.rb);}
-  for(const p of [b.bright,b.blur,b.composite])if(p)g.deleteProgram(p.p);
+  for(const p of [b.bright,b.blur,b.composite])if(p&&!Object.values(this._bloomProgramBundle??{}).includes(p))g.deleteProgram(p.p);
   this.bloom=null;
  }
  _meshDraw(m,wire=false){
@@ -2089,6 +2224,24 @@ export class Renderer {
   * CPU timing measures command submission, not GPU completion.
   */
  render(frame,options={}){
+  // Some direct validation callers borrow this method without constructing
+  // a Renderer. Preserve their validation-only entry point.
+  if(!Number.isInteger(this._meshEpoch))return Renderer.prototype._renderScoped.call(this,frame,options);
+  // One epoch for the full frame, including recursive water reflection and
+  // transmission, aerial capture and the experimental receiver fallback.
+  const outer=this._meshRenderDepth++===0;
+  if(outer){this._meshEpoch++;this._meshFrameUpload={meshes:0,bytes:0};}
+  let result,success=false;
+  try{result=this._renderScoped(frame,options);success=true;return result;}
+  finally{
+   this._meshRenderDepth--;
+   if(outer){
+    try{const cache=this._pruneMeshFrame(success);if(success)result.meshCache=cache;}
+    finally{this._meshFrameUpload=null;}
+   }
+  }
+ }
+ _renderScoped(frame,options={}){
   const finitePreview=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   if(finitePreview)return this._renderFrame(finitePreview.frame,options,null,finitePreview);
   extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
@@ -2446,11 +2599,13 @@ export class Renderer {
  }
  /** Clear GPU geometry resources when replacing a complete film. */
  clearMeshes(){
-  const g=this.gl;for(const m of this.resources){g.deleteVertexArray(m.vao);for(const b of [m.vb,m.nb,m.ib,m.gb,m.wire])if(b)g.deleteBuffer(b);}
+  for(const m of this.resources)this._deleteMesh(m);
   this.resources.clear();this.cache=new WeakMap();this.diagnosticFrame=0;this.lastGlCheckTime=0;this.releaseInspectionReceiver();
  }
  dispose(){
-  const g=this.gl;this._disposeBloom();this._disposeWaterColor();this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
+  if(this._disposed)return;this._disposed=true;this._programAbort?.abort();
+  const g=this.gl;this._disposeBloom();this._disposeWaterColor();
+  for(const p of [this._waterPresentProgram,...Object.values(this._bloomProgramBundle??{})])if(p)g.deleteProgram(p.p);this._waterPresentProgram=null;this._bloomProgramBundle=null;this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])if(p)g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
   g.deleteVertexArray(this.skyVAO);if(this.captureFBO)g.deleteFramebuffer(this.captureFBO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.poolOpaqueTexture)g.deleteTexture(this.poolOpaqueTexture);if(this.planarTexture)g.deleteTexture(this.planarTexture);if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);if(this.transmissionTexture)g.deleteTexture(this.transmissionTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);if(this.submergedShadowFBO)g.deleteFramebuffer(this.submergedShadowFBO);if(this.submergedShadowTexture)g.deleteTexture(this.submergedShadowTexture);
  }
 }

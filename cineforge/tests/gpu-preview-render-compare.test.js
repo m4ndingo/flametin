@@ -15,7 +15,7 @@ test('real GPU entry P/B compares exact matched preview with final, no capture u
  const elements=new Map();const el=id=>{if(!elements.has(id))elements.set(id,new Elem(id));return elements.get(id)};
  for(const m of html.matchAll(/\bid="([^"]+)"/g))el(m[1]);
  for(const m of html.matchAll(/<select\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)){const match=m[2].match(/<option\b[^>]*value="([^"]+)"[^>]*selected/)||m[2].match(/<option\b[^>]*value="([^"]+)"/);if(match)el(m[1]).value=match[1];}
- const layout=new Elem(),viewport=new Elem();globalThis.location={search:'?film=kinema&t=4'};
+ const layout=new Elem(),viewport=new Elem();globalThis.location={search:'?film=kinema&t=4&preview=raster'};
  globalThis.document={body:new Elem(),getElementById:id=>{const x=elements.get(id);assert.ok(x,'missing HTML id '+id);return x},querySelector:s=>s==='.gpu-layout'?layout:viewport,addEventListener(){},createElement:()=>new Elem()};
  globalThis.window={addEventListener(){}};globalThis.cancelAnimationFrame=()=>{};globalThis.requestAnimationFrame=()=>0;
  Object.defineProperty(globalThis,'navigator',{value:{gpu:{}},configurable:true});

@@ -95,6 +95,29 @@ export function createProjectCatalog() {
     const direct=studies.find(e=>e.id===id),ex=studies.flatMap(e=>Array.isArray(e.experiments)?e.experiments:[]).find(e=>e?.filmId===id);
     const pick=direct??ex;return framingResolution(pick?.width,pick?.height);
   }
+  // Resolve only manifest metadata. No dynamic module import or frame evaluation.
+  // Explicit module URLs whose project is not known remain unresolved until
+  // the user requests loading, rather than silently presenting another scene.
+  function describeQuery(params,{defaultTime=0}={}) {
+    let requestedModule=params.get('module');const requested=params.get('film');
+    const entry=studies.find(e=>e.id===requested);
+    if(requestedModule&&entry&&validModuleName(requestedModule)&&Array.isArray(entry.previousModules)&&entry.previousModules.includes(requestedModule))requestedModule=entry.moduleName;
+    let film=project(requested),warning=null,unresolved=false;
+    const requiresModule=!!requestedModule&&(!requested||!film||sources.get(requested)!==requestedModule);
+    if(!film&&requestedModule&&!requested){
+      const matches=projects.filter(f=>sources.get(f.id)===requestedModule);
+      if(matches.length===1)film=matches[0];
+    }
+    if(!film&&requestedModule){
+      const rawTime=Number(params.get('t'));
+      film={id:requested||requestedModule,title:requested||requestedModule,duration:Math.max(1,Number.isFinite(rawTime)?rawTime:0),fps:24,lazy:true};unresolved=true;
+    }
+    if(!film&&!params.has('film')&&!params.has('module'))film=project(locals.at(-1)?.id);
+    if(!film){film=films[0];if(requested)warning='El proyecto solicitado no existe. Se cargará el proyecto inicial.';}
+    if(!film)throw Error('No hay proyectos en el catálogo.');
+    const fallback=locals.find(e=>e.id===film.id)?.time??(typeof defaultTime==='function'?defaultTime(film):defaultTime);
+    return {film,time:normalizeProjectTime(params.get('t'),film,fallback),warning,moduleName:sources.get(film.id)??requestedModule,resolution:normalizeProjectResolution(params.get('w'),params.get('h'))??preferredResolution(film.id),requiresModule,unresolved,requestedModule};
+  }
   async function fromQuery(params,{defaultTime=0}={}) {
     let moduleName=params.get('module');const requested=params.get('film');let warning=null,extra=[];
     // Explicit, manifest-listed previous official modules on current mutable
@@ -132,5 +155,5 @@ export function createProjectCatalog() {
     const r=normalizeProjectResolution(resolution?.[0],resolution?.[1]);if(r){params.set('w',String(r[0]));params.set('h',String(r[1]));}
     return releasePageUrl(path,params);
   }
-  return {films,projects,studies,locals,isLocal:id=>localIds.has(id),localProject:id=>locals.find(e=>e.id===id),isStudy:id=>studyIds.has(id),preferredResolution,find,project,ensure,register,loadModule,fromQuery,link,moduleFor:id=>sources.get(id)};
+  return {films,projects,studies,locals,isLocal:id=>localIds.has(id),localProject:id=>locals.find(e=>e.id===id),isStudy:id=>studyIds.has(id),preferredResolution,find,project,ensure,register,loadModule,fromQuery,describeQuery,link,moduleFor:id=>sources.get(id)};
 }
