@@ -13,12 +13,8 @@ struct ExtLighting {
   lights: array<ExtLight, 16>,
 }
 fn extSpotFactor(light: ExtLight, surfaceToLight: vec3f) -> f32 {
-  let cosOuter = light.spotDirOuter.w;
-  if (cosOuter <= -1.5) { return 1.0; }
-  let cosTheta = dot(-surfaceToLight, light.spotDirOuter.xyz);
-  let cosInner = light.colorInner.w;
-  let t = clamp((cosTheta - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
-  return t * t * (3.0 - 2.0 * t);
+  if (light.spotDirOuter.w <= -1.5) { return 1.0; }
+  return smoothstep(light.spotDirOuter.w,light.colorInner.w,dot(-surfaceToLight,light.spotDirOuter.xyz));
 }
 fn extPointWeight(light: ExtLight, q: vec3f) -> f32 {
   let delta = light.positionPower.xyz - q;
@@ -34,20 +30,15 @@ fn extPointDirect(light: ExtLight, q: vec3f, n: vec3f, gn: vec3f, v: vec3f, base
   let delta = light.positionPower.xyz - q;
   let d2 = dot(delta, delta);
   if (d2 < 1e-10 || light.positionPower.w <= 0.0) { return vec3f(0); }
-  let dist = sqrt(d2); let l = delta / dist;
-  let spot = extSpotFactor(light, l);
-  if (spot <= 0.0) { return vec3f(0); }
-  let ni = dot(n, l); let gi = dot(gn, l);
-  let strength = light.colorInner.xyz * (light.positionPower.w * spot / max(d2, .0625));
-  if (kind == 12u && ni < 0.0 && gi < 0.0) {
-    if (intersect(rayOffset(q, -gn), l, max(.0001, dist - .018), true, source).index != MISS) { return vec3f(0); }
-    return leafTransmit(base) * .24 * (-ni) / PI * strength;
-  }
-  if (ni <= 0.0 || gi <= 0.0) { return vec3f(0); }
-  if (intersect(rayOffset(q, gn), l, max(.0001, dist - .018), true, source).index != MISS) { return vec3f(0); }
-  if (kind == 13u || kind == 42u || kind == 43u) { return brdf(n, v, l, vec3f(.0204), 1.0, a) * ni * strength; }
-  let leafReflect = select(1.0, .76, kind == 12u);
-  return brushedMaterialBrdf(n, v, l, base, metal, a, kind, brush) * ni * strength * leafReflect;
+  let l = delta * inverseSqrt(d2); let ni=dot(n,l);
+  let profile = extSpotFactor(light, l);
+  if (profile <= 0.0 || ni <= 0.0 || dot(gn,l) <= 0.0) { return vec3f(0); }
+  // Exact finite offset-to-source visibility. The host excludes transmission/material ABI12.
+  let origin=rayOffset(q,gn);let z=light.positionPower.xyz-origin;let len=length(z);
+  let eps=max(0.000002,len*0.000002);
+  if(len<=eps||intersect(origin,z/len,len-eps,true,source).index!=MISS){return vec3f(0);}
+  let strength=light.colorInner.xyz*(light.positionPower.w*profile/max(d2,.0625));
+  return brushedMaterialBrdf(n,v,l,base,metal,a,kind,brush)*ni*strength;
 }
 fn extPointLights(q: vec3f, n: vec3f, gn: vec3f, v: vec3f, base: vec3f, metal: f32, a: f32, kind: u32, source: u32, bounce: u32, s: ptr<function,u32>, brush: BrushFrame) -> vec3f {
   let count = min(extLight.header.x, 16u);
@@ -69,7 +60,7 @@ fn extPointLights(q: vec3f, n: vec3f, gn: vec3f, v: vec3f, base: vec3f, metal: f
     cumulative += w;
     if (w > 0.0 && pick < cumulative) { break; }
   }
-  if (chosenWeight <= 1e-8) { return vec3f(0); }
+  if (chosenWeight <= 0.0) { return vec3f(0); }
   return extPointDirect(extLight.lights[chosen], q, n, gn, v, base, metal, a, kind, source, brush) * (total / chosenWeight);
 }
 fn hgPhase(cosTheta: f32, g: f32) -> f32 {
@@ -150,7 +141,7 @@ fn extVolumetricSegment(o: vec3f, d: vec3f, distLimit: f32, s: ptr<function,u32>
             let dist = length(delta);
             let lDir = delta / max(dist, 1e-5);
             let spot = extSpotFactor(lt, lDir);
-            if (spot > 0.0 && intersect(q, lDir, max(0.01, dist - 0.04), true, MISS).index == MISS) {
+            if (spot > 0.0 && dist>max(0.000002,dist*0.000002) && intersect(q, lDir, dist-max(0.000002,dist*0.000002), true, MISS).index == MISS) {
               let lPhase = hgPhase(dot(d, lDir), g * 0.85);
               let pdf = chosenW / totalW;
               let contrib = lt.colorInner.xyz * (lt.positionPower.w * spot * lPhase / max(dist * dist, 0.35)) / max(pdf, 1e-4);

@@ -1,5 +1,6 @@
 import {createProjectCatalog} from '../src/project-catalog.js';
 import {rasterPointLights} from '../src/renderer.js';
+import {extendedLightingRoute} from '../src/extended-lighting.js';
 import {cloudUniforms} from '../src/clouds.js';
 import {vacuumUniforms} from '../src/vacuum.js';
 import {planarReflectionForFrame} from '../src/planar-reflection.js';
@@ -41,7 +42,9 @@ function register(mesh){
  return i;
 }
 for(let n=0;n<+count;n++){
- const f=film.frame(+start+n/+fps),camera=f.camera,eye=camera.eye,target=camera.target,light=norm(f.sun.direction);
+ const f=film.frame(+start+n/+fps);
+ if(extendedLightingRoute(f))throw Error('Extended lighting/shaft approximation: legacy native P exporter cannot render this route; use browser WebGL2 preview');
+ const camera=f.camera,eye=camera.eye,target=camera.target,light=norm(f.sun.direction);
  const forward=norm(sub(target,eye)),upRef=Math.abs(forward[1])>.98?[0,0,1]:[0,1,0],right=norm(cross(forward,upRef)),up=norm(cross(right,forward));
  const fov=camera.fov*Math.PI/180,vp=mat4Multiply(mat4Perspective(fov,+aspect,camera.near??.05,camera.far??400),mat4LookAt(eye,target,upRef));
  let rad=8;const center=f.shadowTarget??target;

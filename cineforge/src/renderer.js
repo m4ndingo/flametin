@@ -18,7 +18,7 @@ import {clearcoatFrameEnabled,clearcoatRasterSources,validateClearcoat} from './
 import {energySubstrateFrameEnabled,energySubstrateRasterSources,validateEnergySubstrate} from './pbr-substrate-energy.js';
 import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {physicalAtmosphereRasterSources,rasterAtmosphereUniforms} from './raster-physical-atmosphere.js';
-import {MAX_EXTENDED_LIGHTS,normalizeSpotLight,volumetricFogUniforms,extendedLightingFrameEnabled} from './extended-lighting.js';
+import {LEGACY_POINT_LIGHT_SLOTS,normalizeExtendedLights,volumetricFogUniforms,extendedLightingRequested,extendedLightingRoute} from './extended-lighting.js';
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -1647,19 +1647,11 @@ const srgb=(c,def=[.5,.5,.5])=>{
 export function rasterPointLights(lights){
  const result=[];
  if(!Array.isArray(lights))return result;
- for(const light of lights.slice(0,MAX_EXTENDED_LIGHTS)){
+ if(extendedLightingRequested({lights}))return normalizeExtendedLights(lights);
+ for(const light of lights.slice(0,LEGACY_POINT_LIGHT_SLOTS)){
   const position=light?.position,color=srgb(light?.color,[1,1,1]),intensity=light?.intensity;
   if(!position||position.length!==3||!Array.from(position).every(Number.isFinite)||!Array.from(color).every(Number.isFinite)||!Number.isFinite(intensity)||intensity<0)continue;
-  const entry={position:Array.from(position),color:Array.from(color,c=>Math.max(0,Math.min(1,c))),intensity};
-  if(light.direction!==undefined&&light.direction!==null){
-   try{
-    const spot=normalizeSpotLight(light);
-    entry.direction=spot.direction;
-    entry.cosInner=spot.cosInner;
-    entry.cosOuter=spot.cosOuter;
-   }catch{continue;}
-  }
-  result.push(entry);
+  result.push({position:Array.from(position),color:Array.from(color,c=>Math.max(0,Math.min(1,c))),intensity});
  }
  return result;
 }
@@ -1776,7 +1768,7 @@ export class Renderer {
   }
   if((viewUnderwater||uCameraMedium==2)&&submerged){`
    );
-   try{this.extendedLightingProgram=makeProgram(this.gl,VERTEX,frag);}
+   try{this.extendedLightingProgram=makeInspectionProgram(this.gl,VERTEX,frag);}
    catch(error){throw Error('Extended lighting/volumetric P: '+(error?.message??error));}
   }
   return this.extendedLightingProgram;
@@ -2096,6 +2088,7 @@ export class Renderer {
   * CPU timing measures command submission, not GPU completion.
   */
  render(frame,options={}){
+  extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   if(options.inspectionReceiver===true&&atmosphereFrameEnabled(frame))throw Error('Physical atmosphere unavailable in water/inspection receiver');
   if(options.inspectionReceiver===true&&energySubstrateFrameEnabled(frame))throw Error('Experimental paired-Fresnel substrate unavailable in water/inspection receiver');
   if(options.inspectionReceiver===true&&clearcoatFrameEnabled(frame))throw Error('Experimental clearcoat unavailable in water/inspection receiver');
@@ -2127,6 +2120,9 @@ export class Renderer {
  }
  _renderFrame(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={},inspection=null){
   const start=performance.now(),g=this.gl;
+  const lightsRoute=extendedLightingRoute(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
+  const extLighting=lightsRoute!==null;
+  const extProgram=extLighting?this._ensureExtendedLightingProgram():null;
   const substrate=energySubstrateFrameEnabled(frame),clearcoat=clearcoatFrameEnabled(frame),atmosphere=atmosphereFrameEnabled(frame)?packAtmosphere(frame):null;
   if(atmosphere&&(inspection||_reflectionPass||_transmissionPass||substrate||clearcoat))throw Error('Physical atmosphere only for ordinary dry opaque preview');
   if(substrate&&(inspection||_reflectionPass||_transmissionPass))throw Error('Experimental paired-Fresnel substrate only for ordinary dry opaque preview');
@@ -2160,8 +2156,8 @@ export class Renderer {
   }
   const snellActive=!!(snellTransmission||transmission?.projection==='planar-snell'),snellShaders=snellActive?this._ensureSnellShaders():null;
   const atmospherePrograms=atmosphere?this._ensureAtmospherePrograms():null;
-  const extLighting=!atmosphere&&!substrate&&!clearcoat&&!inspection&&!snellActive&&extendedLightingFrameEnabled(frame);
-  const colorProgram=atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extLighting?this._ensureExtendedLightingProgram():this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
+  if(extLighting&&(atmosphere||substrate||clearcoat||inspection||snellActive))throw Error("Extended lighting exclusive P route");
+  const colorProgram=atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
   const firstFrame=this.diagnosticFrame===0,checkDue=firstFrame||start-this.lastGlCheckTime>=2000||this.diagnosticFrame%120===0;
   quality=String(quality).toLowerCase();
   const draft=['draft','borrador','low'].includes(quality),cine=['cine','cinema','high','export'].includes(quality);
@@ -2232,6 +2228,7 @@ export class Renderer {
   }
   const bloomState=(bloom.intensity>0||transparentDraws.length>0)&&!directWater&&!draws.some(d=>isClearWater(d.o.material?.kind))?this._ensureBloom(this.canvas.width,this.canvas.height):null;
   const hdrPass=bloomState?1:0;this.stats.hdrEnabled=!!bloomState;this.stats.bloomEnabled=!!bloomState&&bloom.intensity>0;this.stats.bloomRequested=bloom.intensity>0;
+  if(env?.bloom?.kernel==='gaussian'&&Math.fround(bloom.intensity)>0)this.stats.bloomKernel=bloomState?'legacy-preview-approximation':'unavailable-preview';else delete this.stats.bloomKernel;
   // Explicit single-medium pool only: record real displaced water surface
   // coverage for incident transport. Multiple pool media retain fallback.
   const medium=pools.length===1?waterOpticalCoefficients(pools[0].o.material):null;
@@ -2279,8 +2276,7 @@ export class Renderer {
   this._u(p,'uLightingParity','i',env.rasterLightingMode==='physical-approx'?1:0);
   this._u(p,'uSunDiskTangent','f',vacuum.rgba[3]?Math.tan(vacuum.angularRadius):Number.isFinite(sun.angularRadius)?Math.tan(Math.max(0,Math.min(.6,sun.angularRadius))):0);this._u(p,'uShadowDepthToUv','f',(rad*5-.1)/Math.max(1e-5,rad*2));
   this._u(p,'uFogParity','i',env.rasterFogMode==='physical-approx'?1:0);this._u(p,'uPointParity','i',env.rasterPointMode==='physical-approx'?1:0);
-  const localLights=rasterPointLights(frame.lights);
-  const activeLights=extLighting?localLights:localLights.slice(0,8);
+  const activeLights=lightsRoute??rasterPointLights(frame.lights);
   this._u(p,'uPointCount','i',activeLights.length);
   if(activeLights.length){
    this._u(p,'uPointPosition[0]','v',new Float32Array(activeLights.flatMap(l=>l.position)));
@@ -2300,7 +2296,7 @@ export class Renderer {
    this._u(p,'uVolumetricFlags','i',volFlags);
   }
   this.stats.localLights=activeLights.length;
-  if(extLighting)this.stats.extendedLighting=true;
+  if(extLighting){this.stats.extendedLighting=true;this.stats.extendedLightingLocalShadows=false;this.stats.experimentalShaftApproximation=volumetricFogUniforms(env).enabled;}
   g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,this.shadowTexture);
   this._u(p,'uShadow','i',0);this._u(p,'uOpaqueScene','i',0);this._u(p,'uPlanarScene','i',0);this._u(p,'uOpaqueDepth','i',0);this._u(p,'uDepthAvailable','i',0);this._u(p,'uPlanarEnabled','i',0);this._u(p,'uReflectPass','i',_reflectionPass?(_reflectionPass.clipSide??1):0);this._u(p,'uReflectClipY','f',_reflectionPass?.level??0);if(snellActive){this._u(p,'uSnellReceiver','i',snellTransmission?1:0);this._u(p,'uTransmissionLevel','f',snellTransmission?.level??0);this._u(p,'uSnellProjection','i',0);}this._u(p,'uShadowEnabled','i',this.shadowFBO?1:0);this._u(p,'uPCF','i',draft?0:cine?2:1);this._u(p,'uWire','i',0);
   const aoEnabled=ao.strength>0&&waterDepthAvailable;

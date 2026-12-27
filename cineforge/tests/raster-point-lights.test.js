@@ -5,9 +5,10 @@ test('point-light bridge packs no-light defaults, authored sRGB vectors, spots a
  assert.deepEqual(rasterPointLights(undefined),[]);
  assert.deepEqual(rasterPointLights([]),[]);
  const light={position:[1,2,3],color:[.2,.3,.4],intensity:12};
- const inputs=Array.from({length:18},(_,i)=>({...light,position:[i,2,3]}));
+ assert.throws(()=>rasterPointLights(Array(17).fill(light)),/at most 16/);
+ const inputs=Array.from({length:16},(_,i)=>({...light,position:[i,2,3]}));
  const result=rasterPointLights(inputs);
- assert.equal(result.length,16);assert.deepEqual(result[0],{...light,position:[0,2,3]});assert.equal(result[15].position[0],15);
+ assert.equal(result.length,16);assert.deepEqual(result[0].position,[0,2,3]);assert.deepEqual(result[0].color,light.color);assert.equal(result[0].intensity,light.intensity);assert.equal(result[0].isSpot,false);assert.equal(result[15].position[0],15);
  result[0].position[0]=100;assert.equal(inputs[0].position[0],0);
  assert.deepEqual(rasterPointLights([{...light,intensity:-1},{...light,position:[NaN,2,3]},{...light,color:'#ff0000'}]),[{...light,color:[1,0,0]}]);
  const spot=rasterPointLights([{...light,direction:[0,-2,0],innerAngle:.2,outerAngle:.5}]);

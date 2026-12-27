@@ -12,6 +12,7 @@
  * All new indices remain in the renderer's existing triangle/material/BVH ABI.
  */
 import {buildGpuScene,GPU_TRIANGLE_FLOATS as TF,GPU_NODE_BYTES as NB,GPU_MATERIAL_FLOATS as MF} from './gpu-scene.js';
+import {extendedLightingRoute} from './extended-lighting.js';
 const MAX=1_000_000;
 const now=()=>performance.now();
 const visible=o=>!!(o&&o.mesh&&o.visible!==false);
@@ -66,6 +67,7 @@ export function prepareGpuAnimation(input){
     if(!Number.isInteger(index)||index<0||index>=count)throw RangeError('GPU animation frame index outside plan');
     const f=frames?frames[index]:film.frame(start+index/fps);
     if(!f||!Array.isArray(f.objects))throw Error('GPU animation frame lacks objects');
+    extendedLightingRoute(f);
     return f;
   }
   const first=frame(0),slots=first.objects.length;
@@ -74,6 +76,7 @@ export function prepareGpuAnimation(input){
   let scanReason='',maxFull=0;
   for(let i=0;i<count;i++){
     const f=i===0?first:frame(i);
+    if(extendedLightingRoute(f)){scanReason='Extended lighting requires full per-frame packing';break;}
     if(f.objects.some(o=>visible(o)&&o.material?.energySubstrate==='paired-fresnel'))throw Error('Paired-Fresnel experimental ABI requires full per-frame packing; optimized animation unavailable');
     if(f.objects.some(o=>visible(o)&&o.material?.clearcoat>0))throw Error('Clearcoat experimental ABI requires full per-frame packing; optimized animation unavailable');
     if(f.objects.length!==slots){scanReason='Object slot count changed across timeline';break;}
@@ -113,6 +116,7 @@ export function prepareGpuAnimation(input){
       nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs};
   }
   function validStatic(f){
+    if(extendedLightingRoute(f))return false;
     if(f.objects.length!==slots)return false;
     for(const j of staticSlots){const o=f.objects[j],m=visible(o)?o.mesh:null;
       if(m!==immutable[j].mesh||signature(o)!==immutable[j].sig)return false;}

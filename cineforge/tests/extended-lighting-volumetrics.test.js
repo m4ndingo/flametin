@@ -51,7 +51,7 @@ test('16-light and spotlight packing keeps 448-byte legacy Params ABI intact', (
   assert.equal(extendedLightingFrameEnabled(extended), true);
   const pExt = packGpuParams(extended, 640, 360, 1);
   assert.equal(pExt.f32.byteLength, 448);
-  assert.equal(pExt.u32[44], 16);
+  assert.equal(pExt.u32[44], 8);
   assert.ok(pExt.lightingF32 instanceof Float32Array);
   assert.equal(pExt.lightingF32.byteLength, EXTENDED_LIGHTING_UNIFORM_BYTES);
   const u = new Uint32Array(pExt.lightingF32.buffer);
@@ -75,6 +75,7 @@ test('volumetricFogUniforms validates opt-in controls and packs cleanly', () => 
   assert.ok(Math.abs(on.anisotropy - 0.7) < 1e-6);
 
   const f = baseFrame();
+  f.environment.fogDensity=0;
   f.environment.volumetricFog = { density: 0.03, scattering: 1.2, steps: 12, sunShafts: true, localShafts: true };
   assert.equal(extendedLightingFrameEnabled(f), true);
   const packed = packExtendedLighting(f);
@@ -82,6 +83,8 @@ test('volumetricFogUniforms validates opt-in controls and packs cleanly', () => 
   assert.equal(u[1], 12);
   assert.equal(u[2], 3);
   assert.ok(Math.abs(packed[4] - 0.03) < 1e-6);
+  assert.throws(()=>packExtendedLighting({...f,environment:{...f.environment,fogDensity:.01}}),/fogDensity:0/);
+  assert.throws(()=>packExtendedLighting({...f,lights:Array.from({length:9},()=>({position:[0,1,0],color:[1,1,1],intensity:1}))}),/separate/);
 
   assert.throws(() => volumetricFogUniforms({ volumetricFog: { density: -1 } }), /volumetricFog/i);
   assert.throws(() => volumetricFogUniforms({ volumetricFog: { steps: 99 } }), /volumetricFog/i);
@@ -95,6 +98,7 @@ test('extendedLightingTraceWGSL transforms all four base WGSL kernels with prope
     assert.ok(wgsl.includes(`@group(0) ${expectedSlot} var<uniform> extLight: ExtLighting;`));
     assert.ok(wgsl.includes('extPointLights('));
     assert.ok(wgsl.includes('extVolumetricSegment('));
+    assert.ok(wgsl.includes('intersect(origin,z/len,len-eps,true,source)'));
   }
 });
 

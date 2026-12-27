@@ -72,11 +72,11 @@ export interface PointLight {
   color: Vec3;
   /** Nonnegative intensity in engine-relative units. */
   intensity: number;
-  /** Optional spotlight beam direction (from light toward target). Omit for omnidirectional point light. */
+  /** Optional spotlight beam direction (light→target). Explicit spot requires all three cone fields. Omit all for omni. */
   direction?: Vec3;
-  /** Optional inner spotlight cone half-angle in radians (full intensity inside). Requires direction. */
+  /** Inner cone half-angle in radians, full intensity inside. Required with direction and outerAngle. */
   innerAngle?: number;
-  /** Optional outer spotlight cone half-angle in radians (smooth Hermite falloff to zero). Requires direction. */
+  /** Outer cone half-angle in radians, smooth falloff. Required with direction and innerAngle; strict f32 cosine gap. */
   outerAngle?: number;
 }
 export interface VolumetricFogOptions {
@@ -124,9 +124,9 @@ export interface Environment {
   exposure?: number;
   /** Optional optical/display response; 0 preserves the legacy grade. */
   toneMap?: {shadows?:number;highlights?:number};
-  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. */
-  bloom?: number | {intensity?:number;threshold?:number;radius?:number};
-  /** Optional single-scattering volumetric fog & light shafts (shadowed sun/moon + local/spot cones). */
+  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. Gaussian is an explicit ordinary WebGPU R opt-in; P retains its prior approximate preview. Cannot coactivate with extended lights or standalone shaft approximation. */
+  bloom?: number | {intensity?:number;threshold?:number;radius?:number;kernel?:'legacy'|'gaussian'};
+  /** Experimental standalone artistic shaft approximation, <=8 omnidirectional lights, fogDensity:0. No combination with spot cones, >8 lights, active bloom, special materials or optics. */
   volumetricFog?: boolean | VolumetricFogOptions;
   /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
   reconstructionDetail?: number;
@@ -321,6 +321,7 @@ export function keyframes<T extends number | number[]>(
 export const MAX_POINT_LIGHTS: 16;
 export function validatePointLights<T extends readonly PointLight[]>(lights:T):T;
 export const EXTENDED_LIGHTING_UNIFORM_BYTES: 816;
+export function normalizeSpotLight(light:PointLight):{isSpot:boolean;direction:number[];cosInner:number;cosOuter:number};
 export function volumetricFogUniforms(environment?: Partial<Environment>): Required<VolumetricFogOptions>;
 export function extendedLightingFrameEnabled(frame: Partial<Frame>): boolean;
 export function packExtendedLighting(frame: Partial<Frame>): Float32Array;
