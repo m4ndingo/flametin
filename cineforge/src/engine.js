@@ -1,5 +1,6 @@
 import * as geometry from './geometry.js';
 export {geometry};
+export {bevelMesh,bevelMeshAudit,extrudeProfile,grillePanel,grillePanelAudit} from './modeling.js';
 export {appendLeaf,leafMesh,appendFernFrond} from './organic-geometry.js';
 export {iceCaveShell,iceStalactite} from './ice-geometry.js';
 export {sculptNoise3,createMultiscaleField,scatterSculptFeatures,sculptMesh,implicitSurface} from './multiscale-geometry.js';
@@ -121,3 +122,7 @@ export {createSmoothBalanceCockMesh} from './watch-balance-cock-v2.js';
 export {bakeCoupledFloatingSphere,sphericalCapVolume} from './coupled-water.js';
 export {createSphereWaterContact,radialWaterBoundary,buildSphereContactWaterMesh} from './water-contact.js';
 export {createSplashSystem,signedMeshVolume} from './fluid-splash.js';
+
+export {recedingPassageBoxes} from './receding-passage.js';
+
+export {earthAtmosphere,atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';

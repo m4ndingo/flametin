@@ -4,6 +4,7 @@
  * shoreDistance(x,z) is signed metric, water positive and dry land negative.
  */
 import {mesh} from './geometry.js';
+import {createCoastalShoaling} from './coastal-shoaling.js';
 const TAU=Math.PI*2,G=9.81,clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const smooth=(a,b,x)=>{const u=clamp((x-a)/(b-a),0,1);return u*u*(3-2*u)};
 const norm=(x,y,z)=>{const d=Math.hypot(x,y,z)||1;return[x/d,y/d,z/d]};
@@ -36,7 +37,9 @@ function lodFilter(q,lo,hi,step,kAxis,lambda){
 function fadeAxis(q,lo,hi,width){if(q>=lo&&q<=hi)return[1,0];const side=q<lo?-1:1,d=side<0?lo-q:q-hi,u=clamp(d/width,0,1);return[1-u*u*(3-2*u),-side*6*u*(1-u)/width];}
 const areaXZ=(a,b,c)=>.5*Math.abs((b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]));
 export function createStormOcean(options={}){
- const {id='lumen-ocean',bounds={x:[-65,20],z:[-60,28]},level=0,seed=1829,quality='high',segments,shoreDistance=null,waterMaterial=DEFAULT_WATER,foamMaterial=DEFAULT_FOAM,horizon={x:[-2200,2200],z:[-3000,160],fade:35},landMargin=.60,foamOffset=.008,whitecapThreshold=.38,coastalThreshold=.34,windDirection=.78,waveStrength=1}=options;
+ const {id='lumen-ocean',bounds={x:[-65,20],z:[-60,28]},level=0,seed=1829,quality='high',segments,shoreDistance=null,waterMaterial=DEFAULT_WATER,foamMaterial=DEFAULT_FOAM,horizon={x:[-2200,2200],z:[-3000,160],fade:35},landMargin=.60,foamOffset=.008,whitecapThreshold=.38,coastalThreshold=.34,windDirection=.78,waveStrength=1,coastalShoaling=null}=options;
+ const shoaling=coastalShoaling===null?null:createCoastalShoaling(coastalShoaling);
+ if(shoaling&&shoreDistance===null)throw RangeError('coastal shoaling requires signed shoreline');
  if(typeof id!=='string'||!id||!validPair(bounds.x)||!validPair(bounds.z)||!Number.isFinite(level)||!Number.isInteger(seed)||!['low','high'].includes(quality)||shoreDistance!==null&&typeof shoreDistance!=='function'||!Number.isFinite(landMargin)||landMargin<0||!Number.isFinite(foamOffset)||foamOffset<=0||foamOffset>.05||![whitecapThreshold,coastalThreshold].every(x=>Number.isFinite(x)&&x>=0&&x<=1)||!Number.isFinite(windDirection)||!Number.isFinite(waveStrength)||waveStrength<.15||waveStrength>1.8)throw RangeError('storm ocean settings');
  const seg=segments??(quality==='high'?[152,158]:[94,98]);if(!Array.isArray(seg)||seg.length!==2||!seg.every(x=>Number.isInteger(x)&&x>=12&&x<=256))throw RangeError('storm ocean segments');
  if(horizon!==false&&(!validPair(horizon.x)||!validPair(horizon.z)||horizon.x[0]>bounds.x[0]||horizon.x[1]<bounds.x[1]||horizon.z[0]>bounds.z[0]||horizon.z[1]<bounds.z[1]||!Number.isFinite(horizon.fade??35)||(horizon.fade??35)<4||!['flat','swell-lod'].includes(horizon.profile??'flat')))throw RangeError('storm ocean horizon');
@@ -55,7 +58,11 @@ export function createStormOcean(options={}){
  const near=(x,z)=>x>=x0&&x<=x1&&z>=z0&&z<=z1;
  function distance(x,z){if(!shoreDistance)return Infinity;if(x<x0-4||x>x1+4||z<z0-4||z>z1+4)return Infinity;const d=shoreDistance(x,z);if(!Number.isFinite(d))throw RangeError('shoreDistance must be finite');return d;}
  function shoreScale(d){if(!Number.isFinite(d))return 1;return smooth(-.75,.65,d)*(1+.20*smooth(.20,.95,d)*(1-smooth(.5,7,d)));}
- function shoreInfo(x,z){const d=distance(x,z),s=shoreScale(d);if(!Number.isFinite(d)||d>7.2||d< -1.0)return{d,s,dx:0,dz:0};const h=.13;return{d,s,dx:(shoreScale(distance(x+h,z))-shoreScale(distance(x-h,z)))/(2*h),dz:(shoreScale(distance(x,z+h))-shoreScale(distance(x,z-h)))/(2*h)};}
+ function shoreInfo(x,z){const d=distance(x,z),s=shoreScale(d),h=.13;
+  const local=shoaling&&shoaling.support(d)?{ddx:(distance(x+h,z)-distance(x-h,z))/(2*h),ddz:(distance(x,z+h)-distance(x,z-h))/(2*h)}:null;
+  if(!Number.isFinite(d)||d>7.2||d< -1.0)return{d,s,dx:0,dz:0,...local};
+  return{d,s,dx:(shoreScale(distance(x+h,z))-shoreScale(distance(x-h,z)))/(2*h),dz:(shoreScale(distance(x,z+h))-shoreScale(distance(x,z-h)))/(2*h),...local};
+ }
  const shore=Array.from({length:N},(_,i)=>shoreInfo(xs[i%nx],zs[Math.floor(i/nx)]));
  const indices=[];
  for(let j=0;j<nz-1;j++)for(let i=0;i<nx-1;i++){const a=j*nx+i,b=a+1,c=a+nx,d=c+1;
@@ -85,6 +92,8 @@ export function createStormOcean(options={}){
    }
    y+=si.s*fh;dx+=si.s*fx+si.dx*fh;dz+=si.s*fz+si.dz*fh;curv-=si.s*fl+2*(si.dx*fx+si.dz*fz);
   }
+  // Analytic local nearshore topography; outside band no arithmetic changes.
+  if(shoaling&&shoaling.support(si.d)){const v=shoaling.sample(si.d,z,t,si.ddx,si.ddz);y+=v.height;dx+=v.dx;dz+=v.dz;curv+=v.curvature;}
   return {height:level+y,normal:norm(-dx,1,-dz),slope:[dx,dz],crestCurvature:curv,shoreDistance:si.d};
  }
  function sample(x,z,t=0,{revision='refined'}={}){if(![x,z,t].every(Number.isFinite)||!['baseline','refined'].includes(revision))throw RangeError('storm sample');return field(x,z,t,revision,shoreInfo(x,z));}

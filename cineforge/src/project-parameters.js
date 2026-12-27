@@ -6,19 +6,20 @@ const vector=(id,label,min,max,step,description='')=>({id,label,type:'vector',mi
 const color=(id,label)=>({id,label,type:'color',default:[1,1,1],min:0,max:1,step:1/255,description:'Multiplicador RGB; blanco conserva el color original.'});
 export const PARAMETER_GROUPS = [
   {id:'lighting',label:'Iluminación',controls:[
+    range('exposure','Exposición',.1,4,.05,1,'Aclara u oscurece toda la imagen. Se aplica a preview y render.'),
+    range('lightContrast','Contraste luz / sombra',-2,2,.05,0,'Más contraste (derecha): reduce relleno ambiental en pasos de luz sin subir el sol. Menos contraste: abre sombras. Preview y render.'),
+    range('toneShadows','Recuperar sombras Δ',-1,1,.025,0,'Respuesta tonal de sombras sin alterar la luz; conserva negro absoluto.'),
+    range('toneHighlights','Proteger altas luces Δ',-1,1,.025,0,'Comprime brillo antes de saturar; conserva detalle de las zonas claras.'),
     range('sunIntensity','Intensidad solar',0,4,.05,1,'Factor sobre la intensidad original.'),
+    range('ambient','Luz ambiente',0,3,.05,1,'Factor sobre la iluminación ambiente, adicional al contraste.'),
     range('sunSpread','Apertura solar Δ°',-34,34,.25,0,'Radio angular de fuente direccional. Suaviza sombras y reflejos físicos; preview aproxima sombra e integración angular de luz; no visibilidad por muestra ni GI.'),
     range('sunAzimuth','Azimut solar Δ°',-180,180,1,0,'Gira el sol alrededor del eje vertical; positivo de +Z hacia +X.'),
     range('sunElevation','Altura solar Δ°',-80,80,1,0,'Eleva o baja el sol respecto al plano horizontal.'),
     vector('sunDirection','Dirección solar Δ XYZ',-2,2,.05,'Desplazamiento de la dirección original.'),
     color('sunTint','Tinte solar'),
-    range('ambient','Luz ambiente',0,3,.05,1,'Factor sobre la iluminación ambiente.'),
-    range('exposure','Exposición',.1,4,.05,1,'Factor de exposición.'),
     range('rasterParity','Calibración preview Δ',-1,1,1,0,'−1 legado · 0 valor del proyecto · +1 aproximación física. Solo cambia el preview, no el render.'),
   ]},
-  {id:'toneMap',label:'Rango dinámico · etalonaje',controls:[
-    range('toneShadows','Recuperación de sombras Δ',-1,1,.025,0,'Ajuste de respuesta en sombras, conserva negro absoluto y no altera iluminación.'),
-    range('toneHighlights','Compresión de altas luces Δ',-1,1,.025,0,'Ajuste de hombro de la curva; conserva detalle de brillo antes de saturar.'),
+  {id:'toneMap',label:'Reconstrucción física avanzada',controls:[
     range('reconstructionDetail','Detalle físico Δ',-1,1,.05,0,'Reconstrucción guiada por confianza; 0 conserva el ajuste original, afecta solo al filtrado del render físico.'),
   ]},
   {id:'localLights',label:'Luces locales',controls:[
@@ -210,9 +211,9 @@ export function applyProjectParameters(frame,state){
       return next;
     });
   }
-  if(['ambient','exposure','fogDensity','fogTint','skyTopTint','skyHorizonTint'].some(id=>modified(v,id))){
+  if(['ambient','lightContrast','exposure','fogDensity','fogTint','skyTopTint','skyHorizonTint'].some(id=>modified(v,id))){
     const e=frame.environment??{};const next={...e};
-    if(modified(v,'ambient'))next.ambient=nonneg((e.ambient??.38)*v.ambient);
+    if(modified(v,'ambient')||modified(v,'lightContrast'))next.ambient=nonneg((e.ambient??.38)*(v.ambient??1)*Math.pow(2,-(v.lightContrast??0)));
     if(modified(v,'exposure'))next.exposure=nonneg((e.exposure??1)*v.exposure);
     if(modified(v,'fogDensity'))next.fogDensity=nonneg((e.fogDensity??0)+v.fogDensity);
     if(modified(v,'fogTint'))next.fogColor=tint(e.fogColor??[.48,.42,.37],v.fogTint);

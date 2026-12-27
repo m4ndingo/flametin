@@ -1,13 +1,19 @@
 import { buildGpuScene } from './gpu-scene.js';
+import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
+import {atmosphereTraceWGSL} from './physical-atmosphere-wgsl.js';
+import {clearcoatFrameEnabled,clearcoatTraceWGSL} from './pbr-clearcoat-study.js';
+import {buildEnergySubstrateScene,energySubstrateFrameEnabled,energySubstrateTraceWGSL,ENERGY_SUBSTRATE_MODEL} from './pbr-substrate-energy.js';
 import {cloudUniforms} from './clouds.js';
 import {toneMapUniforms} from './tone-map.js';
 import {bloomUniforms} from './bloom.js';
 import {vacuumUniforms} from './vacuum.js';
 import {causticUniforms} from './caustics.js';
+import {clearWaterCamera,waterOpticalCoefficients} from './water-optics.js';
 import {validatePointLights,MAX_POINT_LIGHTS} from './engine.js';
 import { traceWGSL, traceCompatibilityWGSL, traceDirectionalCompatibilityWGSL, presentWGSL } from './webgpu-shaders.js';
-import {buildBvhEscapes,buildBvhDirectionalEscapes,chooseGpuTraversal,probePackedScene,probePixels,cameraProbeKey} from './gpu-compat.js';
+import {buildBvhEscapes,buildBvhDirectionalEscapes,chooseGpuTraversal,probePackedScene,probePixels,cameraProbeKey,compareFirstHitProbe} from './gpu-compat.js';
 import { vec3Normalize, vec3Cross, vec3Sub } from './math.js';
+import {GUIDED_CONTRACT,CAPABILITY,guidedTraceWGSL,makeGuidedPipelines,GuidedField,assertPackedGuided} from './guided-dome-runtime.js';
 
 const finite=(v,f)=>Number.isFinite(v)?v:f;
 const vec=(v,f)=>Array.isArray(v)||ArrayBuffer.isView(v)?[0,1,2].map(i=>finite(v[i],f[i])):f;
@@ -16,6 +22,9 @@ const srgb=x=>x<=.04045?x/12.92:Math.pow((x+.055)/1.055,2.4);
 const byteSize=n=>Math.max(32,Math.ceil(n/4)*4);
 const usage=()=>globalThis.GPUBufferUsage;
 export const GPU_DIAGNOSTIC_AUX_LAYERS=6;
+export class ShaderCompilationError extends Error {
+  constructor(message,route){super('Compilación WGSL ('+route+'): '+message);this.name='ShaderCompilationError';this.route=route;}
+}
 const now=()=>globalThis.performance?.now()??Date.now();
 const MOBILE_SCHEDULES=Object.freeze({safe:Object.freeze({tileSize:128,tileBatch:1,postTileBatch:1}),balanced:Object.freeze({tileSize:256,tileBatch:2,postTileBatch:2})});
 function* renderTiles(width,height,size=128){
@@ -32,13 +41,16 @@ export function packGpuParams(frame,width,height,nodeCount){
     const eye=vec(c.eye,[0,3,7]),target=vec(c.target,[0,0,0]);
     const f=vec3Normalize(vec3Sub(target,eye));
     if(!Math.hypot(...f))throw new Error('Camera eye and target must differ');
-    let r=vec3Normalize(vec3Cross(f,[0,1,0]));
+    let r=vec3Normalize(vec3Cross(f,c.freeInspection===true&&Math.abs(f[1])>.98?[0,0,1]:[0,1,0]));
     if(Math.hypot(...r)<0.001)r=vec3Normalize(vec3Cross(f,[0,0,1]));
     const up=vec3Cross(r,f);
     const vf=Math.tan(Math.max(1,Math.min(175,finite(c.fov,38)))*Math.PI/360);
     const sun=frame.sun??{},env=frame.environment??{};
     let d=vec3Normalize(vec(sun.direction,[0.3,1,0.2]));if(!Math.hypot(...d))d=[0,1,0];
-    set(0,eye,0);set(1,f,vf*width/height);set(2,r,0);set(3,up,vf);
+    // Exact viewing frustum for an explicit imported free pose, including
+    // low-resolution diagnostic/preview buffers whose integer ratio is rounded.
+    const inspectionAspect=c.freeInspection===true&&Number.isFinite(c.freeInspectionAspect)&&c.freeInspectionAspect>=1/2048&&c.freeInspectionAspect<=2048?c.freeInspectionAspect:null;
+    set(0,eye,0);set(1,f,inspectionAspect===null?vf*width/height:vf*inspectionAspect);set(2,r,0);set(3,up,vf);
     set(4,d,Math.max(0,finite(sun.intensity,1.2))*2.2);
     set(5,linear(vec(sun.color,[1,.86,.66])),0);
     set(6,linear(vec(env.skyTop,[.16,.27,.42])),0);
@@ -74,7 +86,22 @@ export function packGpuParams(frame,width,height,nodeCount){
     // Marker -1 is water caustics, +1 is vacuum; preserve the 448-byte ABI.
     const caustics=causticUniforms(env,frame.time);
     if(caustics.params[0]>0){p[87]=-1;p[95]=caustics.params[0];p[103]=caustics.params[1];p[111]=caustics.params[2];}
-    return {f32:p,u32:u,postF32};
+    // Existing 448B ABI: -2 initial clear-water medium, -3 with caustics.
+    // The unique matching R43 material supplies RGB coefficients on-device.
+    const cameraWater=clearWaterCamera(frame);
+    // Explicit free-inspection optical marker, same existing ABI. Keep
+    // authored media encodings exactly unchanged. Air origin is -8/-9,
+    // water origin -10/-11, exact split-level -6/-7 + 20-bit normal.
+    const freeClear=c.freeInspection===true&&!env.vacuum&&(frame.objects??[]).some(o=>o?.visible!==false&&o?.material?.kind==='water-clear-pool'&&waterOpticalCoefficients(o.material));
+    if(cameraWater){
+      if(cameraWater.waterline){
+        // 20 bits fit exactly at these magnitudes (below 8).
+        const quantize=v=>Math.round((Math.min(1,Math.max(-1,v))*.5+.5)*1023);
+        const packed=quantize(cameraWater.normal[0])+1024*quantize(cameraWater.normal[2]);
+        p[87]=-((freeClear?(caustics.params[0]>0?7:6):(caustics.params[0]>0?5:4))+packed/1048576);
+      }else p[87]=freeClear?(caustics.params[0]>0?-11:-10):(caustics.params[0]>0?-3:-2);
+    }else if(freeClear)p[87]=caustics.params[0]>0?-9:-8;
+    return {f32:p,u32:u,postF32,...(atmosphereFrameEnabled(frame)?{atmosphereF32:packAtmosphere(frame)}:{})};
   }
 
 /** Prefer a high-performance adapter, but allow the browser's regular hardware
@@ -87,8 +114,14 @@ export async function requestWebGpuAdapter(gpu=globalThis.navigator?.gpu){
 }
 /** Progressive native-WebGPU renderer. No fallback or implicit emulation. */
 export class WebGpuRenderer {
-  static async create(canvas,{onStatus=()=>{},traversal='auto',mobileMode='auto',diagnostics=false}={}){
+  static guidedEntrancePortContract=GUIDED_CONTRACT;
+  static async create(canvas,{onStatus=()=>{},traversal='auto',mobileMode='auto',diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
+    if(guidedEntrancePort===true){if(diagnostics||!['auto','compat'].includes(traversal)||!['auto','balanced'].includes(mobileMode))throw Error('Guided exact route requires compatible balanced non-diagnostic renderer');traversal='compat';mobileMode='balanced';}
+    else if(guidedEntrancePort!==false)throw Error('Invalid guided entrance port option');
     if(!['auto','balanced','safe'].includes(mobileMode))throw Error('Invalid mobile scheduling mode');
+    if(![null,'split2','straight-water'].includes(previewOptics))throw Error('Invalid physical preview optics');
+    if(guidedEntrancePort&&previewOptics==='straight-water')throw Error('Guided optics and the straight-water diagnostic require separate renderers');
+    if(previewOptics!==null&&diagnostics)throw Error('Physical inspection and diagnostics require separate renderer');
     if (!globalThis.navigator?.gpu) throw new Error('WebGPU unavailable. Requires a secure context and a browser with WebGPU enabled.');
     try{onStatus({state:'requesting-adapter',message:'Solicitando adaptador WebGPU…'});}catch{}
     const adapter=await requestWebGpuAdapter(navigator.gpu);
@@ -98,13 +131,17 @@ export class WebGpuRenderer {
     const context=canvas.getContext('webgpu');
     if(!context){device.destroy();throw new Error('WebGPU canvas unavailable. Use a new canvas without a WebGL context.');}
     const format=navigator.gpu.getPreferredCanvasFormat();
-    const renderer=new WebGpuRenderer(canvas,adapter,device,context,format,onStatus,traversal,mobileMode,{diagnostics});
+    const renderer=new WebGpuRenderer(canvas,adapter,device,context,format,onStatus,traversal,mobileMode,{diagnostics,previewOptics,guidedEntrancePort});
     try{await renderer.#initialize();return renderer;}
     catch(error){renderer.dispose();throw error;}
   }
-  constructor(canvas,adapter,device,context,format,onStatus,traversal='auto',mobileMode='auto',{diagnostics=false}={}){
+  constructor(canvas,adapter,device,context,format,onStatus,traversal='auto',mobileMode='auto',{diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
+    if(guidedEntrancePort===true){if(diagnostics||!['auto','compat'].includes(traversal)||!['auto','balanced'].includes(mobileMode))throw Error('Guided exact route requires compatible balanced non-diagnostic renderer');traversal='compat';mobileMode='balanced';}
+    else if(guidedEntrancePort!==false)throw Error('Invalid guided entrance port option');
+    if(![null,'split2','straight-water'].includes(previewOptics)||(diagnostics&&previewOptics!==null)||(guidedEntrancePort&&previewOptics==='straight-water'))throw Error('Incompatible preview renderer options');
+    this._guided=guidedEntrancePort===true;this._guidedGeneration=0;
     Object.assign(this,{canvas,adapter,device,context,format,onStatus,samples:0,_outputSamples:0,width:0,height:0,disposed:false});
-    this.diagnostics=diagnostics===true;
+    this.diagnostics=diagnostics===true;this.previewOptics=previewOptics;
     this.traversal=chooseGpuTraversal(adapter,globalThis.navigator?.userAgent??'',traversal);
     if(!['auto','balanced','safe'].includes(mobileMode))throw Error('Invalid mobile scheduling mode');
     this.mobileMode=this.traversal==='threaded-compat'?(mobileMode==='safe'?'safe':'balanced'):null;
@@ -125,6 +162,7 @@ export class WebGpuRenderer {
     this.device.addEventListener?.('uncapturederror',event=>{this._reuseKey=null;this._gpuError=event.error?.message||'Uncaptured WebGPU error';this.#status('error',{message:this._gpuError});});
   }
   get outputSamples(){return this._outputSamples;}
+  get supportsPreviewCancellation(){return this.traversal==='threaded-compat'&&!this.diagnostics;}
   get isUsable(){return !this.disposed&&!this._lost&&!this._gpuError;}
   get lost(){return this._lost;}
   #status(state,extra={}){try{this.onStatus({state,samples:this.samples,width:this.width,height:this.height,info:this.info,...extra});}catch{}}
@@ -142,21 +180,74 @@ export class WebGpuRenderer {
       trace=this.traversalDetail==='directional-xz-ropes'?diagnosticDirectionalWGSL:this.traversal==='threaded-compat'?diagnosticCompatibilityWGSL:diagnosticTraceWGSL;
       if(typeof trace!=='string'||!trace.length)throw Error('WebGPU diagnostic shader unavailable');
     }
+    if(this.previewOptics==='split2'){const {physicalInspectionPreviewWGSL}=await import('./preview-physical-split.js');trace=physicalInspectionPreviewWGSL(trace,{splitLimit:2,namedSlots:this.traversal==='threaded-compat'});}
+    if(this.previewOptics==='straight-water'){const {straightWaterInspectionWGSL}=await import('./preview-water-transmission.js');trace=straightWaterInspectionWGSL(trace);this.info.cameraTransmissionDiagnostic=true;}
+    if(this._guided){trace=guidedTraceWGSL(trace);this._guidedPipes=await makeGuidedPipelines(this.device);}
     const mod=this.device.createShaderModule({label:this.diagnostics?'CineForge diagnostic trace WGSL':'CineForge path trace WGSL',code:trace});
     const post=this.device.createShaderModule({label:'CineForge spatial filter and tone mapping WGSL',code:presentWGSL});
     for(const shader of [mod,post]){
       if(!shader.getCompilationInfo)continue;
       const result=await shader.getCompilationInfo();
       const errors=result.messages.filter(m=>m.type==='error');
-      if(errors.length)throw new Error(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'));
+      if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),this.traversalDetail);
     }
     this.tracePipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    this._legacyTracePipeline=this.tracePipeline;
+    this._baseClearcoatTrace=(!this.diagnostics&&!this.previewOptics&&!this._guided)?trace:null;
     this.presentPipeline=await this.device.createRenderPipelineAsync({
       layout:'auto',vertex:{module:post,entryPoint:'vertex'},fragment:{module:post,entryPoint:'fragment',targets:[{format:this.format}]},
       primitive:{topology:'triangle-list'}
     });
     this.#check();
+    if(this._guided){this.guidedEntrancePortCapability=CAPABILITY;this.info.guidedEntrancePort=CAPABILITY;}
     this.#status('ready',{message:'Motor WebGPU inicializado.'});
+  }
+  async #materialPipeline(scene){
+    const active=scene.materialFloatStride===12;
+    if(!active){
+      if(this._legacyTracePipeline)this.tracePipeline=this._legacyTracePipeline;
+      return;
+    }
+    if(this.diagnostics||this.previewOptics||this._guided||!this._baseClearcoatTrace)
+      throw Error('Experimental material studies require ordinary full-frame R; diagnostic/physical-preview/guided routes are not supported');
+    if(scene.materialModel===ENERGY_SUBSTRATE_MODEL){
+      if(!this._energySubstratePipeline){
+        const code=energySubstrateTraceWGSL(this._baseClearcoatTrace,scene);
+        const mod=this.device.createShaderModule({label:'CineForge experimental paired-Fresnel substrate (ABI12)',code});
+        if(mod.getCompilationInfo){
+          const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');
+          if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),this.traversalDetail);
+        }
+        this._energySubstratePipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+      }
+      this.tracePipeline=this._energySubstratePipeline;
+      return;
+    }
+    if(scene.materialModel!==undefined)throw Error('Unknown experimental material ABI variant');
+    if(!this._clearcoatPipeline){
+      const code=clearcoatTraceWGSL(this._baseClearcoatTrace,scene);
+      const mod=this.device.createShaderModule({label:'CineForge experimental clearcoat (ABI12)',code});
+      if(mod.getCompilationInfo){
+        const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');
+        if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),this.traversalDetail);
+      }
+      this._clearcoatPipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }
+    this.tracePipeline=this._clearcoatPipeline;
+  }
+  async #atmospherePipeline(active){
+    if(!active)return;
+    if(this.diagnostics||this.previewOptics||this._guided||!this._baseClearcoatTrace)throw Error('Atmosphere requires ordinary R; no experimental diagnostics/inspection/AOV/material coactivation');
+    if(!this._physicalAtmospherePipeline){
+      const code=atmosphereTraceWGSL(this._baseClearcoatTrace);
+      const mod=this.device.createShaderModule({label:'CineForge experimental spherical atmosphere WGSL',code});
+      if(mod.getCompilationInfo){
+        const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');
+        if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),this.traversalDetail);
+      }
+      this._physicalAtmospherePipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }
+    this.tracePipeline=this._physicalAtmospherePipeline;
   }
   #buffer(label,data,size=null,extraUsage=0){
     const flags=usage();
@@ -177,13 +268,14 @@ export class WebGpuRenderer {
   }
   #release(){
     this._reuseKey=null;
+    this._guidedField?.destroy();this._guidedField=null;
     for(const b of this._buffers)b.destroy();
     this._buffers=[];
     this._sceneBuffers=null;this._guideBuffer=null;this._diagnosticAuxBuffer=null;this._expectedProbe=null;this._probeResult=null;this._probeFrame=null;
     this.traceGroup=null;this.presentGroup=null;
     this._output?.destroy();
     this._output=null;this._outputSamples=0;
-    this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;
+    this.uniform?.destroy();this.postUniform?.destroy();this.postUniform=null;this.atmosphereUniform?.destroy();this.atmosphereUniform=null;
     this.uniform=null;
   }
   async #uploadScene(frame,scene,width,height,start,notify=true){
@@ -197,14 +289,27 @@ export class WebGpuRenderer {
       const sizes=[scene.triangles.byteLength,scene.nodes.byteLength,scene.materials.byteLength,width*height*16,auxBytes];
       const limit=Math.min(this.device.limits.maxStorageBufferBindingSize,this.device.limits.maxBufferSize);
       if(sizes.some(n=>n>limit))throw new Error('Scene or image storage exceeds WebGPU adapter limits; reduce scene complexity or resolution.');
+      let assertCertified=null,certifiedCamera=null;
+      if(this._guided){assertCertified=(await import('./guided-scene-adapter.js')).assertGuidedEntrancePortFrame;assertCertified(frame);certifiedCamera=frame.camera;}
+      else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
       const params=packGpuParams(frame,width,height,scene.nodeCount);
+      if(params.atmosphereF32&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Atmosphere study requires ordinary full-frame R');
+      if(this._guided){
+        if(!(params.f32[87]<=-6&&params.f32[87]>=-11))throw Error('Guided exact optical marker unavailable');
+        this._guidedKey=await assertPackedGuided(frame,scene,params);
+        assertCertified(frame);if(frame.camera!==certifiedCamera)throw Error('Guided camera changed during GPU verification');
+        if(++this._guidedGeneration>16777215)throw Error('Guided job generation exhausted');
+      }
       const escapes=this.traversalDetail==='directional-xz-ropes'?buildBvhDirectionalEscapes(scene.nodes,scene.nodeCount):this.traversal==='threaded-compat'?buildBvhEscapes(scene.nodes,scene.nodeCount):null;
       const compactProbeBytes=escapes?probePixels(width,height).length*16:0;
       if(width*height*16+compactProbeBytes>limit)throw Error('Image guide storage exceeds WebGPU adapter limit');
-      const expected=probePackedScene(scene,params,width,height);
+      const expected=probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined);
       this.#release();
       this._animationPlan=null;
-      this.samples=0;this.width=width;this.height=height;
+      this.samples=0;
+      await this.#materialPipeline(scene);
+      await this.#atmospherePipeline(!!params.atmosphereF32);
+      this.width=width;this.height=height;
       this.canvas.width=width;this.canvas.height=height;
       this._params=params;this._expectedProbe=expected;this._probeFrame=frame;
       const flags=usage();
@@ -222,6 +327,11 @@ export class WebGpuRenderer {
         this._diagnosticAuxBuffer=this.diagnostics?aux:null;
         const items=[this.uniform,tri,nodes,materials,acc,guide,aux];
         if(escapes)items.push(this.#buffer(this.traversalDetail==='directional-xz-ropes'?'threaded BVH directional ropes':'threaded BVH escapes',escapes));
+        if(params.atmosphereF32){
+          this.atmosphereUniform=this.device.createBuffer({label:'experimental atmosphere parameters',size:params.atmosphereF32.byteLength,usage:flags.UNIFORM|flags.COPY_DST});
+          this.device.queue.writeBuffer(this.atmosphereUniform,0,params.atmosphereF32);items.push(this.atmosphereUniform);
+        }
+        if(this._guided){this._guidedField=new GuidedField(this.device,this._guidedPipes,{uniform:this.uniform,tri,nodes,mat:materials,esc:items[7],width,height,generation:this._guidedGeneration});items.push(this._guidedField.field,this._guidedField.job);}
         this.traceGroup=this.device.createBindGroup({layout:this.tracePipeline.getBindGroupLayout(0),entries:items.map((buffer,binding)=>({binding,resource:{buffer}}))});
         this.presentGroup=this.device.createBindGroup({layout:this.presentPipeline.getBindGroupLayout(0),entries:[this.uniform,acc,guide,aux,this.postUniform].map((buffer,binding)=>({binding,resource:{buffer}}))});
       }catch(error){uploadError=error;}
@@ -230,6 +340,12 @@ export class WebGpuRenderer {
       this.#check();
       const sceneBytes=scene.triangles.byteLength+scene.nodes.byteLength+scene.materials.byteLength+(escapes?.byteLength??0);
       this.info={...this.info,sceneBytes,frameStorageBytes:width*height*52+compactProbeBytes+(this.diagnostics?auxBytes-width*height*16:0),tileSize:escapes?this._mobileSchedule.tileSize:null,tileBatch:escapes?this._mobileSchedule.tileBatch:null,postTileBatch:escapes?this._mobileSchedule.postTileBatch:null,compactProbe:!!escapes,pointLightCount:params.u32[44],triangleCount:scene.triangleCount,nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs,uploadAndBuildMs:now()-start,totalSampleMs:0,lastSampleMs:0,totalTraceMs:this.mobileMode?0:null,lastTraceMs:this.mobileMode?0:null,totalFilterMs:this.mobileMode?0:null,lastFilterMs:this.mobileMode?0:null,animationOptimized:false,animationWriteBytes:0,geometryReused:false};
+      if(params.atmosphereF32){this.info.experimentalPhysicalAtmosphere=true;this.info.atmosphereUniformBytes=params.atmosphereF32.byteLength;}
+      else {delete this.info.experimentalPhysicalAtmosphere;delete this.info.atmosphereUniformBytes;}
+      if(scene.materialModel===ENERGY_SUBSTRATE_MODEL){this.info.experimentalSubstrateEnergy=true;this.info.materialFloatStride=12;delete this.info.experimentalClearcoat;}
+      else if(scene.materialFloatStride===12){this.info.experimentalClearcoat=true;this.info.materialFloatStride=12;delete this.info.experimentalSubstrateEnergy;}
+      else {delete this.info.experimentalClearcoat;delete this.info.experimentalSubstrateEnergy;delete this.info.materialFloatStride;}
+      if(this._guided){this.info.guidedEntrancePortGeneration=this._guidedGeneration;this.info.guidedEntrancePortGeometryKey=this._guidedKey;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;this.info.frameStorageBytes+=this._guidedField.fieldBytes+4096*(64+32)+32+24+32;}
       if(notify)this.#status('frame-ready');
       return this;
   }
@@ -240,7 +356,16 @@ export class WebGpuRenderer {
     return this.#enqueue(async()=>{
       const start=now();
       width=Math.floor(width);height=Math.floor(height);
-      const key=typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
+      if(this.previewOptics==='straight-water'){const {assertStraightWaterInspectionFrame}=await import('./preview-water-transmission.js');try{assertStraightWaterInspectionFrame(frame);}catch(error){this.#release();this.samples=0;this._outputSamples=0;throw error;}}
+      if(this._guided){this.#release();this.samples=0;this._outputSamples=0;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;if(!frame.camera?.guidedEntrancePort||!frame.camera?.guidedEntrancePortCertificate)throw Error('Guided renderer requires exact certified camera');}
+      else if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
+      const atmosphere=atmosphereFrameEnabled(frame),substrate=energySubstrateFrameEnabled(frame),clearcoat=clearcoatFrameEnabled(frame);
+      if(atmosphere&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Atmosphere study requires ordinary full-frame R');
+      if(substrate&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Paired-Fresnel substrate unavailable in diagnostic/inspection renderer');
+      if(clearcoat&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Clearcoat study unavailable in diagnostic/inspection renderer');
+      // Deliberately disable caller reuse keys for opt-in materials until all
+      // parameter/cache contracts have been extended to ABI12.
+      const key=!this._guided&&!clearcoat&&!substrate&&!atmosphere&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
       if(key!==null&&key===this._reuseKey&&!this._animationPlan&&
          this.width===width&&this.height===height&&this._sceneBuffers&&this.uniform&&this.traceGroup&&this.presentGroup&&this._output){
         const params=packGpuParams(frame,width,height,this.info.nodeCount);
@@ -254,7 +379,7 @@ export class WebGpuRenderer {
       }
       this._reuseKey=null;
       this.#status('building',{message:'Preparando geometría y BVH…'});
-      const scene=await buildGpuScene(frame);
+      const scene=await buildEnergySubstrateScene(frame);
       await this.#uploadScene(frame,scene,width,height,start,false);
       this._reuseKey=key;
       this.#status('frame-ready');
@@ -270,22 +395,31 @@ export class WebGpuRenderer {
       const start=now();
       this._reuseKey=null;
       this.#status('building',{message:'Preparando geometría y BVH…'});
+      if(this._guided)throw Error('Guided animation requires per-frame revalidation');
+      if(this.previewOptics==='straight-water')throw Error('Straight-water diagnostic is a viewer-only frame route');
       if(this.traversal==='threaded-compat'){
         // Threaded escape indices depend on exact complete node topology.
         // Build each compatibility pose, retaining the desktop animation path.
         const frame=plan.frame(index);
         this.#status('animation-fallback',{message:'BVH completa en modo compatible móvil'});
-        return this.#uploadScene(frame,await buildGpuScene(frame),width,height,start);
+        return this.#uploadScene(frame,await buildEnergySubstrateScene(frame),width,height,start);
       }
       const update=await plan.update(index);
       this.#check();
       if(!update)throw new Error('Invalid animation buffer update');
       if(update.optimized===false){
         this.#status('animation-fallback',{message:update.reason});
-        return this.#uploadScene(update.frame??plan.frame(index),update.scene??await buildGpuScene(plan.frame(index)),width,height,start);
+        const frame=update.frame??plan.frame(index);
+        if(atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame))return this.#uploadScene(frame,await buildEnergySubstrateScene(frame),width,height,start);
+        return this.#uploadScene(frame,update.scene??await buildGpuScene(frame),width,height,start);
       }
       if(!Array.isArray(update.writes))throw new Error('Invalid animation buffer update');
       const frame=update.frame??plan.frame(index);
+      if(atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)){
+        this.#status('animation-fallback',{message:'Parámetros experimentales: fotograma completo; sin caché optimizada'});
+        return this.#uploadScene(frame,await buildEnergySubstrateScene(frame),width,height,start);
+      }
+      if(frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate)throw Error('Guided animation requires explicit renderer and per-frame revalidation');
       const params=packGpuParams(frame,width,height,update.nodeCount);
       if(this._animationPlan!==plan||this.width!==width||this.height!==height||!this.uniform){
         await this.#uploadScene(frame,plan.initialScene,width,height,start,false);
@@ -314,13 +448,24 @@ export class WebGpuRenderer {
       return this;
     });
   }
-  async #sampleCompatibility(count,baseSamples,present,filter){
-    const {tileSize,tileBatch,postTileBatch}=this._mobileSchedule;
+  /** Preview-only cancellation is checked only at completed queue boundaries.
+   * Incomplete accumulation/output is not a valid presented frame. */
+  async #sampleCompatibility(count,baseSamples,present,filter,shouldCancel=null){
+    const {tileSize,tileBatch}=this._mobileSchedule;
     const tiles=[...renderTiles(this.width,this.height,tileSize)];
-    let computeWaits=0,postPasses=0,lastProgress=now();const traceStart=now();
+    let computeWaits=0,computeTiles=0,lastProgress=now();const traceStart=now();
     const progress=(stage,data,force=false)=>{const at=now();if(force||at-lastProgress>=500){lastProgress=at;this.#status('sampling-progress',{stage,batchTarget:baseSamples+count,...data});}};
+    const finishTrace=()=>{
+      const traceMs=now()-traceStart;
+      this.info.lastComputeTiles=computeTiles;this.info.lastComputeWaits=computeWaits;
+      this.info.lastTraceMs=traceMs;this.info.totalTraceMs+=traceMs;
+    };
+    const noPost=()=>{this.info.lastPostTiles=0;this.info.lastPostPasses=0;this.info.lastPostWaits=0;this.info.lastFilterMs=0;};
+    const cancelTrace=()=>{finishTrace();noPost();return true;};
+    if(shouldCancel?.())return cancelTrace();
     for(let i=0;i<count;i++){
       this._params.u32[38]=baseSamples+i;
+      let gate=null;if(this._guided){this._params.f32[42]=0;this._params.f32[43]=0;this.device.queue.writeBuffer(this.uniform,0,this._params.f32);gate=await this._guidedField.prepareSample(baseSamples+i);this.#check();if(shouldCancel?.())return cancelTrace();}
       for(let j=0;j<tiles.length;j++){
         this.#check();const tile=tiles[j];
         this._params.f32[42]=tile.x;this._params.f32[43]=tile.y;
@@ -330,28 +475,38 @@ export class WebGpuRenderer {
         const enc=this.device.createCommandEncoder();
         const pass=enc.beginComputePass();pass.setPipeline(this.tracePipeline);pass.setBindGroup(0,this.traceGroup);
         pass.dispatchWorkgroups(Math.ceil(tile.width/8),Math.ceil(tile.height/8));pass.end();
-        this.device.queue.submit([enc.finish()]);
+        this.device.queue.submit([enc.finish()]);computeTiles++;
         if((j+1)%tileBatch===0||j===tiles.length-1){
           await this.device.queue.onSubmittedWorkDone();this.#check();computeWaits++;
+          // All submitted tiles are complete. Never abandon in-flight GPU work.
+          if(shouldCancel?.())return cancelTrace();
           progress('compute',{tile:j+1,tiles:tiles.length,sample:baseSamples+i+1,completedSamples:baseSamples+i+(j===tiles.length-1?1:0),completedTiles:i*tiles.length+j+1,totalTiles:count*tiles.length},i===count-1&&j===tiles.length-1);
+          if(shouldCancel?.())return cancelTrace();
         }
       }
+      if(gate){this.info.guidedEntrancePortVerifiedSample=baseSamples+i+1;this.info.guidedEntrancePortLastGate=gate;}
     }
-    const traceMs=now()-traceStart;
-    this.info.lastComputeTiles=tiles.length*count;this.info.lastComputeWaits=computeWaits;
-    this.info.lastTraceMs=traceMs;this.info.totalTraceMs+=traceMs;
-    if(!filter){this.info.lastPostTiles=0;this.info.lastPostPasses=0;this.info.lastPostWaits=0;this.info.lastFilterMs=0;return;}
-    await this.#filterCompatibility(present,progress,baseSamples+count);
+    finishTrace();
+    if(!filter){noPost();return false;}
+    if(shouldCancel?.()){noPost();return true;}
+    return await this.#filterCompatibility(present,progress,baseSamples+count,shouldCancel);
   }
-  async #filterCompatibility(present,progress=()=>{},completedSamples=this.samples){
+  async #filterCompatibility(present,progress=()=>{},completedSamples=this.samples,shouldCancel=null){
     const {tileSize,postTileBatch}=this._mobileSchedule;
     const tiles=[...renderTiles(this.width,this.height,tileSize)];
-    let postPasses=0;const filterStart=now();
+    let postPasses=0,postTiles=0;const filterStart=now();
+    const finishFilter=()=>{
+      this.info.lastFilterMs=now()-filterStart;this.info.totalFilterMs+=this.info.lastFilterMs;
+      this.info.lastPostTiles=postTiles;
+      this.info.lastPostPasses=postPasses;
+      this.info.lastPostWaits=postPasses;
+    };
     // Postfilter has the same absolute fragment coordinates and read-only
     // input as the full-screen pass. Group adjacent scissored tiles in one
     // pass; this saves load/store cycles and waits without changing pixels.
     this._params.f32[42]=0;this._params.f32[43]=0;
     this.device.queue.writeBuffer(this.uniform,0,this._params.f32);
+    if(shouldCancel?.()){finishFilter();return true;}
     for(let i=0;i<tiles.length;i+=postTileBatch){
       this.#check();const end=Math.min(i+postTileBatch,tiles.length);
       const enc=this.device.createCommandEncoder();
@@ -363,16 +518,21 @@ export class WebGpuRenderer {
       render.end();
       if(end===tiles.length&&present)enc.copyTextureToTexture({texture:this._output},{texture:this.context.getCurrentTexture()},[this.width,this.height]);
       this.device.queue.submit([enc.finish()]);
-      await this.device.queue.onSubmittedWorkDone();this.#check();postPasses++;
+      await this.device.queue.onSubmittedWorkDone();this.#check();postPasses++;postTiles=end;
+      // The public cancellation option is legal only with present:false, so
+      // even a partially filtered hidden texture is never copied to canvas.
+      if(shouldCancel?.()){finishFilter();return true;}
       progress('post',{tile:end,tiles:tiles.length,sample:completedSamples,completedSamples,completedTiles:end,totalTiles:tiles.length},end===tiles.length);
+      if(shouldCancel?.()){finishFilter();return true;}
     }
-    this.info.lastFilterMs=now()-filterStart;this.info.totalFilterMs+=this.info.lastFilterMs;
-    this.info.lastPostTiles=tiles.length;
-    this.info.lastPostPasses=postPasses;
-    this.info.lastPostWaits=postPasses;
+    finishFilter();
+    return false;
   }
-  async sample(count=1,{present=true,filter=true}={}){
+  async sample(count=1,{present=true,filter=true,shouldCancel=null}={}){
     if(!Number.isInteger(count)||count<1||count>4096)throw new Error('Invalid sample count');
+    if(this._guided&&present!==false)throw Error('Guided sample must remain hidden until geometry verification and explicit presentation');
+    if(this.previewOptics==='straight-water'&&present!==false)throw Error('Diagnostic sample must remain hidden until geometry verification and explicit presentation');
+    if(shouldCancel!==null&&(typeof shouldCancel!=='function'||present!==false||!this.supportsPreviewCancellation))throw new Error('Preview cancellation requires compatible non-present non-diagnostic sampling');
     return this.#enqueue(async()=>{
       if(!this.traceGroup||!this.uniform)throw new Error('Call setFrame before sample');
       if(this.diagnostics&&(count!==1||this.samples!==0))throw Error('Diagnostic rendering requires exactly one sample per pose');
@@ -381,10 +541,10 @@ export class WebGpuRenderer {
       // Each sample has ordered uniform data; present only after the final
       // pass. Bound outstanding submissions to eight for device safety.
       this.#pushGpuScopes();
-      let sampleError;
+      let sampleError,cancelled=false;
       try{
         this.device.queue.writeBuffer(this.postUniform,0,this._params.postF32);
-        if(this.traversal==='threaded-compat'){await this.#sampleCompatibility(count,baseSamples,present,filter);}
+        if(this.traversal==='threaded-compat'){cancelled=await this.#sampleCompatibility(count,baseSamples,this._guided?false:present,this._guided?false:filter,shouldCancel);}
         else for(let i=0;i<count;i++){
           this.#check();
           this._params.u32[38]=baseSamples+i;
@@ -405,12 +565,28 @@ export class WebGpuRenderer {
         }
       }catch(error){sampleError=error;}
       finally{this._params.f32[42]=0;this._params.f32[43]=0;}
-      const validation=await this.#popGpuScopes();
+      let validation=await this.#popGpuScopes();
+      // Guided trace and all sample gates must succeed, including scoped GPU
+      // errors, before the retained texture is filtered. It stays hidden until
+      // verifyFrame and a separate present call.
+      if(this._guided&&!sampleError&&!validation&&!cancelled&&filter){
+        this.#pushGpuScopes();try{cancelled=await this.#filterCompatibility(false,()=>{},baseSamples+count,shouldCancel);}catch(e){sampleError=e;}
+        validation=await this.#popGpuScopes();
+      }
       if(sampleError||validation){
         // A failed pass can leave accumulation inconsistent. Never report
         // stale samples; a retry starts at zero and rewrites guides.
-        this.samples=0;this._outputSamples=0;this._probeResult=null;
+        this.samples=0;this._outputSamples=0;this._probeResult=null;if(this._guided){this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;}
         throw sampleError??new Error(validation.message);
+      }
+      if(cancelled){
+        // No exception: queue error handling would invalidate the still-valid
+        // immutable geometry key. Queue is complete; next sample index 0
+        // overwrites all accum/guide/aux storage before it can be presented.
+        this.samples=0;this._outputSamples=0;this._probeResult=null;this._params.u32[38]=0;if(this._guided){this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;}
+        this.info.geometryVerification=null;this.info.cancelledPreviewMs=now()-start;
+        this.#status('preview-cancelled',{presented:false,filtered:false,outputSamples:0,geometryRetained:true});
+        return this;
       }
       this.samples=baseSamples+count;if(filter)this._outputSamples=this.samples;
       this.info.lastSampleMs=(now()-start)/count;
@@ -422,8 +598,11 @@ export class WebGpuRenderer {
   /** Apply the same final postfilter to all already-completed samples.
    * Useful after pausing an accumulation-only batch. No ray is retraced. */
   async filterAccumulation({present=true}={}){
+    if(this._guided&&present!==false)throw Error('Guided filter must remain hidden until verification and explicit presentation');
+    if(this.previewOptics==='straight-water'&&present!==false)throw Error('Diagnostic filter must remain hidden until verification and explicit presentation');
     return this.#enqueue(async()=>{
       if(!this.samples||!this.uniform||!this._output)throw Error('No completed physical samples to filter');
+      if(this._guided&&this.info.guidedEntrancePortVerifiedSample!==this.samples)throw Error('Current guided sample is not sealed');
       if(this._outputSamples===this.samples&&!present)return this;
       this.#pushGpuScopes();let error;
       try{
@@ -454,8 +633,9 @@ export class WebGpuRenderer {
         let expected=this._expectedProbe;const indices=expected?.indices??probePixels(this.width,this.height);
         const common={pixelCount:indices.length,expectedHitPixels:expected?.expectedHitPixels??null,
           expectedHitFraction:expected?expected.expectedHitPixels/indices.length:null,traversal:this.traversal,readback:this.traversal==='threaded-compat'?'compact':'sparse'};
-        const unavailable=reason=>({...common,status:'unavailable',hitPixels:null,hitFraction:null,reason});
+        const unavailable=reason=>({...common,status:'unavailable',hitPixels:null,hitFraction:null,maskStatus:'not-compared',maskMatches:null,missingHitPixels:null,unexpectedHitPixels:null,reason});
         if(!this.samples||!this._guideBuffer||!indices.length)return unavailable('No completed physical sample');
+        if(this._guided&&this.info.guidedEntrancePortVerifiedSample!==this.samples)return unavailable('Current guided sample is not sealed');
         this.#pushGpuScopes();
         let buffer=null,depths=null,readError;
         try{
@@ -474,25 +654,34 @@ export class WebGpuRenderer {
         finally{buffer?.destroy();}
         const gpuError=await this.#popGpuScopes();
         if(readError||gpuError){const detail=(readError??gpuError).message;if(/device.*lost|lost.*device/i.test(detail))this._lost=detail;return unavailable('GPU depth readback failed: '+detail);}
-        let hitPixels=0,invalid=0;
-        for(const depth of depths){if(Number.isFinite(depth)&&depth>0)hitPixels++;else if(depth!==-1)invalid++;}
-        // A camera-only or optimized animation update need not retain the
-        // large packed scene. Only if the device reports all sky, rebuild a
-        // temporary CPU BVH for the exact current pose before rejecting it.
-        if(!invalid&&!hitPixels&&!expected&&this._probeFrame){
-          try{expected=probePackedScene(buildGpuScene(this._probeFrame),this._params,this.width,this.height);this._expectedProbe=expected;}catch{}
+        let comparison=compareFirstHitProbe(depths,expected);
+        const strict=!!(this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32);
+        // Ordinary camera-only/reused animation poses deliberately drop the
+        // CPU mask to avoid rebuilding a BVH. Preserve their legacy presence
+        // check. Exact diagnostic routes re-establish their CPU mask after a
+        // changed camera even when positive GPU hits exist; no GPU reupload.
+        // Guided certification always requires its original exact mask.
+        if(!comparison.invalid&&!expected&&this._probeFrame&&!this._guided&&(strict||!comparison.hitPixels)){
+          try{expected=probePackedScene(buildEnergySubstrateScene(this._probeFrame),this._params,this.width,this.height);this._expectedProbe=expected;comparison=compareFirstHitProbe(depths,expected);}catch{}
         }
+        const {hitPixels,invalid,maskStatus,maskMatches,missingHitPixels,unexpectedHitPixels}=comparison;
         const result={...common,expectedHitPixels:expected?.expectedHitPixels??null,
-          expectedHitFraction:expected?expected.expectedHitPixels/indices.length:null,hitPixels,hitFraction:hitPixels/indices.length};
+          expectedHitFraction:expected?expected.expectedHitPixels/indices.length:null,hitPixels,hitFraction:hitPixels/indices.length,
+          maskStatus,maskMatches,missingHitPixels,unexpectedHitPixels};
+        // Strict means agreement, not a diagnosis of a scene defect. CPU
+        // and GPU independent arithmetic can disagree at geometric edges.
+        const disagreement='CPU/GPU packed center-ray masks differ: '+maskMatches+'/'+indices.length+' agree, '+missingHitPixels+' expected hits missing, '+unexpectedHitPixels+' unexpected hits. Cause not established; geometry mask unverified.';
         if(invalid){this._probeResult={...result,status:'unavailable',reason:'GPU returned '+invalid+' invalid first-hit depths'};}
-        else if(hitPixels>0){this._probeResult={...result,status:'ok',reason:'GPU first-hit geometry verified'};}
+        else if(strict&&maskStatus==='mismatch'){this._probeResult={...result,status:'unavailable',reason:disagreement};}
+        else if(strict&&maskStatus!=='match'){this._probeResult={...result,status:'unavailable',reason:'Exact packed center-ray CPU expectation unavailable'};}
+        else if(hitPixels>0){this._probeResult={...result,status:'ok',reason:maskStatus==='match'?'CPU/GPU packed center-ray first-hit masks agree':maskStatus==='mismatch'?disagreement:'GPU first-hit presence detected; CPU mask not compared'};}
         else if(expected?.expectedHitPixels>0){this._probeResult={...result,status:'empty-geometry',reason:'CPU predicts visible geometry but GPU reported only sky rays'};}
-        else if(expected?.expectedHitPixels===0){this._probeResult={...result,status:'sky-only',reason:'CPU and GPU both report sky-only rays on the probe grid'};}
+        else if(maskStatus==='match'&&expected?.expectedHitPixels===0){this._probeResult={...result,status:'sky-only',reason:'CPU and GPU both report sky-only rays on the probe grid'};}
         else{this._probeResult={...result,status:'unavailable',reason:'GPU reports only sky; no CPU expectation for this changed pose'};}
         this.info={...this.info,geometryVerification:this._probeResult};
         return this._probeResult;
       });
-    }catch(error){return {status:'unavailable',hitPixels:null,hitFraction:null,pixelCount:0,expectedHitPixels:null,expectedHitFraction:null,traversal:this.traversal,reason:String(error?.message??error)};}
+    }catch(error){return {status:'unavailable',hitPixels:null,hitFraction:null,pixelCount:0,expectedHitPixels:null,expectedHitFraction:null,traversal:this.traversal,maskStatus:'not-compared',maskMatches:null,missingHitPixels:null,unexpectedHitPixels:null,reason:String(error?.message??error)};}
   }
   /** Present the retained physical frame after the host reveals its canvas.
    * Useful on mobile where a hidden swapchain may be discarded by compositor.
@@ -501,6 +690,8 @@ export class WebGpuRenderer {
   async present(){
     return this.#enqueue(async()=>{
       if(!this.samples||!this._output)throw new Error('No rendered sample to present');
+      if(this._guided&&(this.info.guidedEntrancePortVerifiedSample!==this.samples||this._probeResult?.status!=='ok'))throw Error('Guided presentation requires a sealed sample and verified geometry');
+      if(this.previewOptics==='straight-water'&&!['ok','sky-only'].includes(this._probeResult?.status))throw Error('Diagnostic presentation requires verified geometry');
       if(this._outputSamples!==this.samples)throw Error('Retained image is stale; filterAccumulation before presenting');
       this.#pushGpuScopes();
       let error;
@@ -520,7 +711,9 @@ export class WebGpuRenderer {
   /** Read back a durable rendered frame, independent of canvas swapchain lifetime. */
   async captureCanvas(){
     return this.#enqueue(async()=>{
+      if(this.previewOptics==='straight-water')throw Error('El diagnóstico de transmisión no es una captura de cine; usa el render físico del mismo ángulo');
       if(!this.samples||!this._output)throw new Error('No rendered sample to capture');
+      if(this._guided&&(this.info.guidedEntrancePortVerifiedSample!==this.samples||this._probeResult?.status!=='ok'))throw Error('Guided capture requires a sealed sample and verified geometry');
       if(this._outputSamples!==this.samples)throw Error('Retained image is stale; filterAccumulation before capturing');
       const width=this.width,height=this.height,bytesPerRow=Math.ceil(width*4/256)*256;
       this.#pushGpuScopes();
@@ -576,8 +769,8 @@ export class WebGpuRenderer {
         if(guides.length!==n*4||aux.length!==n*4*GPU_DIAGNOSTIC_AUX_LAYERS||!guides.every(Number.isFinite)||!aux.every(Number.isFinite))throw Error('Diagnostic GPU readback contained invalid or incomplete values');
         for(let i=3;i<guides.length;i+=4)if(!(guides[i]===-1||guides[i]>0))throw Error('Diagnostic GPU readback contained invalid first-hit depth');
         const indices=this._expectedProbe?.indices??probePixels(width,height);
-        let actualHits=0;for(const pixel of indices)if(guides[pixel*4+3]>0)actualHits++;
-        if(actualHits!==this._probeResult.hitPixels)throw Error('Diagnostic full guide did not match verified GPU geometry probe');
+        const comparison=compareFirstHitProbe(Array.from(indices,pixel=>guides[pixel*4+3]),this._expectedProbe);
+        if(comparison.maskStatus!=='match'||comparison.hitPixels!==this._probeResult.hitPixels)throw Error('Diagnostic full guide did not match verified GPU geometry probe');
       }catch(e){error=e;}
       finally{for(const b of staging)b.destroy();}
       const gpuError=await this.#popGpuScopes();

@@ -10,13 +10,19 @@ export type Mesh = {
   /** Backward compatible alias for surfacePhase. */
   growth?: Float32Array;
 };
-export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "water-clear-pool" | "water-clear-droplet" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal" | "planetary-surface" | "orbital-clouds" | "atmosphere-shell";
+export type MaterialKind = "sand" | "sandstone" | "weathered-rock" | "stone" | "copper" | "brass" | "steel" | "orb" | "emissive" | "bark" | "moss" | "soil" | "leaf" | "foliage" | "leaf-surface-parity" | "leaf-thin-parity" | "leaf-reflect-parity" | "water" | "water-surface-parity" | "water-clear-pool" | "water-clear-droplet" | "wet-rock" | "wood" | "masonry" | "aged-plaster" | "ice" | "glacial-ice" | "snow" | "shell-nacre" | "shell-nacre-interior" | "phase-pigment-worn" | "phase-laminate-worn" | "weathered-masonry" | "stained-masonry" | "rain-stained-masonry" | "sedimentary-rock" | "weathered-limestone" | "sedimentary-rock-grain" | "mineral-microfacet" | "mineral-microfacet-varied" | "glazed-ceramic" | "woven-linen" | "tactile-linen" | "planed-wood" | "speckled-glaze" | "planed-wood-varied" | "tactile-glaze" | "machined-metal" | "brushed-metal" | "planetary-surface" | "orbital-clouds" | "atmosphere-shell" | "weathered-cut-stone";
 export interface Material {
   kind?: MaterialKind;
   color: Vec3;
   roughness?: number;
   metallic?: number;
   emissive?: number;
+  /** Experimental dry opaque clearcoat study; 0 preserves exact prior material layout. See study domain. */
+  clearcoat?: number;
+  /** Experimental independent dielectric layer roughness [.08,.25], only in the studied domain. */
+  clearcoatRoughness?: number;
+  /** Experimental opaque isotropic dielectric entry/exit Fresnel energy study. No positive clearcoat in the same frame; legacy is exact OFF. */
+  energySubstrate?: 'legacy' | 'paired-fresnel';
   grain?: number;
   /** Fallback depth for pool, approximate optical chord for closed spray in P; R intersects actual geometry. */
   depth?: number;
@@ -48,6 +54,8 @@ export interface Camera {
   fov: number;
   near?: number;
   far?: number;
+  /** Explicit camera starting medium; one authored clear pool with optical absorption and actual mesh coverage. Default air. */
+  medium?: 'air'|'water-clear-pool'|'waterline';
 }
 export interface Sun {
   /** Vector from object toward light. */
@@ -65,7 +73,22 @@ export interface PointLight {
   /** Nonnegative intensity in engine-relative units. */
   intensity: number;
 }
+/** Experimental clear spherical single scattering; no clouds or overlapping media.
+ * Lengths in meters, center in scene world units, RGB linear inverse meters.
+ * Requires explicit directional sun angularRadius:0, no old fog, vacuum or 2D cloud. */
+export interface PhysicalAtmosphere {
+  enabled:boolean;
+  center:Vec3;
+  metersPerUnit:number;
+  groundRadiusMeters:number;
+  topRadiusMeters:number;
+  rayleigh:{scaleHeightMeters:number;scattering:Vec3};
+  mie:{scaleHeightMeters:number;scattering:Vec3;extinction:Vec3;g:number};
+  viewSteps:number;
+  sunSteps:number;
+}
 export interface Environment {
+  atmosphere?: PhysicalAtmosphere | {enabled:false};
   skyTop: Vec3;
   skyHorizon: Vec3;
   fogColor: Vec3;
@@ -79,6 +102,8 @@ export interface Environment {
   /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
   reconstructionDetail?: number;
   /** Optional raster-only radiometric parity approximation; not a path tracer. */
+  /** Opt-in approximate local ambient visibility from actual raster opaque depth. World-unit radius. R unchanged. */
+  rasterAO?: {enabled?:boolean;radius?:number;strength?:number};
   rasterLightingMode?: "legacy" | "physical-approx";
   /** Independent preview-only approximate parity controls; point lights still omit local shadows. */
   rasterSkyMode?: "legacy" | "physical-approx";
@@ -86,6 +111,14 @@ export interface Environment {
   rasterPointMode?: "legacy" | "physical-approx";
   /** Opt-in vacuum: constant linear RGB radiance, no terrestrial fill, global fog or halo. Default black. */
   vacuum?: {radiance?: Vec3};
+  /** P-only mirrored camera overscan: 1 legacy crop, up to 1.65. */
+  rasterPlanarOverscan?: number;
+  /** P-only flat-interface shadow visibility experiment. air-exit ignores underwater casters; split adds a clipped Snell-direction depth pass. */
+  rasterWaterShadows?: "air-exit" | "split";
+  /** P-only nonlinear projection for one perfectly flat clear pool (grain 0, explicit absorption, opaque receivers). Preserves fallback for waves and other cameras. */
+  rasterRefractionProjection?: "planar-snell";
+  /** Opt-in P-only Lambertian floor irradiance approximation, not GI; linear albedo and positive average depth. */
+  rasterWaterBedApprox?: {albedo:Vec3;depth:number};
   /** Optional bounded procedural moving caustic approximation, not physical focusing. P uses explicit horizontal pool region; R only applies behind actual transmitted water. */
   caustics?: {enabled?:boolean;intensity?:number;scale?:number;speed?:number;waterLevel?:number;center?:[number,number];radius?:[number,number]};
   /** Optional directional cirrus field (procedural, no image textures). */
@@ -202,6 +235,35 @@ export function plane(w?: number, d?: number, n?: number, m?: number, heightFn?:
 export function parametric(fn: ParametricFn, uSegments?: number, vSegments?: number, options?: {wrapU?:boolean;wrapV?:boolean;poleVStart?:boolean;poleVEnd?:boolean}): Mesh;
 export function mesh(positions: ArrayLike<number>, indices: ArrayLike<number>, normals?: ArrayLike<number>): Mesh;
 export function roundedBox(w?:number,h?:number,d?:number,radius?:number,segments?:number):Mesh;
+/** Planar chamfer face setback, not a circular rounding radius. One segment
+ * across all true edges of a closed outward convex trihedral mesh. */
+export interface ConvexChamferOptions {
+  radius?: number;
+  width?: number;
+  segments?: 1;
+  angleThreshold?: 0;
+}
+export interface ConvexChamferStats {
+  neutral: boolean; width: number; semantics?: string;
+  inputFaces?: number; inputEdges?: number; inputVertices?: number;
+  outputFaces?: number; baseFaces?: number; edgeFaces?: number; cornerFaces?: number;
+  weldedVertices?: number; weldedEdges?: number; triangles?: number; euler?: number;
+  inputVolume?: number; outputVolume?: number; minTriangleArea?: number; scale?: number;
+  facePlanes?: {role:'base'|'edge'|'corner';id:string;normal:Vec3;offset:number}[];
+}
+export function bevelMesh(input: Mesh, opts?: ConvexChamferOptions): Mesh;
+export function bevelMeshAudit(input: Mesh, opts?: ConvexChamferOptions): {mesh:Mesh;stats:ConvexChamferStats};
+export function extrudeProfile(contour: ReadonlyArray<readonly [number,number]>, depth:number, opts?:ConvexChamferOptions):Mesh;
+export interface GrillePanelOptions {
+  width?:number; height?:number; depth?:number; slats?:number; frameWidth?:number; slatWidth?:number; jointGap?:number; radius?:number; orientation?:'vertical'|'horizontal';
+}
+export interface GrillePanelPart {id:string;mesh:Mesh;position:Vec3;size:Vec3}
+export interface GrillePanelSlot {id:string;center:Vec3;width:number;height:number}
+export interface GrillePanel {parts:GrillePanelPart[];openSlots:GrillePanelSlot[];size:Vec3;jointGap:number;semantics:string}
+export interface GrillePanelStats {orientation:'vertical'|'horizontal';parts:number;uniqueMeshBuilds:number;reusedMeshBuilds:number;triangles:number;expandedMeshBytes:number}
+export function grillePanel(opts?:GrillePanelOptions):GrillePanel;
+export function grillePanelAudit(opts?:GrillePanelOptions):{panel:GrillePanel;stats:GrillePanelStats};
+
 export function rock(seed?:number,detail?:number):Mesh;
 export function terrain(w?:number,d?:number,subdivisions?:number,options?:{seed?:number;amplitude?:number;frequency?:number;octaves?:number}):Mesh;
 export function lathe(profile: ReadonlyArray<readonly [number, number]>, segments?: number): Mesh;
@@ -338,3 +400,10 @@ export {createSphereWaterContact,radialWaterBoundary,buildSphereContactWaterMesh
 export type {SphereWaterContactOptions,SphereWaterContactPoint,SphereWaterContact,SphereContactMeshOptions} from './water-contact.js';
 export {createSplashSystem,signedMeshVolume} from './fluid-splash.js';
 export type {SplashLandingEvent,SplashStats,SplashOptions,SplashSystem} from './fluid-splash.js';
+
+export {recedingPassageBoxes} from './receding-passage.js';
+export type {RecedingPassageOptions,PassageBox} from './receding-passage.js';
+
+export const earthAtmosphere: Readonly<PhysicalAtmosphere>;
+export function atmosphereFrameEnabled(frame:Frame):boolean;
+export function packAtmosphere(frame:Frame):Float32Array|null;

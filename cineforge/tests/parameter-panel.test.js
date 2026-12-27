@@ -103,3 +103,27 @@ test('third A|B comparison button toggles independently and A/B or close return 
   button.fire('click');panel.setVisible(false);assert.equal(panel.comparing,false);assert.deepEqual(events,[true,false,true,false]);panel.dispose();
  }finally{delete globalThis.document;}
 });
+
+test('quick exposure and light contrast stay reachable in every module; copying light A never resets unrelated B settings or wipe',()=>{
+ globalThis.document={createElement:tag=>new Element(tag)};
+ const root=new Element('section');root.id='parameter-panel';const events=[],compareEvents=[];
+ const flatten=e=>[e,...e.children.flatMap(flatten)];
+ try{
+  const panel=createParameterPanel(root,{projectId:'arcus',onChange:(state,meta)=>events.push({state,meta}),onCompareChange:v=>compareEvents.push(v)});
+  panel.setVisible(true);assert.ok(panel.selectGroup('materials'));
+  const quick=flatten(root).find(e=>e.className==='parameter-quick'),lighting=root.get('parameter-panel-group-lighting'),exposure=root.get('parameter-panel-exposure'),contrast=root.get('parameter-panel-lightContrast');
+  assert.ok(quick);assert.equal(quick.get(exposure.id),exposure);assert.equal(quick.get(contrast.id),contrast);assert.equal(lighting.get(contrast.id),undefined);assert.equal(lighting.hidden,true);
+  for(const id of [exposure.id,contrast.id])assert.equal(flatten(root).filter(e=>e.id===id).length,1,'no duplicate schema input');
+  assert.ok(!quick.hidden);const roughness=root.get('parameter-panel-roughness');roughness.value='.25';roughness.fire('input');
+  exposure.value='1.5';exposure.fire('input');contrast.value='1';contrast.fire('input');assert.equal(contrast.attrs['aria-valuetext'],'+1 paso, sombras más profundas');
+  assert.equal(panel.getState().mode,'B');assert.equal(panel.getState().values.lightContrast,1);assert.equal(panel.getState().values.exposure,1.5);assert.equal(panel.getState().values.roughness,.25);
+  root.find('Fijar B como nuevo A').fire('click');assert.equal(panel.getState().baseValues.lightContrast,1);
+  roughness.value='.45';roughness.fire('input');exposure.value='2';exposure.fire('input');contrast.value='-.75';contrast.fire('input');assert.equal(contrast.attrs['aria-valuetext'],'-0.75 pasos, sombras más abiertas');
+  root.find('A|B · Deslizar').fire('click');assert.ok(panel.comparing);assert.equal(panel.getState().baseValues.lightContrast,1);
+  root.find('Copiar luz A').fire('click');const state=panel.getState();assert.ok(panel.comparing);assert.deepEqual(compareEvents,[true]);assert.equal(state.mode,'B');assert.equal(state.values.lightContrast,1);assert.equal(state.values.exposure,1.5);assert.equal(state.values.roughness,.45);assert.equal(state.baseValues.roughness,.25);assert.equal(events.at(-1).meta.reason,'quick-light-base');assert.equal(events.at(-1).meta.renderChanged,true);
+  assert.equal(root.get('parameter-panel-group-materials').hidden,false);assert.equal(root.find('Copiar luz A').disabled,true);
+  panel.setDisabled(true);assert.equal(exposure.disabled,true);assert.equal(contrast.disabled,true);assert.equal(root.find('Copiar luz A').disabled,true);
+  assert.deepEqual(importProjectParameters(exportProjectParameters(state),'arcus'),state);
+  panel.dispose();
+ }finally{delete globalThis.document;}
+});

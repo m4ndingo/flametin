@@ -205,3 +205,12 @@ test('leaf preview profiles target foliage only and preserve physical material v
  }
  assert.equal(p.applyProjectParameters(f,fresh()),f);
 });
+
+test('quick light/shadow contrast is neutral by default and changes ambient independently of exposure and sun',()=>{
+ const original={sun:{intensity:3},environment:{ambient:.8,exposure:1.2}};
+ const high=p.applyProjectParameters(original,p.updateProjectParameter(p.createProjectParameters('contrast'),'lightContrast',1));
+ const low=p.applyProjectParameters(original,p.updateProjectParameter(p.createProjectParameters('contrast'),'lightContrast',-1));
+ assert.equal(high.environment.ambient,.4);assert.equal(low.environment.ambient,1.6);
+ assert.equal(high.environment.exposure,1.2);assert.strictEqual(high.sun,original.sun);
+ assert.strictEqual(p.applyProjectParameters(original,p.createProjectParameters('contrast')),original);
+});

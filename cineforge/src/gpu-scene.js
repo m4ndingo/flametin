@@ -11,7 +11,7 @@ export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
   default:0, sand:1, sandstone:2, stone:2, 'weathered-rock':3,
   copper:4, brass:5, steel:6, orb:7, emissive:8,
-  bark:9, moss:10, soil:11, leaf:12, foliage:12, 'leaf-surface-parity':12, 'leaf-thin-parity':12, 'leaf-reflect-parity':12, water:13, 'water-surface-parity':13, 'water-clear-pool':13, 'water-clear-droplet':42, 'wet-rock':14, wood:15, masonry:16, 'aged-plaster':17, ice:18, 'glacial-ice':18, snow:19, 'shell-nacre':20, 'shell-nacre-interior':21, 'phase-pigment-worn':22, 'phase-laminate-worn':23, 'weathered-masonry':24, 'stained-masonry':24, 'rain-stained-masonry':25, 'sedimentary-rock':26, 'weathered-limestone':26, 'sedimentary-rock-grain':27, 'mineral-microfacet':28, 'mineral-microfacet-varied':29, 'glazed-ceramic':30, 'woven-linen':31, 'tactile-linen':36, 'planed-wood':32, 'speckled-glaze':33, 'planed-wood-varied':34, 'tactile-glaze':35, 'machined-metal':37, 'brushed-metal':38, 'planetary-surface':39, 'orbital-clouds':40, 'atmosphere-shell':41
+  bark:9, moss:10, soil:11, leaf:12, foliage:12, 'leaf-surface-parity':12, 'leaf-thin-parity':12, 'leaf-reflect-parity':12, water:13, 'water-surface-parity':13, 'water-clear-pool':13, 'water-clear-droplet':42, 'wet-rock':14, wood:15, masonry:16, 'aged-plaster':17, ice:18, 'glacial-ice':18, snow:19, 'shell-nacre':20, 'shell-nacre-interior':21, 'phase-pigment-worn':22, 'phase-laminate-worn':23, 'weathered-masonry':24, 'stained-masonry':24, 'rain-stained-masonry':25, 'sedimentary-rock':26, 'weathered-limestone':26, 'sedimentary-rock-grain':27, 'mineral-microfacet':28, 'mineral-microfacet-varied':29, 'glazed-ceramic':30, 'woven-linen':31, 'tactile-linen':36, 'planed-wood':32, 'speckled-glaze':33, 'planed-wood-varied':34, 'tactile-glaze':35, 'machined-metal':37, 'brushed-metal':38, 'planetary-surface':39, 'orbital-clouds':40, 'atmosphere-shell':41, 'weathered-cut-stone':44
 });
 const MAX_TRIANGLES=1_000_000;
 const clamp=(x,a,b,d=a)=>Number.isFinite(x)?Math.max(a,Math.min(b,x)):d;
@@ -66,12 +66,14 @@ const area=(lx,ly,lz,hx,hy,hz)=>{
 /** Build scene for one frame. Static scenes may cache this result; changes to
  * world transforms or geometry require a fresh pack/build before tracing.
  * Throws rather than silently decimating scenes over the triangle cap. */
-export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6}={}){
+export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,materialExtension=null}={}){
   const start=performance.now();
   if(!frame||!Array.isArray(frame.objects))throw Error('GPU scene requires frame.objects');
   if(!Number.isInteger(maxTriangles)||maxTriangles<1||maxTriangles>MAX_TRIANGLES)throw Error('Invalid GPU triangle budget');
   if(!Number.isInteger(leafSize)||leafSize<1||leafSize>32)throw Error('Invalid BVH leaf size');
   const objs=frame.objects.filter(o=>o&&o.visible!==false&&o.mesh);
+  if(!materialExtension&&objs.some(o=>o.material?.clearcoat>0))throw Error('Active clearcoat requires the explicit experimental material layout');
+  if(!materialExtension&&objs.some(o=>o.material?.energySubstrate==='paired-fresnel'))throw Error('Active paired-Fresnel substrate requires its explicit experimental material layout');
   let cap=0;
   for(const {mesh:m} of objs){
     if(!m.indices||m.indices.length%3)throw Error('GPU scene requires indexed triangle meshes');
@@ -82,11 +84,14 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6}={}){
   const raw=new Float32Array(cap*24);
   // Center and conservative bounds for each packed triangle.
   const centers=new Float32Array(cap*3),bounds=new Float32Array(cap*6);
+  const stride=materialExtension?12:8;
   const mdata=[],mmap=new Map();let count=0,skipped=0;
   function getMaterial(spec){
-    const v=packMaterial(spec),key=v.join(',');
+    const v=packMaterial(spec);
+    if(materialExtension){const fields=materialExtension(spec??{},v);if(!Array.isArray(fields)||fields.length!==4||!fields.every(Number.isFinite))throw Error('Invalid candidate material extension');v.push(...fields);}
+    const key=v.join(',');
     let id=mmap.get(key);
-    if(id===undefined){id=mdata.length/8;mmap.set(key,id);mdata.push(...v);}
+    if(id===undefined){id=mdata.length/stride;mmap.set(key,id);mdata.push(...v);}
     return id;
   }
   for(const o of objs){
@@ -95,7 +100,7 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6}={}){
     if([position,rotation,scale].some(a=>a.length!==3||!Array.from(a).every(Number.isFinite)))throw Error('GPU scene requires finite TRS transforms');
     if(scale.some(x=>Math.abs(x)<1e-10))throw Error('GPU scene cannot trace singular object transforms');
     const mirror=scale[0]*scale[1]*scale[2]<0,m=o.mesh,[p,n]=worldGeometry(m,mat4TRS(position,rotation,scale),scale);
-    const kind=mdata[materialId*8+7],growth=m.surfacePhase??m.growth;
+    const kind=mdata[materialId*stride+7],growth=m.surfacePhase??m.growth;
     if(growth!=null&&(!(growth instanceof Float32Array)||growth.length!==p.length/3||!growth.every(Number.isFinite)))throw Error('Surface phase must contain one finite value per vertex');
     if((kind===20||kind===21)&&growth==null)throw Error('Shell material requires one finite growth phase per vertex');
     if((kind===22||kind===23||kind===37||kind===38)&&growth==null)throw Error('Phase material requires one finite surface phase per vertex');
@@ -222,5 +227,5 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6}={}){
     triangles.set(raw.subarray(source,source+24),i*24);
   }
   return {triangles,nodes:nodeRaw.slice(0,nodeCount*32),materials:new Float32Array(mdata),
-    triangleCount:count,nodeCount,materialCount:mdata.length/8,buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax};
+    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax};
 }

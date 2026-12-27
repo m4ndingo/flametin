@@ -20,6 +20,15 @@ struct Hit { t: f32, u: f32, v: f32, index: u32 }
 @group(0) @binding(6) var<storage,read_write> aux: array<vec4f>;
 const PI: f32 = 3.14159265359;
 const MISS: u32 = 0xffffffffu;
+fn freeClearCamera()->bool{let marker=p.pointLights[4].color.w;return marker<=-6.0&&marker>=-11.0;}
+fn firstRayMinT(shadow:bool,ignore:u32)->f32{
+ return select(.00001,.0000001,freeClearCamera()&&!shadow&&ignore==MISS);
+}
+fn waterCausticsEnabled()->bool{
+ let mode=floor(abs(p.pointLights[4].color.w));
+ return p.pointLights[4].color.w<0.0&&(mode==1.0||mode==3.0||mode==5.0||mode==7.0||mode==9.0||mode==11.0);
+}
+
 fn rand(s: ptr<function,u32>) -> f32 {
   *s = *s * 747796405u + 2891336453u;
   let word = ((*s >> ((*s >> 28u) + 4u)) ^ *s) * 277803737u;
@@ -46,6 +55,7 @@ fn boxEntry(o: vec3f, inv: vec3f, n: Node, tmax: f32) -> f32 {
   return select(1e30,lo,hi>=lo);
 }
 fn intersect(o: vec3f, d: vec3f, maxDist: f32, shadow: bool, ignore:u32) -> Hit {
+ let minT=firstRayMinT(shadow,ignore);
   var hit = Hit(maxDist,0.0,0.0,MISS);
   if (p.settings.w == 0u) { return hit; }
   let safe = select(d,select(vec3f(-1e-10),vec3f(1e-10),d>=vec3f(0)),abs(d)<vec3f(1e-10));
@@ -64,7 +74,6 @@ fn intersect(o: vec3f, d: vec3f, maxDist: f32, shadow: bool, ignore:u32) -> Hit 
         let ti = node.first+j;
         if(ti==ignore){continue;}
         let tr = tris[ti];
-        if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
         let q = cross(d,tr.e2.xyz);
         let det = dot(tr.e1.xyz,q);
         if (abs(det)<1e-9) { continue; }
@@ -76,8 +85,8 @@ fn intersect(o: vec3f, d: vec3f, maxDist: f32, shadow: bool, ignore:u32) -> Hit 
         let v = dot(d,r)*di;
         if (v<0.0 || u+v>1.0) { continue; }
         let t = dot(tr.e2.xyz,r)*di;
-        if (t>0.00001 && t<hit.t) {
-          if(shadow){let packed=mats[u32(tr.v.w)].props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}
+        if (t>minT&&t<hit.t) {
+          if(shadow){let packed=mats[u32(tr.v.w)].props.w;let k=u32(packed);if(k==40u||k==41u||k==42u||fract(packed)>0.0005){continue;}}
           hit=Hit(t,u,v,ti);
           if (shadow) { return hit; }
         }
@@ -385,6 +394,76 @@ fn mineralVariedSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f)->Surface{
  let grad=grain*(.008*cg*cb+.021*mg+.0085*fg*fb-.003*pitGrad);
  return Surface(max(base,vec3f(.002)),bumpNormal(n,gn,v,grad),rough);
 }
+// Opt-in metre-scaled hand-cut mineral stone. Previous kind 28/29 use
+// scene-scale relief; this measured-frequency field targets centimetre
+// stone pieces and millimetre grain. No geometry, texture, or light edit.
+fn cutStoneHash(i:vec3i,salt:u32)->f32{
+ let c=bitcast<vec3u>(i);
+ var h=(c.x*73856093u)^(c.y*19349663u)^(c.z*83492791u)^salt;
+ h=(h^(h>>16u))*0x7feb352du;h=(h^(h>>15u))*0x846ca68bu;h=h^(h>>16u);
+ return f32(h&0xffffffu)*(1.0/16777215.0);
+}
+fn cutStoneNoise(q:vec3f,salt:u32)->vec4f{
+ let i=vec3i(floor(q));let f=fract(q);let u=f*f*(3.0-2.0*f);let du=6.0*f*(1.0-f);
+ let a=vec4f(cutStoneHash(i,salt),cutStoneHash(i+vec3i(1,0,0),salt),cutStoneHash(i+vec3i(0,1,0),salt),cutStoneHash(i+vec3i(1,1,0),salt));
+ let b=vec4f(cutStoneHash(i+vec3i(0,0,1),salt),cutStoneHash(i+vec3i(1,0,1),salt),cutStoneHash(i+vec3i(0,1,1),salt),cutStoneHash(i+vec3i(1,1,1),salt));
+ let x0=mix(a.x,a.y,u.x);let x1=mix(a.z,a.w,u.x);let x2=mix(b.x,b.y,u.x);let x3=mix(b.z,b.w,u.x);
+ let z0=mix(x0,x1,u.y);let z1=mix(x2,x3,u.y);
+ let dx=mix(mix(a.y-a.x,a.w-a.z,u.y),mix(b.y-b.x,b.w-b.z,u.y),u.z)*du.x;
+ let dy=mix(x1-x0,x3-x2,u.z)*du.y;
+ return vec4f(mix(z0,z1,u.z),dx,dy,(z1-z0)*du.z);
+}
+fn cutStoneFacet(q:vec3f,salt:u32)->vec4f{
+ let i=vec3i(floor(q));let f=fract(q);
+ var a=vec3f(1,0,0);var b=vec3f(0,1,0);var c=vec3f(0,0,1);
+ if(dot(f,a)<dot(f,b)){let tmp=a;a=b;b=tmp;}
+ if(dot(f,b)<dot(f,c)){let tmp=b;b=c;c=tmp;}
+ if(dot(f,a)<dot(f,b)){let tmp=a;a=b;b=tmp;}
+ let h=vec4f(cutStoneHash(i,salt),cutStoneHash(i+vec3i(a),salt),cutStoneHash(i+vec3i(a+b),salt),cutStoneHash(i+vec3i(1),salt));
+ let slope=(h.y-h.x)*a+(h.z-h.y)*b+(h.w-h.z)*c;
+ return vec4f(h.x+dot(slope,f),slope);
+}
+// Small stone detail disappears conservatively before the sampled footprint
+// exceeds one cell. This limits high-frequency shimmer without a full
+// microgeometry simulation or claiming true self-occluding cavities.
+fn cutStoneBand(frequency:f32,footprint:f32)->f32{
+ return 1.0-smoothstep(.30,1.05,frequency*footprint);
+}
+fn weatheredCutStoneSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f)->Surface{
+ let grain=clamp(m.props.z,0.0,1.0);
+ if(grain<=0.0){return Surface(m.base.xyz,n,m.props.x);}
+ let footprint=2.0*p.up.w*max(.1,distance(q,p.eye.xyz))/f32(p.settings.y)/sqrt(max(.14,abs(dot(gn,v))));
+ let cf=vec3f(43.0,51.0,47.0);
+ let coarse=cutStoneNoise(q*cf+vec3f(3.21,11.67,7.89),0x6a09e667u);let cg=coarse.yzw*cf;
+ let cb=cutStoneBand(51.0,footprint);let mb=cutStoneBand(190.0,footprint);
+ let gb=cutStoneBand(365.0,footprint);let pb=cutStoneBand(680.0,footprint);
+ let fb=cutStoneBand(1280.0,footprint);
+ let mw=vec3f(.37,-.29,.34);let gw=vec3f(-.51,.27,.39);let pw=vec3f(.22,.31,-.27);let fw=vec3f(-.27,.41,.16);
+ var mid=vec4f(.5,0,0,0);var grit=vec4f(.5,0,0,0);var pore=vec4f(.5,0,0,0);var fine=vec4f(.5,0,0,0);
+ if(mb>0.0){mid=cutStoneFacet(mineralRotate(q)*190.0+mw*(coarse.x-.5)+vec3f(13.13,7.41,21.28),0xbb67ae85u);}
+ if(gb>0.0){grit=cutStoneNoise(mineralRotate(q.zxy)*365.0+gw*(coarse.x-.5)+vec3f(6.7,33.3,18.9),0x3c6ef372u);}
+ let mg=mineralUnrotate(mid.yzw)*190.0+dot(mid.yzw,mw)*cg;
+ let gg=mineralUnrotate(grit.yzw).yzx*365.0+dot(grit.yzw,gw)*cg;
+ if(pb>0.0){pore=cutStoneNoise(mineralRotate(q.yzx)*680.0+pw*(grit.x-.5)+vec3f(1.7,24.3,9.1),0xa54ff53au);}
+ if(fb>0.0){fine=cutStoneFacet(mineralRotate(q.zxy)*1280.0+fw*(mid.x-.5)+vec3f(32.71,5.63,9.17),0x510e527fu);}
+ let pg=mineralUnrotate(pore.yzw).zxy*680.0+dot(pore.yzw,pw)*gg;
+ let fg=mineralUnrotate(fine.yzw).yzx*1280.0+dot(fine.yzw,fw)*mg;
+ let pu=clamp((pore.x-.16)/.27,0.0,1.0);let pit=1.0-pu*pu*(3.0-2.0*pu);
+ let pitGrad=pg*(-6.0*pu*(1.0-pu)/.27);
+ let pale=smoothstep(.64,.89,grit.x);
+ let tint=mix(vec3f(.91,.97,1.04),vec3f(1.09,1.025,.90),smoothstep(.2,.8,coarse.x+.22*(mid.x-.5)));
+ // Sparse cavities and paler inclusions affect material reflectance, not
+ // cast shadows. Neutral inclusion mix preserves the local colour family.
+ let factor=clamp(1.0+.20*(coarse.x-.5)*cb+.55*(mid.x-.5)*mb+.48*(grit.x-.5)*gb-.43*(pit-.10)*pb+.31*(pale-.10)*gb+.25*(fine.x-.5)*fb,.55,1.62);
+ let lum=dot(m.base.xyz,vec3f(.2126,.7152,.0722));
+ let mineral=mix(m.base.xyz,vec3f(lum)*vec3f(1.05,1.01,.92),.40*pale*gb*grain);
+ let base=mineral*mix(vec3f(1),mix(vec3f(1),tint,cb)*factor,grain);
+ let rough=clamp(m.props.x+grain*(.10*(pit-.10)*pb+.06*(.5-mid.x)*mb-.045*(pale-.10)*gb+.035*(fine.x-.5)*fb),.50,.99);
+ // Metre amplitudes. Bounded by existing .65-slope normal guard.
+ let grad=grain*(.00036*cg*cb+.00028*mg*mb+.00013*gg*gb-.00012*pitGrad*pb+.000055*fg*fb);
+ return Surface(max(base,vec3f(.002)),bumpNormal(n,gn,v,grad),rough);
+}
+
 // Ceramic dielectric glaze: body pigment, fired-glaze thickness and roughness.
 // A 3D cellular edge field gives hairline crazing without imported textures.
 // Its rectangular line coverage is integrated over a pixel footprint, so it
@@ -795,6 +874,9 @@ fn organicSurface(m:Material,q:vec3f,n:vec3f,gn:vec3f,v:vec3f,phase:f32)->Surfac
   if(b1>0.0){let w1=dot(q.xz,f1)+2.0*noise(q*.8)+select(0.0,phase,kind==43u);g1=f1*cos(w1)*0.0040*b1;}
   if(b2>0.0){let w2=dot(q.xz,f2)+1.4*noise(q*1.3)-select(0.0,phase,kind==43u)*.83;g2=f2*cos(w2)*0.0026*b2;}
   grad=vec3f(g1.x+g2.x,0,g1.y+g2.y)*select(max(.15,grain),grain,kind==43u);
+  // A single orientation for the capillary heightfield: backside reverses
+  // both base normal and perturbation, rather than only the base normal.
+  if(kind==43u&&gn.y<0.0){grad=-grad;}
   rough=clamp(rough,.035,.16);
  }
  return Surface(max(vec3f(.0005),c),bumpNormal(n,gn,v,grad),rough);
@@ -1046,7 +1128,7 @@ fn underwaterSun(q:vec3f,gn:vec3f,insideDir:vec3f,airDir:vec3f,source:u32,absorp
  if(intersect(rayOffset(point,normal),airDir,1e5,true,exit.index).index!=MISS){return vec3f(0);}
  let transmit=1.0-(.0204+.9796*pow(1.0-clamp(dot(normal,airDir),0.0,1.0),5.0));
  var focus=1.0;
- if(p.pointLights[4].color.w<0.0){focus=causticFocus(q.xz,exit.t,p.pointLights[5].color.w,p.pointLights[6].color.w,p.pointLights[7].color.w);}
+ if(waterCausticsEnabled()){focus=causticFocus(q.xz,exit.t,p.pointLights[5].color.w,p.pointLights[6].color.w,p.pointLights[7].color.w);}
  return exp(-absorption*exit.t)*transmit*focus;
 }
 // Finite point lights with inverse-square attenuation and a minimum 25cm
@@ -1097,7 +1179,32 @@ fn pointLights(q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,metal:f32,a:f32,kind:
  return pointDirect(p.pointLights[chosen],q,n,gn,v,base,metal,a,kind,source,brush)*(total/max(weights[chosen],1e-8));
 }
 fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
- var o=o0; var d=d0; var radiance=vec3f(0);var throughput=vec3f(1);var source=MISS;var inWater=false;var absorption=vec3f(0);var scatter=vec3f(0);var inDrop=false;var dropAbsorption=vec3f(0);
+ var o=o0; var d=d0; var radiance=vec3f(0);var throughput=vec3f(1);var source=MISS;
+ let marker=p.pointLights[4].color.w;let mode=floor(abs(marker));
+ let freeClear=freeClearCamera();
+ let underwaterCamera=marker<=-2.0&&(!freeClear||mode<8.0||mode>=10.0);
+ var clearWaterPath=underwaterCamera;
+ var inWater=underwaterCamera;var absorption=vec3f(0);var scatter=vec3f(0);var inDrop=false;var dropAbsorption=vec3f(0);
+ if(marker<=-4.0&&mode<8.0){
+  // Only an actual on-interface free eye uses angular medium selection.
+  // Never jump millimetres along a ray past a real displaced interface.
+  let packed=u32(round(fract(abs(marker))*1048576.0));
+  let nx=f32(packed&1023u)/1023.0*2.0-1.0;let nz=f32(packed>>10u)/1023.0*2.0-1.0;
+  let normal=normalize(vec3f(nx,sqrt(max(0.0,1.0-nx*nx-nz*nz)),nz));
+  inWater=dot(normal,d0)<0.0;
+  if(freeClear){
+   let eps=2.0*max(.000002,max(abs(o.x),max(abs(o.y),abs(o.z)))*.00000096);
+   o+=normal*select(eps,-eps,inWater);
+  }else{o+=d*.001+normal*select(.0001,-.0001,inWater);}
+ }
+ // Exactly one explicit pool is validated by the host. Read the actual
+ // packed linear inverse-metre R43 coefficients; never infer from color.
+ if(underwaterCamera){
+  for(var mi=0u;mi<arrayLength(&mats);mi+=1u){
+   let medium=mats[mi];if(u32(medium.props.w)==43u){absorption=medium.base.xyz;break;}
+  }
+ }
+
  // Closed thin spray can cross several dielectric boundaries on one camera
  // connection. Give those interfaces their own bounded budget; old scenes
  // (no kind42) retain exactly four interactions and the same RNG dimensions.
@@ -1110,7 +1217,9 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   if(hit.index==MISS){
    if(bounce==0u&&captureGuide){guides[pixel]=vec4f(0,0,0,-1);}
    if(bounce==0u&&captureFirst){aux[pixel]=vec4f(0);}
-   radiance+=limitIndirect(throughput*sky(d,bounce==0u)+atmoAccum,bounce);break;
+   // A missed ray while still inside clear water cannot see air sky.
+   // Preserve the previous generic legacy-water behavior for old materials.
+   if(!inWater||(!clearWaterPath&&!underwaterCamera)){radiance+=limitIndirect(throughput*sky(d,bounce==0u)+atmoAccum,bounce);}break;
   }
   if(inWater){
    let trn=exp(-absorption*hit.t);
@@ -1153,7 +1262,7 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   }else if(matOpacity<0.995&&passCount<7u&&rand(s)>=matOpacity){
    o=rayOffset(q,-gn);source=hit.index;passCount+=1u;continue;
   }
-  if(bounce==0u){
+  if(bounce==0u&&(!underwaterCamera||!inWater)){
    let fog=1.0-exp(-max(0.0,p.fog.w)*hit.t*0.30);
    radiance+=throughput*p.fog.xyz*fog;throughput*=1.0-fog;
   }
@@ -1165,6 +1274,7 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   else if(kind==26u||kind==27u){surface=sedimentaryRockSurface(m,q,n,gn,-d);}
   else if(kind==28u){surface=mineralMicroSurface(m,q,n,gn,-d);}
   else if(kind==29u){surface=mineralVariedSurface(m,q,n,gn,-d);}
+  else if(kind==44u){surface=weatheredCutStoneSurface(m,q,n,gn,-d);}
   else if(kind==30u){surface=glazedCeramicSurface(m,q,n,gn,-d);}
   else if(kind==33u){surface=speckledGlazeSurface(m,q,n,gn,-d);}
   else if(kind==35u){surface=tactileGlazeSurface(m,q,n,gn,-d);}
@@ -1192,6 +1302,7 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
   let diskPad=p.pointLights[3].color.w;let diskRadius=select(0.013,max(0.0,diskPad),diskPad!=0.0);let r=sqrt(sunU.x)*diskRadius;let phi=2.0*PI*sunU.y;
   let l=normalize(basis(p.sun.xyz)*vec3f(cos(phi)*r,sin(phi)*r,1));
   if(kind==13u||kind==42u||kind==43u){
+   if(kind==43u){clearWaterPath=true;}
    if(kind==42u){dropInterfaces+=1u;}
    let nl=max(0.0,dot(n,l));
    if(nl>0.0&&dot(gn,l)>0.0&&p.sun.w>0.0&&intersect(rayOffset(q,gn),l,1e5,true,hit.index).index==MISS){
@@ -1205,7 +1316,11 @@ fn trace(o0:vec3f,d0:vec3f,s:ptr<function,u32>,pixel:u32,first:bool)->vec3f{
    if(kind==42u&&dot(n,gn)<.95){opticalN=gn;}
    var reflected=reflect(d,opticalN);
    var transmitted=refract(d,opticalN,eta);
-   if(dot(transmitted,gn)>=0.0){transmitted=refract(d,gn,eta);if(kind!=13u){opticalN=gn;reflected=reflect(d,gn);}}
+   if(kind==43u){
+    // Zero from Snell is genuine TIR; fallback iff a nonzero transmitted
+    // vector or the reflected vector crosses the wrong geometric side.
+    if((length(transmitted)>.1&&dot(transmitted,gn)>=0.0)||dot(reflected,gn)<=0.0){opticalN=gn;transmitted=refract(d,gn,eta);reflected=reflect(d,gn);}
+   }else if(dot(transmitted,gn)>=0.0){transmitted=refract(d,gn,eta);if(kind!=13u){opticalN=gn;reflected=reflect(d,gn);}}
    let totalReflection=length(transmitted)<.1;
    let ci=clamp(dot(v,opticalN),0.0,1.0);
    let ct=sqrt(max(0.0,1.0-eta*eta*(1.0-ci*ci)));
@@ -1334,6 +1449,7 @@ fn intersectsBox(o:vec3f,d:vec3f,node:Node,maxDist:f32)->bool{
  return r.x<=r.y;
 }
 fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
+ let minT=firstRayMinT(shadow,ignore);
  var hit=Hit(maxDist,0.0,0.0,MISS);
  var index=0u;
  // The validated escape graph visits any node at most once.
@@ -1348,7 +1464,6 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    let ti=node.first+j;
    if(ti==ignore){continue;}
    let tr=loadTri(ti);
-   if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
    let q=cross(d,tr.e2.xyz);let det=dot(tr.e1.xyz,q);
    if(abs(det)<1e-9){continue;}
    let di=1.0/det;let tvec=o-tr.v.xyz;
@@ -1356,7 +1471,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    let r=cross(tvec,tr.e1.xyz);let v=dot(d,r)*di;
    if(v<0.0||u+v>1.0){continue;}
    let t=dot(tr.e2.xyz,r)*di;
-   if(t>0.00001&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
+   if(t>minT&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||k==42u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
   }
   index=escapeLinks[index];
  }
@@ -1372,6 +1487,7 @@ export const traceCompatibilityWGSL=(traceWGSL.slice(0,traversalStart)+threadedT
  .replace('@group(0) @binding(6) var<storage,read_write> aux: array<vec4f>;','@group(0) @binding(6) var<storage,read_write> aux: array<vec4f>;\n@group(0) @binding(7) var<storage,read> escapeLinks: array<u32>;')
  .replace(/\btris\[([^\]]+)\]/g,'loadTri($1)')
  .replace(/\bmats\[([^\]]+)\]/g,'loadMaterial($1)')
+ .replace('arrayLength(&mats)','(arrayLength(&rawMats)/2u)')
  .replace('var weights:array<f32,8>;','')
  .replace('weights[i]=w;total+=w;','total+=w;')
  .replace('if(weights[i]>0.0){chosen=i;}','let weight=pointWeight(p.pointLights[i],q);if(weight>0.0){chosen=i;}')
@@ -1397,6 +1513,7 @@ export const traceCompatibilityWGSL=(traceWGSL.slice(0,traversalStart)+threadedT
 // so revisiting a parent cannot change order after the nearest hit improves.
 const parentTraversal = /* wgsl */`
 fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
+ let minT=firstRayMinT(shadow,ignore);
  var hit=Hit(maxDist,0.0,0.0,MISS);
  const PARENT_END:u32=0x1fffffu;
  let oct=select(0u,1u,d.x<0.0)|select(0u,2u,d.y<0.0)|select(0u,4u,d.z<0.0);
@@ -1423,7 +1540,6 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    for(var j=0u;j<node.count;j+=1u){
     let ti=node.first+j;if(ti==ignore){continue;}
     let tr=loadTri(ti);
-   if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
     let q=cross(d,tr.e2.xyz);let det=dot(tr.e1.xyz,q);
     if(abs(det)<1e-9){continue;}
     let di=1.0/det;let tvec=o-tr.v.xyz;
@@ -1431,7 +1547,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
     let r=cross(tvec,tr.e1.xyz);let v=dot(d,r)*di;
     if(v<0.0||u+v>1.0){continue;}
     let t=dot(tr.e2.xyz,r)*di;
-    if(t>0.00001&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
+    if(t>minT&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||k==42u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
    }
   }
   previous=index;index=parent;
@@ -1447,6 +1563,7 @@ export const traceNearCompatibilityWGSL=traceCompatibilityWGSL.slice(0,parentSta
 // revisits. One u32 read per node: 21-bit escape plus first-child bit.
 const directionalTraversal = /* wgsl */`
 fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
+ let minT=firstRayMinT(shadow,ignore);
  var hit=Hit(maxDist,0.0,0.0,MISS);
  const END:u32=0x1fffffu;
  let direction=select(0u,1u,d.x<0.0)|select(0u,2u,d.z<0.0);
@@ -1461,7 +1578,6 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
   for(var j=0u;j<node.count;j+=1u){
    let ti=node.first+j;if(ti==ignore){continue;}
    let tr=loadTri(ti);
-   if(shadow&&u32(mats[u32(tr.v.w)].props.w)==42u){continue;}
    let q=cross(d,tr.e2.xyz);let det=dot(tr.e1.xyz,q);
    if(abs(det)<1e-9){continue;}
    let di=1.0/det;let tvec=o-tr.v.xyz;
@@ -1469,7 +1585,7 @@ fn intersect(o:vec3f,d:vec3f,maxDist:f32,shadow:bool,ignore:u32)->Hit{
    let r=cross(tvec,tr.e1.xyz);let v=dot(d,r)*di;
    if(v<0.0||u+v>1.0){continue;}
    let t=dot(tr.e2.xyz,r)*di;
-   if(t>0.00001&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
+   if(t>minT&&t<hit.t){if(shadow){let packed=loadMaterial(u32(tr.v.w)).props.w;let k=u32(packed);if(k==40u||k==41u||k==42u||fract(packed)>0.0005){continue;}}hit=Hit(t,u,v,ti);if(shadow){return hit;}}
   }
   index=escape;
  }

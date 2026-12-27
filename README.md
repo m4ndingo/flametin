@@ -24,3 +24,7 @@ No hace falta repetir los requisitos técnicos ni arrancar el servidor a mano. `
 Portada reconstruida en CineForge con proporciones medidas del avatar y sólidos 3D biselados. Render físico 960×540 / 24 muestras, CPU software, sin modelos ni texturas externas. [Reporte](./cineforge/media/flametin-avatar-v2-render.json). La versión estilizada anterior se conserva como ejemplo independiente.
 
 La skill incluye una ruta automática para escenas de agua con flotación, superficie libre, menisco, salpicaduras y comprobaciones de óptica. [API de agua y ejemplo neutro reproducible](./cineforge/docs/fluid-api.md). Son aproximaciones procedurales verificables, no un simulador CFD tridimensional.
+
+### ModelKit local
+
+Tras clonar la rama de prueba que se indique, `cd flametin/cineforge`, ejecuta `npm run test:modelkit` y `npm run serve` para abrir `/modelkit.html`. La variante `0.5.82-core.1` incorpora el núcleo de motor 0.5.82 y su ModelKit de geometría; conserva exactamente las escenas de código y visores públicos anteriores, sin estudios nuevos ni el frontend de laboratorio. La skill exige un informe local del modelo y limitaciones observadas.

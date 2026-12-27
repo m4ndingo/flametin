@@ -74,6 +74,8 @@ export function prepareGpuAnimation(input){
   let scanReason='',maxFull=0;
   for(let i=0;i<count;i++){
     const f=i===0?first:frame(i);
+    if(f.objects.some(o=>visible(o)&&o.material?.energySubstrate==='paired-fresnel'))throw Error('Paired-Fresnel experimental ABI requires full per-frame packing; optimized animation unavailable');
+    if(f.objects.some(o=>visible(o)&&o.material?.clearcoat>0))throw Error('Clearcoat experimental ABI requires full per-frame packing; optimized animation unavailable');
     if(f.objects.length!==slots){scanReason='Object slot count changed across timeline';break;}
     let whole=0;
     for(let j=0;j<slots;j++){
