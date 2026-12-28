@@ -7,7 +7,7 @@ import { researchProjectContext } from './research-validation.js';
 import {researchStillCandidates} from './research-still.js';
 import { createProjectCatalog, normalizeProjectTime, validModuleName } from './project-catalog.js';
 import {createFramePreparation} from './frame-preparation.js';
-import { getLatestRender, deleteLatestRender } from './local-renders.js';
+import { getLatestRenderMetadata, getLatestRender, deleteLatestRender } from './local-renders.js';
 import { createParameterPanel } from './parameter-panel.js';
 import { applyProjectParameters, parameterSettingsKey, parameterInteraction, loadParameterDraft, loadProjectParameters, saveParameterDraft, createProjectParameters } from './project-parameters.js';
 
@@ -33,7 +33,7 @@ const state = {
   fixedResolution: null, resolutionMode:null, stats: null, mode:'live', parameters:null,liveFailure:null,compareActive:false,
   cpuPreparation:{mode:'none',pending:false,timings:null,displayedTime:null}
 };
-let localRenderRequest=0,localRenderUrl=null,localRenderKey=null;
+let localRenderRequest=0,localRenderUrl=null,localRenderKey=null,localRenderLoading=null,localRenderDeleting=null,localRenderSuspended=false;
 let renderer = null, raf = 0, last = 0, lastDraw = 0, fpsSamples = [], lastAdapt = 0;
 let parameterPanel=null,compareWipe=null;
 let framePreparation=null,preparedRaw=null,frameRequest=null;
@@ -216,49 +216,96 @@ function formatTime(t) {
   return t.toFixed(2).padStart(5, '0');
 }
 function releaseLocalRender(){
-  const video=$('local-render-video');video.pause();video.removeAttribute('src');video.load();
-  if(localRenderUrl){URL.revokeObjectURL(localRenderUrl);localRenderUrl=null;}
-  localRenderKey=null;
+  const video=$('local-render-video');
+  // No media reset when the ordinary shell never attached a payload.
+  if(localRenderUrl){video.pause();video.removeAttribute('src');video.load();URL.revokeObjectURL(localRenderUrl);localRenderUrl=null;}
+  video.hidden=true;localRenderKey=null;
+  const download=$('local-render-download');download.hidden=true;download.removeAttribute('href');
+  $('local-render-watch').hidden=false;$('local-render-watch').disabled=false;$('local-render-delete').disabled=false;
   $('local-render-panel').hidden=true;$('local-render-status').hidden=true;
 }
-async function refreshLocalRender(){
-  const film=state.film;if(!film||params.get('ui')==='0')return;
-  const request=++localRenderRequest;
+async function refreshLocalRender({load=false}={}){
+  const film=state.film;if(localRenderSuspended||!film||params.get('ui')==='0')return;
+  // No focus/notification lookup can overtake a current explicit read/delete.
+  // Coalesce the notifications into one refresh when that ticket settles.
+  const pending=[localRenderLoading,localRenderDeleting].find(t=>t?.request===localRenderRequest);
+  if(pending){if(!load)pending.refresh=true;return;}
+  const request=++localRenderRequest,ticket={request,refresh:false};
+  const active=()=>request===localRenderRequest&&state.film===film;
+  const wantsPayload=load||params.get('rendered')==='1';
+  if(wantsPayload){localRenderLoading=ticket;$('local-render-watch').disabled=true;$('local-render-delete').disabled=true;}
   try {
-    const record=await getLatestRender(film.id);
-    if(request!==localRenderRequest||state.film!==film)return;
+    let m=await getLatestRenderMetadata(film.id),record=null;
+    if(!active())return;
     $('local-render-status').hidden=true;
-    if(!record){if(localRenderUrl)releaseLocalRender();return;}
-    const {blob,metadata:m}=record;
-    // Do not reload on focus when the same result is already visible.
-    const tag=film.id+'|'+m.createdAt+'|'+m.size;
-    if(tag===localRenderKey)return;
+    if(!m){if(localRenderKey)releaseLocalRender();return;}
+    const tagOf=meta=>film.id+'|'+meta.createdAt+'|'+meta.size;
+    let tag=tagOf(m);
+    // Focus and same-project notifications never materialize an unchanged
+    // payload. Normal scene links expose the saved clip as metadata first.
+    if(tag===localRenderKey&&(localRenderUrl||!wantsPayload))return;
+    if(wantsPayload){
+      record=await getLatestRender(film.id);
+      if(!active())return;
+      if(!record){if(localRenderKey)releaseLocalRender();return;}
+      // Use metadata from the same atomic record as the payload, not the
+      // earlier lookup (another tab may have replaced the clip meanwhile).
+      m=record.metadata;tag=tagOf(m);
+    }
     releaseLocalRender();
-    localRenderKey=tag;localRenderUrl=URL.createObjectURL(blob);
     $('local-render-title').textContent=film.title+' · vídeo de mi GPU';
     $('local-render-meta').textContent=`${m.start.toFixed(2)}–${(m.start+m.duration).toFixed(2)} s de escena · clip ${m.duration.toFixed(3).replace(/\.?0+$/,'')} s · ${m.width} × ${m.height} · ${m.fps} FPS · ${m.samples} muestras/fotograma`;
-    const video=$('local-render-video');video.src=localRenderUrl;video.loop=$('local-render-loop').checked;
-    $('local-render-download').href=localRenderUrl;$('local-render-download').download=m.filename;
-    $('local-render-error').hidden=true;$('local-render-panel').hidden=false;video.load();
+    const video=$('local-render-video'),download=$('local-render-download');
+    if(record){
+      localRenderUrl=URL.createObjectURL(record.blob);video.src=localRenderUrl;video.loop=$('local-render-loop').checked;
+      video.hidden=false;download.href=localRenderUrl;download.download=m.filename;download.hidden=false;
+      $('local-render-watch').hidden=true;video.load();
+    }
+    localRenderKey=tag;$('local-render-error').hidden=true;$('local-render-panel').hidden=false;
     if(params.get('rendered')==='1'&&!state.localRenderFocused){state.localRenderFocused=true;$('local-render-panel').scrollIntoView?.({behavior:'smooth',block:'start'});}
   } catch(e) {
-    if(request!==localRenderRequest||state.film!==film)return;
+    if(!active())return;
     $('local-render-status').textContent='No se pudo consultar la biblioteca local de vídeo. '+(e?.message||e);
     $('local-render-status').hidden=false;
+  } finally{
+    if(localRenderLoading===ticket){
+      localRenderLoading=null;
+      if(active()){$('local-render-watch').disabled=false;$('local-render-delete').disabled=false;if(ticket.refresh)refreshLocalRender();}
+    }
   }
 }
+$('local-render-watch').addEventListener('click',()=>refreshLocalRender({load:true}));
 $('local-render-video').addEventListener('play',pause);
 $('local-render-video').addEventListener('error',()=>{
   if(localRenderUrl){$('local-render-error').textContent='No se pudo reproducir este archivo WebM. Puedes descargarlo y abrirlo en otro reproductor.';$('local-render-error').hidden=false;}
 });
 $('local-render-loop').addEventListener('change',()=>{$('local-render-video').loop=$('local-render-loop').checked;});
 $('local-render-delete').addEventListener('click',async ()=>{
-  const film=state.film;if(!film||!localRenderUrl||!confirm('¿Eliminar el último vídeo guardado localmente de este proyecto?'))return;
-  try{await deleteLatestRender(film.id);if(state.film===film){releaseLocalRender();await refreshLocalRender();}}
-  catch(e){$('local-render-error').textContent=e?.message||String(e);$('local-render-error').hidden=false;}
+  const film=state.film;
+  if(localRenderSuspended||!film||!localRenderKey||[localRenderLoading,localRenderDeleting].some(t=>t?.request===localRenderRequest)||!confirm('¿Eliminar el último vídeo guardado localmente de este proyecto?'))return;
+  const ticket={request:++localRenderRequest,refresh:false};localRenderDeleting=ticket;
+  const active=()=>localRenderDeleting===ticket&&ticket.request===localRenderRequest&&state.film===film&&!localRenderSuspended;
+  $('local-render-watch').disabled=true;$('local-render-delete').disabled=true;
+  let deleted=false;
+  try{
+    // The explicitly confirmed transaction completes even if the user
+    // navigates elsewhere. Only its UI continuation is generation-bound.
+    await deleteLatestRender(film.id);deleted=true;
+  }catch(e){
+    if(active()){$('local-render-error').textContent=e?.message||String(e);$('local-render-error').hidden=false;}
+  }finally{
+    const current=active();
+    if(localRenderDeleting===ticket)localRenderDeleting=null;
+    if(current){
+      if(deleted)releaseLocalRender();
+      $('local-render-watch').disabled=false;$('local-render-delete').disabled=false;
+      if(deleted||ticket.refresh)await refreshLocalRender();
+    }
+  }
 });
 window.addEventListener('focus',refreshLocalRender);
-window.addEventListener('pagehide',()=>{abortPreviewLoad();++localRenderRequest;releaseLocalRender();});
+window.addEventListener('pagehide',()=>{localRenderSuspended=true;abortPreviewLoad();++localRenderRequest;releaseLocalRender();});
+window.addEventListener('pageshow',e=>{if(e.persisted&&localRenderSuspended){localRenderSuspended=false;refreshLocalRender();}});
 try{
   const channel=new BroadcastChannel('cineforge-local-renders');
   channel.addEventListener('message',e=>{if(e.data?.projectId===state.film?.id)refreshLocalRender();});

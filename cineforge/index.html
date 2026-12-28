@@ -84,10 +84,11 @@
         <span class="chip">WEBM · RENDER EXPORTADO</span>
       </div>
       <p class="proof-desc" id="local-render-meta"></p>
-      <video id="local-render-video" controls playsinline preload="metadata"></video>
+      <button id="local-render-watch" type="button">Cargar vídeo guardado</button>
+      <video id="local-render-video" controls playsinline preload="metadata" hidden></video>
       <div class="local-render-actions">
         <label><input id="local-render-loop" type="checkbox"> Repetir</label>
-        <a id="local-render-download" href="" download>Descargar opcionalmente ↓</a>
+        <a id="local-render-download" download hidden>Descargar opcionalmente ↓</a>
         <button id="local-render-delete" type="button">Eliminar copia local</button>
       </div>
       <p class="proof-desc">Puedes ver esta película sin descargarla. Es una grabación renderizada, no una vista 3D interactiva. Se guarda únicamente en este navegador y dispositivo; no se sincroniza.</p>
