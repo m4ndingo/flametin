@@ -1,6 +1,7 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.js';
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightPreview,RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
-const ordinaryPreviewFrame=(film,frame)=>denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,frame)),film);
+const ordinaryPreviewFrame=(film,frame)=>denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(frame,'Film preview'))),film);
 import { Renderer } from './renderer.js';
 import {releasePageUrl,releaseAssetUrl} from './release.js';
 import { attachABWipe } from './ab-wipe.js';

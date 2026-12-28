@@ -46,6 +46,8 @@ export interface SceneObject {
   rotation: Vec3;
   scale: Vec3;
   castShadow?: boolean;
+  /** Opt-in per-original-vertex linear RGB multiplier [0,2], exact length positions.length. Direct dry still P/R only. */
+  vertexColorMultiplier?: Float32Array;
 }
 export interface Camera {
   eye: Vec3;
@@ -222,6 +224,15 @@ export interface RenderOptions {
   quality?: Quality;
   mesh?: boolean;
   aspect?: number;
+  /** Explicit direct authored vertex RGB route; not enabled by Film/player/export. */
+  vertexColorExperiment?: boolean;
+}
+export interface WebGpuFrameOptions {
+  width?: number;
+  height?: number;
+  reuseKey?: string | null;
+  /** Explicit authored still only: stock-fast ordinary R, no reuse. */
+  vertexColorExperiment?: boolean;
 }
 export interface RendererContract {
   render(frame: Frame, options?: RenderOptions): void | unknown;
@@ -398,6 +409,8 @@ export class Film implements FilmContract {
 }
 export class Renderer implements RendererContract {
   constructor(canvas: HTMLCanvasElement);
+  static createAsync(canvas: HTMLCanvasElement, options?: {signal?: AbortSignal; onStatus?: (event: unknown)=>void; yieldToMain?: (ms: number)=>Promise<void>; maxWaitMs?: number}): Promise<Renderer>;
+  prepareFrameAsync(frame: Frame, options?: RenderOptions & {signal?: AbortSignal; onStatus?: (event: unknown)=>void; yieldToMain?: (ms: number)=>Promise<void>; maxWaitMs?: number}): Promise<this>;
   render(frame: Frame, options?: RenderOptions): unknown;
   dispose(): void;
 }

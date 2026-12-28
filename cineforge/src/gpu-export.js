@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 // Deterministic GPU export. No wall-clock MediaRecorder and no external muxer.
 // VP8/VP9 WebM via WebCodecs; portable lossless ZIP fallback.
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightOffline,RECT_OFFLINE_UNAVAILABLE} from './rect-light-entry.js';
@@ -122,7 +123,7 @@ function validateOptions(film,start,duration,fps,width,height,samples){
  */
 export async function exportGpuClip({renderer,film,start=0,duration=film.duration-start,fps=film.fps??24,width=1920,height=1080,samples=1,onProgress,signal,forceFrames=false,preferAnimation=true}={}){
  const frameCount=validateOptions(film,start,duration,fps,width,height,samples);
- const rectFailure=e=>/^(RectLight|Rectangle) R:/.test(String(e?.message??e));
+ const rectFailure=e=>/^(?:(?:RectLight|Rectangle) R:|Vertex RGB multiplier:)/.test(String(e?.message??e));
  if(rectLightAdvertised(film))throw Error(RECT_OFFLINE_UNAVAILABLE);
  if(finiteDryAdvertised(film))throw Error('Finite dry volume: animation/export not supported');
  if(!renderer||typeof renderer.setFrame!=='function'||typeof renderer.sample!=='function'||!renderer.canvas)throw Error('WebGpuRenderer no disponible para exportación.');
@@ -140,8 +141,8 @@ export async function exportGpuClip({renderer,film,start=0,duration=film.duratio
   await yieldUI();abortIf(signal);const prepareStart=now();
   try{
    const candidate=await prepareGpuAnimation({film,start,count:frameCount,fps});
-   if(candidate.optimized===true&&typeof candidate.update==='function'&&candidate.count===frameCount)animation={...candidate,frame(index){return denyRectLightOffline(assertRectLightFilmFrame(film,candidate.frame(index)),film);},update(index){
-     const checked=candidate.update(index);denyRectLightOffline(assertRectLightFilmFrame(film,checked.frame),film);return checked;
+   if(candidate.optimized===true&&typeof candidate.update==='function'&&candidate.count===frameCount)animation={...candidate,frame(index){return denyRectLightOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(candidate.frame(index),'GPU export animation')),film);},update(index){
+     const checked=candidate.update(index);denyVertexColorOffline(checked.frame,'GPU export animation');denyRectLightOffline(assertRectLightFilmFrame(film,checked.frame),film);return checked;
    }};
    else animationReason=candidate.reason||'No hay geometría estática reutilizable.';
   }catch(e){abortIf(signal);if(e?.name==='AbortError'||rectFailure(e))throw e;animationReason=String(e?.message??e);}
@@ -177,7 +178,7 @@ export async function exportGpuClip({renderer,film,start=0,duration=film.duratio
      animationReason='Actualización BVH no disponible: '+String(e?.message??e);animation=null;
     }
    }
-   if(!preparedByPlan)await renderer.setFrame(denyRectLightOffline(denyFiniteDryOffline(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,film.frame(t)))),film),{width,height});
+   if(!preparedByPlan)await renderer.setFrame(denyRectLightOffline(denyFiniteDryOffline(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(t),'GPU export')))),film),{width,height});
    abortIf(signal);
    if(usedOptimized)optimizedFrames++;else fullFrames++;
 

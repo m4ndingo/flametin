@@ -41,6 +41,8 @@ function assertOrdinaryRasterRectScope(frame,options){
   }
   assertNoAuthoredRectTag(frame);
 }
+import {vertexColorPreviewRoute,vertexColorRasterSources,assertVertexColorPreviewDataBeforeRect} from './vertex-color-preview.js';
+import {vertexColorNeedsShader} from './vertex-color-multiplier.js';
 const VERTEX = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -1720,7 +1722,7 @@ export class Renderer {
   this.atmospherePrograms=null;this.snellShaders=null;this.clearcoatProgram=null;this.energySubstrateProgram=null;this.extendedLightingProgram=null;this.inspectionReceiver=null;this.inspectionAbove=null;this.inspectionReceiverEpoch=0;
   this.sky=deferPrograms?null:makeProgram(g,SKY_VERT,SKY_FRAG);
   this.skyVAO=g.createVertexArray();
-  this.cache=new WeakMap();this.resources=new Set();
+  this.cache=new WeakMap();this.resources=new Set();this.vertexColorProgram=null;
   this._meshEpoch=0;this._meshRenderDepth=0;this._meshFrameUpload=null;
   this.shadowSize=0;this.shadowTexture=null;this.shadowFBO=null;this.submergedShadowSize=0;this.submergedShadowTexture=null;this.submergedShadowFBO=null;this.poolOpaqueTexture=null;this.planarTexture=null;this.opaqueDepthTexture=null;this.opaqueDepthFBO=null;this.opaqueDepthSize=null;this.surfaceDepthTexture=null;this.surfaceDepthFBO=null;this.surfaceDepthSize=null;this.transmissionDepthTexture=null;this.transmissionDepthFBO=null;this.transmissionDepthSize=null;this.transmissionTexture=null;
   this.bloom=null;this.captureFBO=null;this.captureSizes=new WeakMap();this.waterColor=null;
@@ -1764,13 +1766,20 @@ export class Renderer {
   * Explicit inspection receiver programs remain opt-in in their own runtime. */
  async prepareFrameAsync(frame,options={}){
   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
-  assertOrdinaryRasterRectScope(frame,options);
+  assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);
   if(this._disposed)throw Error('Renderer WebGL2 liberado');
   const {signal,onStatus,yieldToMain,maxWaitMs}=options,prep={signal,onStatus,yieldToMain,maxWaitMs};
   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+  vertexColorPreviewRoute(frame,options); // complete validation before allocation/wait
   await this._prepareBaseProgramsAsync(prep);
   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
-  assertOrdinaryRasterRectScope(frame,options);
+  assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);
+  const vertexColor=vertexColorPreviewRoute(frame,options); // fresh after await; never use stale zero-ness
+  if(vertexColor){
+   if(vertexColorNeedsShader(vertexColor)&&!this.vertexColorProgram){const src=vertexColorRasterSources(rasterShaderSources(false),true);await this._prepareProgramGroup('vertex-color',[{key:'color',label:'color continuo por vértice experimental',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.vertexColorProgram=x.color;},prep);}
+   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
+   assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);vertexColorPreviewRoute(frame,options);return this;
+  }
   const env=frame.environment??{},objects=frame.objects??[];
   const finiteView=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   const ext=finiteView?.lights??extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
@@ -1790,7 +1799,16 @@ export class Renderer {
    const transparent=objects.some(o=>o?.mesh&&o.visible!==false&&(Math.max(0,Math.min(1,finite(o.material?.opacity,1)))<0.999||[48,49].includes(rasterMaterialKind(o.material?.kind))));
    if(b.intensity>0||transparent)group('bloom',[{key:'bright',label:'bloom brillante',vs:SKY_VERT,fs:BLOOM_BRIGHT_FRAG},{key:'blur',label:'bloom filtro',vs:SKY_VERT,fs:BLOOM_BLUR_FRAG},{key:'composite',label:'bloom compuesto',vs:SKY_VERT,fs:BLOOM_COMPOSITE_FRAG}],x=>{this._bloomProgramBundle=x;});
   }
-  await Promise.all(jobs);if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertOrdinaryRasterRectScope(frame,options);return this;
+  await Promise.all(jobs);if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);if(vertexColorPreviewRoute(frame,options))throw Error('Vertex color P: authored route changed during preparation');return this;
+ }
+ _ensureVertexColorProgram(){
+  if(!this.vertexColorProgram){
+   if(this._asyncProgramMode)throw Error('Vertex color P: prepareFrameAsync required before drawing');
+   const src=vertexColorRasterSources(rasterShaderSources(false),true);
+   try{this.vertexColorProgram=makeInspectionProgram(this.gl,src.VERTEX,src.FRAGMENT);}
+   catch(error){throw Error('Vertex color P: '+(error?.message??error));}
+  }
+  return this.vertexColorProgram;
  }
  _ensureAtmospherePrograms(){
   if(!this.atmospherePrograms){
@@ -2146,12 +2164,34 @@ export class Renderer {
    let min=[Infinity,Infinity,Infinity], max=[-Infinity,-Infinity,-Infinity];
    for(let i=0;i<mesh.positions.length;i+=3){for(let d=0;d<3;d++){const v=mesh.positions[i+d];min[d]=Math.min(min[d],v);max[d]=Math.max(max[d],v);}}
    g.bindVertexArray(null);
-   Object.assign(m,{mesh,count:indices.length,indices,min,max,lastMeshEpoch:this._meshEpoch,createdMeshEpoch:this._meshEpoch,
+   Object.assign(m,{mesh,count:indices.length,indices,min,max,lastMeshEpoch:this._meshEpoch,createdMeshEpoch:this._meshEpoch,vertexCount:mesh.positions.length/3,positionSource:mesh.positions,normalSource:mesh.normals,indexSource:mesh.indices,
     bytes:(mesh.positions.byteLength??0)+(mesh.normals.byteLength??0)+indices.byteLength+(growth?.byteLength??0),wireBytes:0,wireEpoch:null});
   }catch(error){g.bindVertexArray(null);this._deleteMesh(m);throw error;}
   this.cache.set(mesh,m);this.resources.add(m);this.stats.uploadedMeshes++;
   if(this._meshFrameUpload){this._meshFrameUpload.meshes++;this._meshFrameUpload.bytes+=m.bytes;}
   return m;
+ }
+ // Per-instance color VAO shares the original mesh position/normal/index
+ // buffers. No source geometry copy, no new vertices or secondary EBO.
+ _vertexColorView(m,signedRGB){
+  if(!(signedRGB instanceof Int8Array)||signedRGB.length!==m.vertexCount*3||m.mesh.positions!==m.positionSource||m.mesh.normals!==m.normalSource||m.mesh.indices!==m.indexSource)throw Error('Vertex color P: source mesh topology/arrays must remain immutable');
+  const views=m.vertexColorViews??(m.vertexColorViews=new Set());
+  for(const view of views)if(view.codes.length===signedRGB.length&&view.codes.every((value,i)=>value===signedRGB[i])){view.lastEpoch=this._meshEpoch;return view;}
+  const g=this.gl,view={owner:m,vao:null,buffer:null,codes:signedRGB,bytes:signedRGB.byteLength,lastEpoch:this._meshEpoch,createdEpoch:this._meshEpoch};
+  try{
+   view.vao=g.createVertexArray();view.buffer=g.createBuffer();if(!view.vao||!view.buffer)throw Error('Vertex color P: unable to allocate color VAO/buffer');
+   g.bindVertexArray(view.vao);
+   g.bindBuffer(g.ARRAY_BUFFER,m.vb);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,g.FLOAT,false,0,0);
+   g.bindBuffer(g.ARRAY_BUFFER,m.nb);g.enableVertexAttribArray(1);g.vertexAttribPointer(1,3,g.FLOAT,false,0,0);
+   g.bindBuffer(g.ARRAY_BUFFER,view.buffer);g.bufferData(g.ARRAY_BUFFER,signedRGB,g.STATIC_DRAW);g.enableVertexAttribArray(3);g.vertexAttribPointer(3,3,g.BYTE,true,0,0);
+   g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,m.ib);g.bindVertexArray(null);this._checkGl('subida de color por vértice');
+  }catch(error){g.bindVertexArray(null);if(view.vao)g.deleteVertexArray(view.vao);if(view.buffer)g.deleteBuffer(view.buffer);throw error;}
+  views.add(view);m.bytes+=view.bytes;if(this._meshFrameUpload)this._meshFrameUpload.bytes+=view.bytes;this.stats.vertexColorUploads=(this.stats.vertexColorUploads??0)+1;
+  return view;
+ }
+ _dropVertexColorView(m,view){
+  if(!m.vertexColorViews?.delete(view))return;
+  const g=this.gl;g.deleteVertexArray(view.vao);g.deleteBuffer(view.buffer);m.bytes-=view.bytes;
  }
  _wire(m){
   if(m.wire)return m.wire;
@@ -2165,7 +2205,7 @@ export class Renderer {
   return wire;
  }
  _deleteMesh(m){
-  const g=this.gl;if(m.vao)g.deleteVertexArray(m.vao);for(const b of [m.vb,m.nb,m.ib,m.gb,m.wire])if(b)g.deleteBuffer(b);
+  const g=this.gl;for(const view of m.vertexColorViews??[])this._dropVertexColorView(m,view);if(m.vao)g.deleteVertexArray(m.vao);for(const b of [m.vb,m.nb,m.ib,m.gb,m.wire])if(b)g.deleteBuffer(b);
  }
  _dropMesh(m){
   this._deleteMesh(m);this.cache.delete(m.mesh);this.resources.delete(m);
@@ -2177,7 +2217,10 @@ export class Renderer {
    // validated by the batched GL check. Remove only allocations from it.
    for(const m of this.resources){
     if(m.createdMeshEpoch===epoch)this._dropMesh(m);
-    else if(m.wire&&m.wireEpoch===epoch){this.gl.deleteBuffer(m.wire);m.wire=null;m.wireBytes=0;m.wireEpoch=null;}
+    else {
+     if(m.wire&&m.wireEpoch===epoch){this.gl.deleteBuffer(m.wire);m.wire=null;m.wireBytes=0;m.wireEpoch=null;}
+     for(const view of m.vertexColorViews??[])if(view.createdEpoch===epoch)this._dropVertexColorView(m,view);
+    }
    }
    return;
   }
@@ -2185,6 +2228,7 @@ export class Renderer {
   const evict=m=>{evictedMeshes++;evictedBytes+=m.bytes+m.wireBytes;this._dropMesh(m);};
   const stale=[];
   for(const m of this.resources){
+   for(const view of m.vertexColorViews??[])if(epoch-view.lastEpoch>1)this._dropVertexColorView(m,view);
    const age=epoch-m.lastMeshEpoch,bytes=m.bytes+m.wireBytes;
    if(age===0){currentEntries++;currentBytes+=bytes;}
    else if(age>MESH_GRACE_EPOCHS)evict(m);
@@ -2242,8 +2286,9 @@ export class Renderer {
   for(const p of [b.bright,b.blur,b.composite])if(p&&!Object.values(this._bloomProgramBundle??{}).includes(p))g.deleteProgram(p.p);
   this.bloom=null;
  }
- _meshDraw(m,wire=false){
-  const g=this.gl;g.bindVertexArray(m.vao);
+ _meshDraw(m,wire=false,vertexColorView=null){
+  if(vertexColorView&&(wire||vertexColorView.owner!==m||!m.vertexColorViews?.has(vertexColorView)))throw Error('Vertex color P: invalid color VAO/pass');
+  const g=this.gl;g.bindVertexArray(vertexColorView?.vao??m.vao);
   g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,wire?this._wire(m):m.ib);
   g.drawElements(wire?g.LINES:g.TRIANGLES,wire?m.count*2:m.count,g.UNSIGNED_INT,0);
   this.stats.drawCalls++;if(!wire)this.stats.triangles+=m.count/3;
@@ -2255,7 +2300,7 @@ export class Renderer {
   */
  render(frame,options={}){
   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
-  assertOrdinaryRasterRectScope(frame,options);
+  assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);
   // Some direct validation callers borrow this method without constructing
   // a Renderer. Preserve their validation-only entry point.
   if(!Number.isInteger(this._meshEpoch))return Renderer.prototype._renderScoped.call(this,frame,options);
@@ -2274,6 +2319,9 @@ export class Renderer {
   }
  }
  _renderScoped(frame,options={}){
+  // Fail closed before entering inspection fallback or touching GL.
+  const vertexColor=vertexColorPreviewRoute(frame,options);
+  if(vertexColor)return this._renderFrame(frame,options,null,null,vertexColorNeedsShader(vertexColor)?vertexColor:null);
   const finitePreview=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   if(finitePreview)return this._renderFrame(finitePreview.frame,options,null,finitePreview);
   extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
@@ -2306,7 +2354,7 @@ export class Renderer {
    result.inspectionReceiver={state:'fallback',reason:error?.message||String(error)};return result;
   }
  }
- _renderFrame(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={},inspection=null,finitePreview=null){
+ _renderFrame(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={},inspection=null,finitePreview=null,vertexColor=null){
   const start=performance.now(),g=this.gl;
   finitePreview=finitePreview??finiteDryPreview(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
   const lightsRoute=finitePreview?.lights??extendedLightingRoute(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
@@ -2346,12 +2394,12 @@ export class Renderer {
   const snellActive=!!(snellTransmission||transmission?.projection==='planar-snell'),snellShaders=snellActive?this._ensureSnellShaders():null;
   const atmospherePrograms=atmosphere?this._ensureAtmospherePrograms():null;
   if(extLighting&&(atmosphere||substrate||clearcoat||inspection||snellActive))throw Error("Extended lighting exclusive P route");
-  const colorProgram=atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
+  const colorProgram=vertexColor?this._ensureVertexColorProgram():atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
   const firstFrame=this.diagnosticFrame===0,checkDue=firstFrame||start-this.lastGlCheckTime>=2000||this.diagnosticFrame%120===0;
   quality=String(quality).toLowerCase();
   const draft=['draft','borrador','low'].includes(quality),cine=['cine','cinema','high','export'].includes(quality);
   const shadowSize=draft?512:cine?2048:1024;
-  this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:shadowSize,...(clearcoat?{experimentalClearcoat:true}:{}),...(substrate?{experimentalSubstrateEnergy:true}:{}),...(atmosphere?{experimentalAtmosphere:true}:{})};
+  this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:shadowSize,...(clearcoat?{experimentalClearcoat:true}:{}),...(substrate?{experimentalSubstrateEnergy:true}:{}),...(atmosphere?{experimentalAtmosphere:true}:{}),...(vertexColor?{experimentalVertexColor:true,vertexColorShadedObjects:vertexColor.size,vertexColorUploads:0}:{})};
   this._shadow(shadowSize);
   const objects=frame.objects||[],camera=frame.camera||{},env=frame.environment||{},sun=frame.sun||{};
   const cameraMedium=(_reflectionPass?.underwater||_reflectionPass?.waterline)?_reflectionPass.medium:clearWaterCamera(frame);
@@ -2373,11 +2421,12 @@ export class Renderer {
    const materialKind=rasterMaterialKind(o.material?.kind);
    if(((materialKind>=20&&materialKind<=23)||materialKind===41)&&!(o.mesh.surfacePhase??o.mesh.growth))throw Error('Phase material requires growth phase attribute');
    const gpu=this._mesh(o.mesh),pos=vec(o.position,zero),rot=vec(o.rotation,zero),scale=typeof o.scale==='number'?[o.scale,o.scale,o.scale]:vec(o.scale,identityScale);
+   const view=vertexColor?.get(o),vertexColorView=view?this._vertexColorView(gpu,view.signedRGB):null;
    const model=mat4TRS(pos,rot,scale);
    const opacity=o.material?.opacity===undefined?1:Math.max(0,Math.min(1,finite(o.material.opacity,1)));
    const isTransparent=!isClearWater(o.material?.kind)&&(opacity<0.999||materialKind===48||materialKind===49);
    const half=Math.hypot(...gpu.min.map((x,i)=>Math.max(Math.abs(x),Math.abs(gpu.max[i]))*Math.abs(scale[i])));
-   const entry={o,gpu,model,materialKind,opacity,sortDepth:Math.hypot(...sub(pos,eye))-half,centerDepth:Math.hypot(...sub(pos,eye))};
+   const entry={o,gpu,model,materialKind,opacity,vertexColorView,sortDepth:Math.hypot(...sub(pos,eye))-half,centerDepth:Math.hypot(...sub(pos,eye))};
    if(isTransparent)transparentDraws.push(entry);else opaqueDraws.push(entry);
    if(!isTransparent&&o.castShadow!==false){rad=Math.max(rad,Math.hypot(...sub(pos,center))+half);}
   }
@@ -2515,14 +2564,20 @@ export class Renderer {
    this._u(p,'uSurfaceDepth','i',4);this._u(p,'uReceiverAbsorption','v',medium);g.activeTexture(g.TEXTURE0);
   }
   if(mesh){g.enable(g.POLYGON_OFFSET_FILL);g.polygonOffset(1,1);}
-  const drawEntry=({o,gpu,model,materialKind,opacity})=>{
+  // Whole active shader decodes all vertices; ordinary stock VAOs have
+  // disabled location3 and explicit generic zero (identity differential).
+  if(vertexColor)g.vertexAttrib3f(3,0,0,0);
+  const drawEntry=({o,gpu,model,materialKind,opacity,vertexColorView})=>{
    const mat=o.material||{};
    if(isClearWater(mat.kind))return;
    this._u(p,'uModel','m',model);this._u(p,'uColor','v',srgb(mat.color));this._u(p,'uMaterialKind','i',materialKind);
    if(clearcoat)this._u(p,'uClearcoat','v2',validateClearcoat(mat));
    if(substrate)this._u(p,'uEnergySubstrate','f',validateEnergySubstrate(mat)?1:0);
    for(const [name,value] of Object.entries({uRough:finite(mat.roughness,.6),uMetal:finite(mat.metallic,0),uEmissive:finite(mat.emissive,0),uGrain:finite(mat.grain,.0),uTransparency:1-opacity}))this._u(p,name,'f',value);
-   this._meshDraw(gpu);
+   this._meshDraw(gpu,false,vertexColorView);
+   // Re-establish generic identity after enabled color-array draw before
+   // ordinary/wire VAOs (which always leave location3 disabled).
+   if(vertexColorView)g.vertexAttrib3f(3,0,0,0);
   };
   for(const entry of opaqueDraws)drawEntry(entry);
   if(above&&(captureOnly||!transmission)){
@@ -2637,7 +2692,7 @@ export class Renderer {
  dispose(){
   if(this._disposed)return;this._disposed=true;this._programAbort?.abort();
   const g=this.gl;this._disposeBloom();this._disposeWaterColor();
-  for(const p of [this._waterPresentProgram,...Object.values(this._bloomProgramBundle??{})])if(p)g.deleteProgram(p.p);this._waterPresentProgram=null;this._bloomProgramBundle=null;this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])if(p)g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
+  for(const p of [this._waterPresentProgram,...Object.values(this._bloomProgramBundle??{})])if(p)g.deleteProgram(p.p);this._waterPresentProgram=null;this._bloomProgramBundle=null;this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])if(p)g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.vertexColorProgram){g.deleteProgram(this.vertexColorProgram.p);this.vertexColorProgram=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
   g.deleteVertexArray(this.skyVAO);if(this.captureFBO)g.deleteFramebuffer(this.captureFBO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.poolOpaqueTexture)g.deleteTexture(this.poolOpaqueTexture);if(this.planarTexture)g.deleteTexture(this.planarTexture);if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);if(this.transmissionTexture)g.deleteTexture(this.transmissionTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);if(this.submergedShadowFBO)g.deleteFramebuffer(this.submergedShadowFBO);if(this.submergedShadowTexture)g.deleteTexture(this.submergedShadowTexture);
  }
 }

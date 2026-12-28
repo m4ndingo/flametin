@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from '../src/vertex-color-entry.js';
 /** Export actual deterministic scene data for the optional native Blender backend. */
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
@@ -23,7 +24,7 @@ function register(mesh){
  return i;
 }
 for(let n=0;n<+count;n++){
- const f=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,film.frame(+start+n/+fps))),film);
+ const f=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(+start+n/+fps),'Cycles scene export'))),film);
  if(extendedLightingRoute(f)||denseBloomRequested(f.environment))throw Error('Extended lighting/shaft approximation or active Gaussian bloom is unsupported by this legacy offline exporter; use the browser WebGPU R route');
  const objects=f.objects.filter(o=>o.visible!==false).map(o=>({
    idx:register(o.mesh),model:Array.from(mat4TRS(o.position??[0,0,0],o.rotation??[0,0,0],o.scale??[1,1,1])),

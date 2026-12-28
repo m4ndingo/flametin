@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 /** Module worker: one selected scene per lifetime, never a renderer or GL. */
 import {createProjectCatalog,normalizeProjectTime} from './project-catalog.js';
 import {assertFiniteDryFilmFrame,finiteDryRequest,createFiniteDryTicket} from './finite-dry-route.js';
@@ -16,7 +17,7 @@ function filmMetadata(f){
 }
 function prepare(time){
  const t=normalizeProjectTime(time,film),start=now();
- const raw=denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,film.frame(t))),film);
+ const raw=denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(t),'Worker Film frame'))),film);
  // Public finite profile source is checked BEFORE structured clone can
  // canonicalize descriptors. Untagged artistic shafts remain a separate route.
  // This is the same bounded authored dry admission, no GPU or packed scene.
@@ -50,7 +51,7 @@ globalThis.addEventListener('message',async event=>{
    const {inspectPackInput,assertOrdinaryPackFrame,prepareOrdinaryGpuFrame,outputBuffers}=await import('./gpu-preparation-core.js');
    const {applyProjectParameters}=await import('./project-parameters.js');
    const exact=assertGpuPackBinding(binding,film,filmModule),t=exact.time,start=now();
-   const raw=denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,film.frame(t))),film);
+   const raw=denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(t),'Worker Film frame'))),film);
    const frameMs=now()-start,adjustStart=now();
    // Guard the authored frame BEFORE applying adjustments; a protected route
    // must not be sanitized to become eligible. The final adjusted frame is

@@ -8,6 +8,7 @@
 import {mat4TRS} from './math.js';
 import {waterOpticalCoefficients} from './water-optics.js';
 import {surfacePhaseForGpuMesh} from './surface-phase.js';
+import {vertexColorMultiplierRoute,vertexColorNeedsShader,inspectVertexColorFrameObjects} from './vertex-color-multiplier.js';
 import {resolveRectLightRoute,assertNoAuthoredRectTag,makeRectLightPanel,verifyGeneratedRectScene} from './rect-light-route.js';
 export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
@@ -68,10 +69,19 @@ const area=(lx,ly,lz,hx,hy,hz)=>{
 /** Build scene for one frame. Static scenes may cache this result; changes to
  * world transforms or geometry require a fresh pack/build before tracing.
  * Throws rather than silently decimating scenes over the triangle cap. */
-export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,materialExtension=null}={}){
+export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,materialExtension=null,vertexColorExperiment=false}={}){
   const start=performance.now();
+  // Validate experimental authored metadata before Rect or stock frame reads.
+  let vertexColors;try{vertexColors=vertexColorMultiplierRoute(frame,{enabled:vertexColorExperiment});}catch(error){
+    // Preserve legacy Rect malformed-object error precedence without ever
+    // invoking authored accessors or weakening the vertex route.
+    if(frame&&typeof frame==='object'&&'areaLights' in frame)try{inspectVertexColorFrameObjects(frame);}catch{resolveRectLightRoute(frame);}
+    throw error;
+  }
   const rect=resolveRectLightRoute(frame);
   if(!frame||!Array.isArray(frame.objects))throw Error('GPU scene requires frame.objects');
+  if(vertexColors&&(materialExtension||rect))throw Error('Vertex RGB multiplier requires exclusive ordinary ABI8 phase-free scene');
+  const activeVertexColors=vertexColorNeedsShader(vertexColors)?vertexColors:null;
   if(!Number.isInteger(maxTriangles)||maxTriangles<1||maxTriangles>MAX_TRIANGLES)throw Error('Invalid GPU triangle budget');
   if(!Number.isInteger(leafSize)||leafSize<1||leafSize>32)throw Error('Invalid BVH leaf size');
   assertNoAuthoredRectTag(frame);
@@ -103,6 +113,7 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
   }
   for(const o of objs){
     const materialId=getMaterial(o.material),position=o.position??[0,0,0],rotation=o.rotation??[0,0,0];
+    const vertexColor=activeVertexColors?.get(o);
     const scale=typeof o.scale==='number'?[o.scale,o.scale,o.scale]:(o.scale??[1,1,1]);
     if([position,rotation,scale].some(a=>a.length!==3||!Array.from(a).every(Number.isFinite)))throw Error('GPU scene requires finite TRS transforms');
     if(scale.some(x=>Math.abs(x)<1e-10))throw Error('GPU scene cannot trace singular object transforms');
@@ -129,7 +140,11 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
         if(n[vi]*nx+n[vi+1]*ny+n[vi+2]*nz>.001){
           raw[ni]=n[vi];raw[ni+1]=n[vi+1];raw[ni+2]=n[vi+2];
         }else{raw[ni]=nx;raw[ni+1]=ny;raw[ni+2]=nz;}
-        if(growth)raw[ni+3]=growth[vi/3];
+        // Exclusive opt-in: reuse phase-only corner slots as exact numeric
+        // 24-bit RGB signed delta integers. Original indexed winding/face
+        // enumeration/BVH untouched; identity packs positive zero. No tag.
+        if(vertexColor)raw[ni+3]=vertexColor.packedRGB[vi/3];
+        else if(growth)raw[ni+3]=growth[vi/3];
       }
       // Use the rounded stored edge endpoints for conservative GPU bounds.
       const ax=x+raw[off+4],ay=y+raw[off+5],az=z+raw[off+6],
@@ -232,7 +247,7 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
     triangles.set(raw.subarray(source,source+24),i*24);
   }
   const scene={triangles,nodes:nodeRaw.slice(0,nodeCount*32),materials:new Float32Array(mdata),
-    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax,...(rect?{rectLight:true}:{})};
+    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax,...(rect?{rectLight:true}:{}),...(activeVertexColors?{vertexColorMultiplier:true,vertexColorEncoding:'signed-delta-rgb8-f32-phase-v1'}:{})};
   if(rect)verifyGeneratedRectScene(rect,scene);
   return scene;
 }

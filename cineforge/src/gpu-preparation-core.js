@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 /** C67 research-only CPU preparation for the ordinary legacy ABI8 R path.
  * Nothing here uploads a scene, presents pixels, bypasses the renderer's
  * verification or changes protected route/camera/cache contracts. */
@@ -65,6 +66,7 @@ export function inspectPackInput(frame){
 /** Require the exact legacy authored-camera path. Conservative exclusion of
  * any protected route; no attempt to clone opaque finite/guided receipts. */
 export function assertOrdinaryPackFrame(frame){
+  denyVertexColorOffline(frame,'Worker packed frame');
   if(hasRectLightDescriptor(frame)||finiteDryRequest(frame)||extendedLightingRequested(frame)||Object.hasOwn(frame,'spotLight')||
     denseBloomRequested(frame.environment)||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||
     frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate||frame.camera?.freeInspection===true||frame.camera?.medium==='auto-inspection'||

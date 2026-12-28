@@ -1,6 +1,9 @@
 import {resolveRectLightRoute,appendRectLightParams,assertRectLightPair,assertNoAuthoredRectTag} from './rect-light-route.js';
 import {makeRectTraceWGSL} from './rect-light-wgsl.js';
 import { buildGpuScene } from './gpu-scene.js';
+import {vertexColorMultiplierRoute,vertexColorNeedsShader} from './vertex-color-multiplier.js';
+import {makeVertexColorMultiplierTraceWGSL} from './vertex-color-multiplier-wgsl.js';
+import {hasAuthoredVertexColor,vertexColorOptIn,assertPlainVertexColorOptions,denyVertexColorOffline} from './vertex-color-entry.js';
 import {requestFrameGpuPack} from './frame-preparation.js';
 import {snapshotGpuPackParameters} from './gpu-preparation-binding.js';
 import {parameterSettingsKey} from './project-parameters.js';
@@ -162,6 +165,8 @@ export async function requestWebGpuAdapter(gpu=globalThis.navigator?.gpu){
 export class WebGpuRenderer {
   #ordinaryReceipt=null;
   #rectActive=false;
+  #vertexActive=false;
+  #vertexPending=null;
   #rectPending=null;
   static guidedEntrancePortContract=GUIDED_CONTRACT;
   static async create(canvas,{onStatus=()=>{},traversal='auto',mobileMode='auto',diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
@@ -209,7 +214,7 @@ export class WebGpuRenderer {
     this._reuseKey=null;
     this._finiteGeneration=0;this._finitePending=null;
     this._workerOrdinaryGeneration=0;this._workerOrdinaryPending=null;
-    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();if(this.info.finiteVolume||this.#rectActive){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
+    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();if(this.info.finiteVolume||this.#rectActive||this.#vertexActive){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
     this.device.addEventListener?.('uncapturederror',event=>{this._reuseKey=null;this._gpuError=event.error?.message||'Uncaptured WebGPU error';this.cancelOrdinaryWorkerPreparation();this.#status('error',{message:this._gpuError});});
   }
   get outputSamples(){return this._outputSamples;}
@@ -225,7 +230,7 @@ export class WebGpuRenderer {
   #status(state,extra={}){try{
     // Do not hand a reentrant status callback mutable route/receipt fields
     // while a finite or Worker snapshot is preparing or active.
-    const info=this._finitePending!==null||this.info.finiteVolume||this._workerOrdinaryPending!==null||this.#ordinaryReceipt||this.#rectActive||this.#rectPending!==null?JSON.parse(JSON.stringify(this.info)):this.info;
+    const info=this._finitePending!==null||this.info.finiteVolume||this._workerOrdinaryPending!==null||this.#ordinaryReceipt||this.#rectActive||this.#rectPending!==null||this.#vertexActive||this.#vertexPending!==null?JSON.parse(JSON.stringify(this.info)):this.info;
     this.onStatus({state,samples:this.samples,width:this.width,height:this.height,info,...extra});
   }catch{}}
   cancelFinitePreparation(){this._finiteGeneration++;this._finitePending=null;}
@@ -321,6 +326,24 @@ export class WebGpuRenderer {
     const gpuError=await this.#popGpuScopes();
     if(error||gpuError)throw error??new Error('RectLight compilation: '+gpuError.message);
     this.#check();this._rectTracePipeline=result;return result;
+  }
+  // This frozen active shader has native evidence only for stock-fast R.
+  // Encoded-zero stays on the untouched legacy pipeline, without a new
+  // shader, ABI marker, or compiler wait. Never select by public telemetry.
+  async #vertexColorPipeline(scene){
+    if(this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided||!this._legacyTracePipeline||this._baseClearcoatTrace!==traceWGSL)throw Error('Vertex RGB multiplier requires direct ordinary stock-fast R');
+    if(!scene.vertexColorMultiplier)return this._legacyTracePipeline;
+    if(this._vertexColorTracePipeline)return this._vertexColorTracePipeline;
+    this.#pushGpuScopes();let result,error;
+    try{
+      const code=makeVertexColorMultiplierTraceWGSL(scene);
+      const mod=this.device.createShaderModule({label:'CineForge experimental vertex RGB multiplier (stock-fast ABI8)',code});
+      if(mod.getCompilationInfo){const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),'vertex-color-stock-fast');}
+      result=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }catch(e){error=e;}
+    const gpuError=await this.#popGpuScopes();
+    if(error||gpuError)throw error??new Error('Vertex RGB multiplier compilation: '+gpuError.message);
+    this.#check();this._vertexColorTracePipeline=result;return result;
   }
   async #atmospherePipeline(active){
     if(!active)return;
@@ -428,6 +451,7 @@ export class WebGpuRenderer {
     delete this.info.finiteVolume;delete this.info.workerOrdinaryPreparation;
     if(this.#rectActive){this.info.frameStorageBytes=0;this.info.pointLightCount=0;}
     this.#rectActive=false;delete this.info.experimentalRectLight;delete this.info.rectUniformBytes;
+    this.#vertexActive=false;delete this.info.experimentalVertexColor;delete this.info.vertexColorRoute;
   }
   async #finiteVolumePipeline(){
     if(this._finiteVolumePipeline)return this._finiteVolumePipeline;
@@ -533,6 +557,7 @@ export class WebGpuRenderer {
     finally{if(this._finitePending===generation)this._finitePending=null;}
   }
   #exclusiveFrameRoute(frame){
+    denyVertexColorOffline(frame,'ordinary/public lighting route');
     // Never let a status callback, awaited public builder or compilation
     // silently promote an ordinary/public-lights frame to the Rect route.
     if(this.#rectRoute(frame))throw Error('RectLight requires original owned R preparation');
@@ -677,8 +702,9 @@ export class WebGpuRenderer {
       if(notify)this.#status('frame-ready');return this;
     }catch(error){restoreCanvas();destroyStage();throw error;}
   }
-  async #uploadScene(frame,scene,width,height,start,notify=true,ownedOrdinary=null,ensureOrdinary=null,preparedRect=null){
-      ensureOrdinary?.();
+  async #uploadScene(frame,scene,width,height,start,notify=true,ownedOrdinary=null,ensureOrdinary=null,preparedRect=null,preparedVertex=null,ensureVertex=null){
+      const ensure=ensureOrdinary??ensureVertex;
+      ensure?.();
       width=Math.floor(width);height=Math.floor(height);
       const max=this.info.maxDimension;
       if(!(width>0&&height>0&&width<=max&&height<=max))throw new Error(`Invalid WebGPU dimensions: use 1–${max} pixels per axis`);
@@ -687,7 +713,10 @@ export class WebGpuRenderer {
       this.#check();
       if(ownedOrdinary&&(!ensureOrdinary||frame!==null||scene!==ownedOrdinary.pack.scene||ownedOrdinary.pack.width!==width||ownedOrdinary.pack.height!==height||ownedOrdinary.pack.traversalDetail!==this.traversalDetail||this.traversal!=='threaded-compat'||this.diagnostics||this.previewOptics||this._guided))throw Error('Ordinary Worker packed-frame scope mismatch');
       const prepared=ownedOrdinary?.pack??null;
-      const rect=prepared?null:this.#rectRoute(frame);
+      if(preparedVertex&&(!ensureVertex||ownedOrdinary||preparedRect||frame!==null||scene!==preparedVertex.scene||preparedVertex.width!==width||preparedVertex.height!==height||this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided))throw Error('Vertex RGB multiplier captured frame scope mismatch');
+      if(!preparedVertex&&scene.vertexColorMultiplier!==undefined)throw Error('Vertex RGB multiplier packed scene requires explicit captured R intent');
+      if(!preparedVertex&&!prepared)denyVertexColorOffline(frame,'ordinary upload');
+      const rect=prepared||preparedVertex?null:this.#rectRoute(frame);
       if(rect){
         if(ownedOrdinary||scene.rectLight!==true)throw Error('RectLight exclusive R packed-scene mismatch');
         return this.#uploadRectangleScene(frame,scene,preparedRect,width,height,start,notify);
@@ -702,8 +731,8 @@ export class WebGpuRenderer {
       else if(frame?.camera?.guidedEntrancePort||frame?.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
       // Selected Worker already applied the exact authored/post-adjustment guards.
       // The public standalone artistic shafts and combined opt-in paths remain on setFrame.
-      const route=prepared?{ext:null,gaussian:null,mode:null}:this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
-      const params=prepared?prepared.params:packGpuParams(frame,width,height,scene.nodeCount);
+      const route=prepared||preparedVertex?{ext:null,gaussian:null,mode:null}:this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
+      const params=preparedVertex?.params??prepared?.params??packGpuParams(frame,width,height,scene.nodeCount);
       if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||(!ext&&params.lightingF32)||params.atmosphereF32||scene.materialFloatStride===12))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
       const denseParams=gaussian?packDenseBloom(gaussian,width,height,params.f32[41],this.device.limits):null;
       if(ext){
@@ -743,30 +772,33 @@ export class WebGpuRenderer {
         [params.f32.byteLength,params.postF32.byteLength].some(n=>n>this.device.limits.maxBufferSize||n>(this.device.limits.maxUniformBufferBindingSize??Infinity))))
         throw Error('Ordinary Worker escape or uniform storage exceeds WebGPU adapter limits');
       if(width*height*16+compactProbeBytes>limit)throw Error('Image guide storage exceeds WebGPU adapter limit');
-      const expected=prepared?prepared.expected:probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined);
+      const expected=preparedVertex?.expected??(prepared?prepared.expected:probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined));
+      const vertexPipeline=preparedVertex?await this.#vertexColorPipeline(scene):null;
+      ensure?.();
       // Preserve a previously verified Rect frame while a different public
       // material/atmosphere pipeline compiles. The public lighting/Gaussian
       // lifecycle above already validates its own lazy routes before release.
       let departurePipeline=null;
-      if(this.#rectActive&&!lightingPipeline&&!denseParams){
+      if(this.#rectActive&&!lightingPipeline&&!denseParams&&!vertexPipeline){
         const oldPipeline=this.tracePipeline;
-        try{await this.#materialPipeline(scene);ensureOrdinary?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensureOrdinary?.();departurePipeline=this.tracePipeline;}
+        try{await this.#materialPipeline(scene);ensure?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensure?.();departurePipeline=this.tracePipeline;}
         finally{this.tracePipeline=oldPipeline;}
         this.#check();
       }
-      if(!prepared&&this.#rectRoute(frame))throw Error('RectLight route changed during upload preparation');
-      ensureOrdinary?.();
+      if(!preparedVertex&&!prepared&&this.#rectRoute(frame))throw Error('RectLight route changed during upload preparation');
+      ensure?.();
       this.#release();
       this._animationPlan=null;
       this.samples=0;
-      if(lightingPipeline)this.tracePipeline=lightingPipeline;
+      if(vertexPipeline)this.tracePipeline=vertexPipeline;
+      else if(lightingPipeline)this.tracePipeline=lightingPipeline;
       else if(denseParams){if(this._legacyTracePipeline)this.tracePipeline=this._legacyTracePipeline;}
       else if(departurePipeline)this.tracePipeline=departurePipeline;
-      else {await this.#materialPipeline(scene);ensureOrdinary?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensureOrdinary?.();}
+      else {await this.#materialPipeline(scene);ensure?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensure?.();}
       // Existing ordinary routes can await their material pipeline after
       // release; a late authored rectangle is an invalidated request, never
       // permission to present its old packed ordinary geometry.
-      if(!prepared&&this.#rectRoute(frame))throw Error('RectLight route changed during material pipeline preparation');
+      if(!preparedVertex&&!prepared){denyVertexColorOffline(frame,'ordinary material pipeline preparation');if(this.#rectRoute(frame))throw Error('RectLight route changed during material pipeline preparation');}
       this.width=width;this.height=height;
       this.canvas.width=width;this.canvas.height=height;
       this._params=params;this._expectedProbe=expected;this._probeFrame=frame;
@@ -807,7 +839,7 @@ export class WebGpuRenderer {
       }catch(error){uploadError=error;}
       const gpuError=await this.#popGpuScopes();
       if(uploadError||gpuError){this.#release();this.samples=0;throw uploadError??new Error('WebGPU allocation/configuration: '+gpuError.message);}
-      this.#check();
+      this.#check();ensure?.();
       const sceneBytes=scene.triangles.byteLength+scene.nodes.byteLength+scene.materials.byteLength+(escapes?.byteLength??0);
       this.info={...this.info,sceneBytes,frameStorageBytes:width*height*52+compactProbeBytes+(this.diagnostics?auxBytes-width*height*16:0),tileSize:escapes?this._mobileSchedule.tileSize:null,tileBatch:escapes?this._mobileSchedule.tileBatch:null,postTileBatch:escapes?this._mobileSchedule.postTileBatch:null,compactProbe:!!escapes,pointLightCount:params.u32[44],triangleCount:scene.triangleCount,nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs,uploadAndBuildMs:now()-start,totalSampleMs:0,lastSampleMs:0,totalTraceMs:this.mobileMode?0:null,lastTraceMs:this.mobileMode?0:null,totalFilterMs:this.mobileMode?0:null,lastFilterMs:this.mobileMode?0:null,animationOptimized:false,animationWriteBytes:0,geometryReused:false};
       if(denseParams){this.info.frameStorageBytes+=denseParams.extraBytes;this.#denseBloomInfo(denseParams);}
@@ -822,18 +854,52 @@ export class WebGpuRenderer {
       else if(scene.materialFloatStride===12){this.info.experimentalClearcoat=true;this.info.materialFloatStride=12;delete this.info.experimentalSubstrateEnergy;}
       else {delete this.info.experimentalClearcoat;delete this.info.experimentalSubstrateEnergy;delete this.info.materialFloatStride;}
       if(this._guided){this.info.guidedEntrancePortGeneration=this._guidedGeneration;this.info.guidedEntrancePortGeometryKey=this._guidedKey;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;this.info.frameStorageBytes+=this._guidedField.fieldBytes+4096*(64+32)+32+24+32;}
-      ensureOrdinary?.();
+      if(preparedVertex){this.#vertexActive=true;this.info.geometryVerification=null;this.info.vertexColorRoute=scene.vertexColorMultiplier?'active-signed-delta-rgb8-f32-phase-v1':'validated-zero-stock';if(scene.vertexColorMultiplier)this.info.experimentalVertexColor=true;}
+      ensure?.();
       if(notify)this.#status('frame-ready');
       return this;
   }
   /** Opt-in reuseKey is the caller's assertion that every visible object's
    * mesh, transform and material are identical to the last uploaded pose.
    * It must change for any geometry/material change. Never inferred from time. */
-  async setFrame(frame,{width=this.canvas.width||640,height=this.canvas.height||360,reuseKey=null}={}){
+  async setFrame(frame,options={}){
+    const enabled=vertexColorOptIn(options),tagged=hasAuthoredVertexColor(frame);
+    if(tagged||enabled)assertPlainVertexColorOptions(options);
+    const {width:requestedWidth=this.canvas.width||640,height:requestedHeight=this.canvas.height||360,reuseKey=null}=options;
+    let width=requestedWidth,height=requestedHeight;
+    // Complete own-data route validation before any other transport inspection.
+    const colors=tagged?vertexColorMultiplierRoute(frame,{enabled}):null;
     // Snapshot synchronously at invocation, before the queued task and any
     // callback. New requests supersede pending finite transactions.
     this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
     const generation=this._finiteGeneration;
+    if(colors){
+      // Capture independent, validated geometry, uniform and CPU probe arrays
+      // at invocation. Status callbacks/lazy shader compile cannot change the
+      // already selected pose; new requests supersede its ownership generation.
+      this.#check();
+      if(this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided||reuseKey!==null||!this._legacyTracePipeline||this._baseClearcoatTrace!==traceWGSL)throw Error('Vertex RGB multiplier requires direct ordinary stock-fast R, no reuseKey');
+      if(Reflect.ownKeys(options).some(k=>!['width','height','reuseKey','vertexColorExperiment'].includes(k)))throw Error('Unsupported Vertex RGB multiplier R still options');
+      if(![width,height].every(x=>Number.isSafeInteger(x)&&x>0&&x<=this.info.maxDimension&&x<=this.device.limits.maxComputeWorkgroupsPerDimension*8))throw Error('Invalid Vertex RGB multiplier WebGPU dimensions');
+      const start=now(),scene=buildGpuScene(frame,{vertexColorExperiment:true}),params=packGpuParamsPrefix(frame,width,height,scene.nodeCount);
+      if(!!scene.vertexColorMultiplier!==vertexColorNeedsShader(colors)||scene.rectLight||scene.materialFloatStride!==undefined||params.f32.byteLength!==448||params.postF32.byteLength!==16)throw Error('Vertex RGB multiplier exclusive ABI8 mismatch');
+      const expected=probePackedScene(scene,params,width,height),captured={scene,params,expected,width,height};
+      const ensure=()=>{this.#check();if(generation!==this._finiteGeneration||this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided)throw Error('Vertex RGB multiplier R preparation superseded or cancelled');};
+      this.#vertexPending=generation;
+      const work=this.#enqueue(async()=>{
+        let uploading=false;const prior={traceGroup:this.traceGroup,uniform:this.uniform,sceneBuffers:this._sceneBuffers,output:this._output};
+        try{
+          ensure();this.#status('building',{message:'Preparando geometría y color RGB por vértice…'});ensure();
+          await Promise.resolve();ensure();uploading=true;
+          await this.#uploadScene(null,scene,width,height,start,false,null,null,null,captured,ensure);ensure();
+          this.#status('frame-ready');ensure();return this;
+        }catch(error){
+          if(uploading&&(this.traceGroup!==prior.traceGroup||this.uniform!==prior.uniform||this._sceneBuffers!==prior.sceneBuffers||this._output!==prior.output)){this.#release();this.samples=0;this._outputSamples=0;}
+          throw error;
+        }
+      });
+      return work.finally(()=>{if(this.#vertexPending===generation)this.#vertexPending=null;});
+    }
     // Validate before the finite/Worker/diagnostic route can capture the frame.
     // Capture the active authored pack at invocation before the queued work,
     // status callbacks or lazy shader compile can yield to mutable callers.
@@ -856,6 +922,7 @@ export class WebGpuRenderer {
     return this.#enqueue(async()=>{
       const start=now();
       width=Math.floor(width);height=Math.floor(height);
+      denyVertexColorOffline(frame,'ordinary queued frame');
       const activeRoute=this.#exclusiveFrameRoute(frame),extLighting=activeRoute.ext,gaussian=activeRoute.gaussian;
       if(this.previewOptics==='straight-water'){const {assertStraightWaterInspectionFrame}=await import('./preview-water-transmission.js');try{assertStraightWaterInspectionFrame(frame);}catch(error){this.#release();this.samples=0;this._outputSamples=0;throw error;}}
       if(this._guided){this.#release();this.samples=0;this._outputSamples=0;this.info.guidedEntrancePortVerifiedSample=0;this.info.guidedEntrancePortLastGate=null;if(!frame.camera?.guidedEntrancePort||!frame.camera?.guidedEntrancePortCertificate)throw Error('Guided renderer requires exact certified camera');}
@@ -868,7 +935,7 @@ export class WebGpuRenderer {
       if(clearcoat&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Clearcoat study unavailable in diagnostic/inspection renderer');
       // Deliberately disable caller reuse keys for opt-in materials until all
       // parameter/cache contracts have been extended to ABI12.
-      const key=!this.#rectActive&&!this._guided&&!clearcoat&&!substrate&&!atmosphere&&!extLighting&&!this.info.extendedLighting&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
+      const key=!this.#rectActive&&!this.#vertexActive&&!this._guided&&!clearcoat&&!substrate&&!atmosphere&&!extLighting&&!this.info.extendedLighting&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
       if(key!==null&&key===this._reuseKey&&!this._animationPlan&&
          this.width===width&&this.height===height&&this._sceneBuffers&&this.uniform&&this.traceGroup&&this.presentGroup&&this._output&&!!gaussian===!!this._denseBloom){
         const params=packGpuParams(frame,width,height,this.info.nodeCount);
@@ -939,13 +1006,20 @@ export class WebGpuRenderer {
     if(typeof plan?.frame!=='function'||typeof plan.update!=='function')throw new Error('Invalid GPU animation plan');
     this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
     const generation=this._finiteGeneration;
-    const requestStart=now(),authored=plan.frame(index),authoredRect=this.#rectRoute(authored);
+    // Capture an active authored pose at invocation, not after queued work or
+    // a plan update. The caller cannot silently move it before preparation.
+    const requestStart=now(),authored=denyVertexColorOffline(plan.frame(index),'animation'),authoredRect=this.#rectRoute(authored);
+    if(this.#vertexActive)throw Error('Vertex RGB multiplier: animation unsupported after experimental still; load an ordinary still first');
     const preparedRect=authoredRect?this.#prepareRectangleFrame(authored,width,height,generation):null;
     if(preparedRect)this.#rectPending=generation;
     const work=this.#enqueue(async()=>{
       width=Math.floor(width);height=Math.floor(height);
       const start=preparedRect?requestStart:now();
       this._reuseKey=null;
+      // Resolve the authored pose before a status callback or optimized plan
+      // update could hide a late active descriptor behind old geometry.
+      denyVertexColorOffline(authored,'animation');
+      if(this.#vertexActive)throw Error('Vertex RGB multiplier: animation unsupported after experimental still; load an ordinary still first');
       if(!!this.#rectRoute(authored)!==!!preparedRect)throw Error('RectLight route changed before queued animation preparation');
       if(preparedRect||this.#rectActive){
         denyFiniteDryOffline(authored);
@@ -965,7 +1039,7 @@ export class WebGpuRenderer {
       if(this.traversal==='threaded-compat'){
         // Threaded escape indices depend on exact complete node topology.
         // Build each compatibility pose, retaining the desktop animation path.
-        const frame=denyFiniteDryOffline(plan.frame(index));
+        const frame=denyFiniteDryOffline(denyVertexColorOffline(plan.frame(index),'animation'));
         if(this.#rectRoute(frame))throw Error('RectLight route changed after authored animation pose selection');
         return this.#prepareAndUpload(frame,width,height,start,true,null,false,()=>this.#status('animation-fallback',{message:'BVH completa en modo compatible móvil'}));
       }
@@ -973,13 +1047,13 @@ export class WebGpuRenderer {
       this.#check();
       if(!update)throw new Error('Invalid animation buffer update');
       if(update.optimized===false){
-        const frame=denyFiniteDryOffline(update.frame??plan.frame(index)),notifyFallback=()=>this.#status('animation-fallback',{message:update.reason});
+        const frame=denyFiniteDryOffline(denyVertexColorOffline(update.frame??plan.frame(index),'animation')),notifyFallback=()=>this.#status('animation-fallback',{message:update.reason});
         if(this.#rectRoute(frame))throw Error('RectLight route changed after authored animation pose selection');
         if(this.info.extendedLighting||extendedLightingRoute(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided})||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||this._denseBloom||denseBloomRequested(frame.environment))return this.#prepareAndUpload(frame,width,height,start,true,null,false,notifyFallback);
         return this.#prepareAndUpload(frame,width,height,start,true,update.scene??null,true,notifyFallback);
       }
       if(!Array.isArray(update.writes))throw new Error('Invalid animation buffer update');
-      const frame=denyFiniteDryOffline(update.frame??plan.frame(index));
+      const frame=denyVertexColorOffline(denyFiniteDryOffline(update.frame??plan.frame(index)),'animation');
       if(this.#rectRoute(frame))throw Error('RectLight route changed after authored animation pose selection');
       if(this._denseBloom||denseBloomRequested(frame.environment)){
         return this.#prepareAndUpload(frame,width,height,start,true,null,false,()=>this.#status('animation-fallback',{message:'Gaussian bloom: fotograma completo; sin caché optimizada'}));
@@ -1240,7 +1314,7 @@ export class WebGpuRenderer {
         const gpuError=await this.#popGpuScopes();
         if(readError||gpuError){const detail=(readError??gpuError).message;if(/device.*lost|lost.*device/i.test(detail))this._lost=detail;return unavailable('GPU depth readback failed: '+detail);}
         let comparison=compareFirstHitProbe(depths,expected);
-        const strict=!!(this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32||this.info.finiteVolume||this.#rectActive);
+        const strict=!!(this.#vertexActive||this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32||this.info.finiteVolume||this.#rectActive);
         // Ordinary camera-only/reused animation poses deliberately drop the
         // CPU mask to avoid rebuilding a BVH. Preserve their legacy presence
         // check. Exact diagnostic routes re-establish their CPU mask after a

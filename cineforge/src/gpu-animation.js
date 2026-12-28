@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 /** Optional static/dynamic scene packing for deterministic film exports.
  *
  * prepareGpuAnimation({film,start,count,fps}) scans all requested times, or
@@ -68,7 +69,7 @@ export function prepareGpuAnimation(input){
   if(!Number.isInteger(budget)||budget<1||budget>MAX)throw Error('Invalid GPU animation triangle budget');
   function frame(index){
     if(!Number.isInteger(index)||index<0||index>=count)throw RangeError('GPU animation frame index outside plan');
-    const f=frames?frames[index]:film.frame(start+index/fps);
+    const f=denyVertexColorOffline(frames?frames[index]:film.frame(start+index/fps),'animation');
     if(film)assertRectLightFilmFrame(film,f);else resolveRectLightRoute(f);
     if(!f||!Array.isArray(f.objects))throw Error('GPU animation frame lacks objects');
     denyFiniteDryOffline(f);

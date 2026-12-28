@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.js';
 import {rectLightAdvertised,assertRectLightFilmFrame,assertRectLightParameters,assertRectLightAdjustment,denyRectLightPreview,denyRectLightOffline,RECT_PREVIEW_UNAVAILABLE,RECT_OFFLINE_UNAVAILABLE} from './rect-light-entry.js';
 import {hasRectLightDescriptor} from './rect-light-route.js';
@@ -213,7 +214,7 @@ const benchmarkHistory=new Map(),lostNotices=new WeakMap();
 const nextPaint=()=>new Promise(r=>setTimeout(r,16));
 const key=()=>JSON.stringify([state.film?.id,state.time,state.width,state.height,parameterSettingsKey(state.parameters)]);
 function exactAuthoredFrame(film,raw,context){
- return assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,raw,context),context);
+ return assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(raw,'Film GPU viewer'),context),context);
 }
 function adjustedProjectFrame(film,raw,parameters,context){
  const frame=exactAuthoredFrame(film,raw,context);assertRectLightParameters(film,parameters);
