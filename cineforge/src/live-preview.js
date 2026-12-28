@@ -4,6 +4,7 @@
 import {Renderer} from './renderer.js';
 import {WebGpuRenderer} from './webgpu-renderer.js';
 import {finiteDryRequest} from './finite-dry-route.js';
+import {denyRectLightPreview} from './rect-light-entry.js';
 
 const MODES=new Set(['off','raster','physical']);
 const clock=()=>globalThis.performance?.now()??Date.now();
@@ -60,12 +61,17 @@ export function createLivePreview({
   rasterCanvas.addEventListener?.('webglcontextlost',handleRasterLoss);
   rasterCanvas.addEventListener?.('webglcontextrestored',handleRasterRestore);
   function metadata(edit){return {sequence:edit.sequence,projectKey:edit.projectKey,parameterMode:edit.parameterMode,frameFingerprint:edit.frameFingerprint,time:edit.time,preparation:edit.preparation,superseded:latest?.sequence!==edit.sequence};}
+  function assertPreviewEdit(edit){
+    denyRectLightPreview(edit.frame);
+    for(const pair of [edit.comparison,edit.physicalComparison])if(pair){denyRectLightPreview(pair.frameA);denyRectLightPreview(pair.frameB);}
+  }
   function schedule(){
     if(disposed||suspended||failed||mode==='off'||!latest||scheduled!==null||running)return;
     scheduled=requestFrame(()=>{
       scheduled=null;
       if(disposed||suspended||failed||mode==='off'||!latest||running)return;
       const token=epoch,selected=mode;
+      try{assertPreviewEdit(latest);}catch(error){failed=true;status('error',{message:errorMessage(error),...metadata(latest)});return;}
       if(selected==='raster'){
         if(createRaster===defaultRaster&&typeof Renderer.createAsync==='function'){
           const task=runRasterAsync(token);
@@ -79,6 +85,7 @@ export function createLivePreview({
         try{
           if(rasterLost)throw Error('El contexto WebGL2 sigue perdido.');
           const edit=latest,start=now(),size=dimensions(edit.aspect,768,432);
+          assertPreviewEdit(edit);
           if(!raster){raster=createRaster(rasterCanvas);rasterProjectKey=edit.projectKey;}
           else if(rasterProjectKey!==edit.projectKey){raster.clearMeshes?.();rasterProjectKey=edit.projectKey;}
           if(rasterCanvas.width!==size.width)rasterCanvas.width=size.width;
@@ -121,11 +128,13 @@ export function createLivePreview({
     const onStatus=event=>{if(current())status('initializing',{message:event?.message||'Preparando programas WebGL2…',...metadata(edit)});};
     let candidate=null;
     try{
+      assertPreviewEdit(edit);
       if(rasterLost)throw Error('El contexto WebGL2 sigue perdido.');
       if(!raster){
         status('initializing',{message:'Preparando programas WebGL2 bajo demanda…',...metadata(edit)});
         candidate=await createRaster(rasterCanvas,{signal:controller.signal,onStatus});
         if(!current())return;
+        assertPreviewEdit(edit);
         raster=candidate;candidate=null;rasterProjectKey=edit.projectKey;
       }else if(rasterProjectKey!==edit.projectKey){raster.clearMeshes?.();rasterProjectKey=edit.projectKey;}
       if(rasterCanvas.width!==size.width)rasterCanvas.width=size.width;
@@ -135,10 +144,10 @@ export function createLivePreview({
       if(edit.comparison){
         const q=edit.comparison;
         await raster.prepareFrameAsync(q.frameA,makeOptions);if(!current())return;
-        await raster.prepareFrameAsync(q.frameB,makeOptions);if(!current())return;
+        await raster.prepareFrameAsync(q.frameB,makeOptions);if(!current())return;assertPreviewEdit(edit);
         q.draw({source:rasterCanvas,width:size.width,height:size.height,aKey:q.aKey+'|'+size.width+'x'+size.height,bKey:q.bKey+'|'+size.width+'x'+size.height,renderA:()=>raster.render(q.frameA,opts),renderB:()=>raster.render(q.frameB,opts),time:edit.time,identity:q.identity});
       }else{
-        await raster.prepareFrameAsync(edit.frame,makeOptions);if(!current())return;
+        await raster.prepareFrameAsync(edit.frame,makeOptions);if(!current())return;assertPreviewEdit(edit);
         raster.render(edit.frame,opts);
       }
       if(current()){
@@ -156,6 +165,7 @@ export function createLivePreview({
   async function runPhysical(token){
     const selected='physical',start=now();
     try{
+      assertPreviewEdit(latest);
       const rejectFiniteEdit=edit=>{if([edit?.frame,edit?.comparison?.frameA,edit?.comparison?.frameB,edit?.physicalComparison?.frameA,edit?.physicalComparison?.frameB].some(f=>finiteDryRequest(f)))throw Error('Niebla finita: previsualización física rápida no disponible; usa R normal en modo Equilibrada.');};
       rejectFiniteEdit(latest);
       if(!physical){
@@ -181,16 +191,19 @@ export function createLivePreview({
       // happened to trigger it. Finish one sample even if a newer edit arrives
       // during preparation; otherwise sustained slider edits starve display.
       const edit=latest,size=dimensions(edit.aspect,384,216);
+      assertPreviewEdit(edit);
       rejectFiniteEdit(edit);
       if(edit.physicalComparison){
         const q=edit.physicalComparison;
         const suffix='|'+size.width+'x'+size.height;
         async function renderSide(side,frame,cacheKey,reuseKey){
+          denyRectLightPreview(frame);
           const cached=physicalPairCache[side];
           if(cached?.key===cacheKey)return cached.blob;
           status('rendering',{...size,samples:1,quality:'physical-comparison',message:'Calculando '+(side==='a'?'A · base física':'R · ajustes B')+' · 1 spp…',...metadata(edit)});
           await physical.setFrame(frame,{...size,reuseKey});
           if(!valid(token,selected))return null;
+          denyRectLightPreview(frame);
           await physical.sample(1,{present:false});
           if(!valid(token,selected))return null;
           if(Number(physical.samples)!==1||physical.outputSamples!=null&&Number(physical.outputSamples)!==1)throw Error('La comparación requiere exactamente una muestra filtrada');
@@ -218,6 +231,7 @@ export function createLivePreview({
       status('rendering',{...size,samples:1,quality:'physical-preview',...metadata(edit)});
       await physical.setFrame(edit.frame,{...size,reuseKey:edit.reuseKey});
       if(!valid(token,selected))return;
+      assertPreviewEdit(edit);
       // The physical canvas may still be hidden behind the last raster/PNG.
       // Trace into the retained texture, let the host reveal its surface,
       // then copy the real sample without retracing it.
@@ -258,6 +272,8 @@ export function createLivePreview({
     request(frame,{reuseKey=null,aspect=16/9,projectKey=null,parameterMode=null,frameFingerprint=null,time=frame?.time??null,comparison=null,physicalComparison=null,preparation=null}={}){
       if(disposed)return;
       if(!frame||!Array.isArray(frame.objects))throw Error('Live preview requires a parameterized frame');
+      try{assertPreviewEdit({frame,comparison,physicalComparison});}
+      catch(error){epoch++;abortRaster();stopScheduled();latest=null;status('error',{message:errorMessage(error)});return false;}
       if(rasterController)abortRaster();
       latest={frame,reuseKey,aspect,projectKey,parameterMode,frameFingerprint,time,comparison,physicalComparison,preparation,sequence:++seq};
       schedule();
@@ -294,6 +310,7 @@ export function createLivePreview({
     async captureRasterFrame(frame,{aspect=16/9,projectKey=null}={}){
       if(disposed||!suspended||rasterLost||!frame||!Array.isArray(frame.objects))return null;
       try{
+        denyRectLightPreview(frame);
         const size=dimensions(aspect,768,432);
         if(!raster){raster=await createRaster(rasterCanvas);rasterProjectKey=projectKey;}
         else if(rasterProjectKey!==projectKey){raster.clearMeshes?.();rasterProjectKey=projectKey;}
@@ -302,6 +319,7 @@ export function createLivePreview({
         const opts={quality:'draft',aspect:Number.isFinite(aspect)&&aspect>0?aspect:size.width/size.height};
         await raster.prepareFrameAsync?.(frame,opts);
         if(disposed||!suspended)return null;
+        denyRectLightPreview(frame);
         raster.render(frame,opts);
         rasterValid=true;lastDisplayed='raster';
         const blob=await this.snapshot({mode:'raster'});

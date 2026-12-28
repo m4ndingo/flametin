@@ -11,6 +11,7 @@ import {finiteDryRequest} from './finite-dry-route.js';
 import {extendedLightingRequested} from './extended-lighting.js';
 import {denseBloomRequested} from './bloom-gaussian.js';
 import {atmosphereFrameEnabled} from './physical-atmosphere.js';
+import {hasRectLightDescriptor} from './rect-light-route.js';
 
 const MAX_FRAME_INPUT_BYTES=96*1024*1024;
 const typedPrototypes=new Set([Float32Array.prototype,Float64Array.prototype,Uint32Array.prototype,Uint16Array.prototype,Uint8Array.prototype,Int32Array.prototype]);
@@ -64,10 +65,10 @@ export function inspectPackInput(frame){
 /** Require the exact legacy authored-camera path. Conservative exclusion of
  * any protected route; no attempt to clone opaque finite/guided receipts. */
 export function assertOrdinaryPackFrame(frame){
-  if(finiteDryRequest(frame)||extendedLightingRequested(frame)||Object.hasOwn(frame,'spotLight')||
+  if(hasRectLightDescriptor(frame)||finiteDryRequest(frame)||extendedLightingRequested(frame)||Object.hasOwn(frame,'spotLight')||
     denseBloomRequested(frame.environment)||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||
     frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate||frame.camera?.freeInspection===true||frame.camera?.medium==='auto-inspection'||
-    frame.camera?.shutter||(frame.camera?.aperture??0)>0||(frame.areaLights?.length??0)>0)bad('outside ordinary legacy authored-camera ABI8 scope');
+    frame.camera?.shutter||(frame.camera?.aperture??0)>0)bad('outside ordinary legacy authored-camera ABI8 scope');
 }
 
 /** Exact same builders as renderer ordinary setFrame + #uploadScene. */

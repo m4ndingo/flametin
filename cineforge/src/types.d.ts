@@ -160,7 +160,24 @@ export interface Environment {
   /** Optional directional cirrus field (procedural, no image textures). */
   clouds?: {mode?:"cirrus"|"storm";enabled?:boolean;coverage?:number;scale?:number;elevation?:number;wind?:readonly [number,number];haze?:number;azimuth?:number;sunDisk?:number};
 }
+/** Experimental finite rectangle authored for ordinary full-frame R only.
+ * Descriptor/packing alone do not enable rendering; the installed guarded host
+ * must explicitly support this route. No P approximation or punctual carrier.
+ * U and V are orthonormal; U×V emits. */
+export interface RectAreaLight {
+  kind: "rect";
+  id: string;
+  center: Vec3;
+  axisU: Vec3;
+  axisV: Vec3;
+  width: number;
+  height: number;
+  color: Vec3;
+  radiance: number;
+}
 export interface Frame {
+  /** Omit or [] for legacy OFF; one bounded rectangle maximum. */
+  areaLights?: readonly RectAreaLight[];
   shadowTarget?: Vec3;
   shadowRadius?: number;
   time: number;
@@ -189,6 +206,8 @@ export interface FilmDefinition {
   hasLocalLights?: boolean;
   /** Own opt-in metadata for bounded finite dry R; P omits finite volume. */
   hasVolumetricFog?: boolean;
+  /** Own true opt-in metadata for one finite RectLight, ordinary authored-camera R still only. */
+  hasAreaLights?: boolean;
   /** Advertises the optional live cloud controls. */
   hasClouds?: boolean;
   /** Optional preview-only dielectric water response control. */
@@ -226,6 +245,7 @@ export interface EntityContract {
 export interface WorldContract {
   sun: Temporal<Sun>;
   lights?: Temporal<readonly PointLight[]>;
+  areaLights?: Temporal<readonly RectAreaLight[]>;
   environment: Temporal<Environment>;
   add(mesh: Mesh, material: Material, options?: EntityOptions): EntityContract;
   generate(fn: (time: number) => SceneObject[]): WorldContract;
@@ -353,6 +373,7 @@ export class World implements WorldContract {
   geometry: typeof geometry;
   sun: Temporal<Sun>;
   lights?: Temporal<readonly PointLight[]>;
+  areaLights?: Temporal<readonly RectAreaLight[]>;
   environment: Temporal<Environment>;
   add(mesh: Mesh, material: Material, options?: EntityOptions): EntityContract;
   generate(fn: (time: number) => SceneObject[]): this;

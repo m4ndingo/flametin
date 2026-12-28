@@ -5,7 +5,7 @@
 import { films as builtinFilms } from '../examples/films.js';
 import { researchEntries } from '../examples/research-catalog.js';
 import { localProjects } from '../examples/local-projects.js';
-import { validLocalProject } from './local-projects.js';
+import { validLocalProject,rectMetadata } from './local-projects.js';
 import {releasePageUrl} from './release.js';
 
 export const validModuleName = name => typeof name==='string' && /^[A-Za-z0-9_-]+\.js$/.test(name) && !['films.js','research-catalog.js','local-projects.js'].includes(name);
@@ -13,6 +13,7 @@ export function validateFilm(film) {
   if(!film || typeof film.id!=='string' || !film.id.trim() || typeof film.title!=='string' ||
     !Number.isFinite(film.duration)||film.duration<=0 || !Number.isFinite(film.fps)||film.fps<=0 || typeof film.frame!=='function')
     throw new TypeError('Proyecto incompatible: id, title, duration, fps y frame(t) son obligatorios');
+  rectMetadata(film);
   return film;
 }
 export function normalizeProjectTime(value,film,fallback=0) {
@@ -45,17 +46,27 @@ export function createProjectCatalog() {
   const locals=[];
   for(const entry of localProjects){
     if(!validLocalProject(entry)||sources.has(entry.id)||reservedIds.has(entry.id)||reservedModules.has(entry.moduleName))continue;
-    projects.push({id:entry.id,title:entry.title,duration:entry.duration,fps:entry.fps,lazy:true,studyTime:entry.time,localDraft:true});
+    projects.push({id:entry.id,title:entry.title,duration:entry.duration,fps:entry.fps,lazy:true,studyTime:entry.time,localDraft:true,...(rectMetadata(entry,{registry:true})?{hasAreaLights:true}:{})});
     sources.set(entry.id,entry.moduleName);locals.push(entry);
   }
   const localIds=new Set(locals.map(e=>e.id));
   function find(id){return films.find(f=>f.id===id);}
   function project(id){return projects.find(f=>f.id===id);}
+  function requireLocalMetadata(known,film){
+    if(known&&localIds.has(known.id)&&rectMetadata(known)!==rectMetadata(film))throw Error('RectLight R: metadatos locales no coinciden; vuelve a registrar el módulo de escena.');
+  }
+  function assertRectQuery(params,film,moduleName){
+    if(!rectMetadata(film))return;
+    if(params.getAll('film').length>1||params.getAll('module').length>1||
+       params.has('film')&&params.get('film')!==film.id||
+       params.has('module')&&params.get('module')!==moduleName)throw Error('RectLight R: selección de módulo/film no exacta.');
+  }
   function register(film,{moduleName=null}={}) {
     validateFilm(film);
     if(find(film.id))throw Error('ID duplicado: '+film.id);
     if(moduleName!==null&&!validModuleName(moduleName))throw Error('Nombre de módulo no permitido.');
     const known=project(film.id);
+    requireLocalMetadata(known,film);
     if(known&&sources.get(film.id)!==moduleName)throw Error('El módulo no coincide con el proyecto registrado: '+film.id);
     films.push(film);
     if(known)projects[projects.indexOf(known)]=film;else projects.push(film);
@@ -69,16 +80,20 @@ export function createProjectCatalog() {
       const mod=await import('../examples/'+name);
       const items=Array.isArray(mod.films)?mod.films:mod.film?[mod.film]:[];
       if(!items.length)throw Error('El módulo no exporta film ni films.');
+      const protectedRect=items.some(f=>rectMetadata(f));
+      try{
       const seen=new Set();
       for(const f of items){
         validateFilm(f);
         if(find(f.id)||seen.has(f.id))throw Error('ID duplicado: '+f.id);
         const known=project(f.id);
+        requireLocalMetadata(known,f);
         if(known&&(sources.get(f.id)!==name||known.duration!==f.duration||known.fps!==f.fps))throw Error('Metadatos incompatibles con el proyecto '+f.id);
         seen.add(f.id);
       }
       for(const f of items)register(f,{moduleName:name});
       loaded.set(name,items);return items;
+      }catch(error){if(protectedRect&&!/^RectLight R:/.test(String(error?.message||error)))throw Error('RectLight R: '+String(error?.message||error));throw error;}
     })();
     inflight.set(name,task);
     try{return await task;}finally{inflight.delete(name);}
@@ -115,21 +130,26 @@ export function createProjectCatalog() {
     if(!film&&!params.has('film')&&!params.has('module'))film=project(locals.at(-1)?.id);
     if(!film){film=films[0];if(requested)warning='El proyecto solicitado no existe. Se cargará el proyecto inicial.';}
     if(!film)throw Error('No hay proyectos en el catálogo.');
+    assertRectQuery(params,film,sources.get(film.id)??requestedModule);
     const fallback=locals.find(e=>e.id===film.id)?.time??(typeof defaultTime==='function'?defaultTime(film):defaultTime);
     return {film,time:normalizeProjectTime(params.get('t'),film,fallback),warning,moduleName:sources.get(film.id)??requestedModule,resolution:normalizeProjectResolution(params.get('w'),params.get('h'))??preferredResolution(film.id),requiresModule,unresolved,requestedModule};
   }
   async function fromQuery(params,{defaultTime=0}={}) {
     let moduleName=params.get('module');const requested=params.get('film');let warning=null,extra=[];
+    const requestedKnown=project(requested);
+    const implicitNewest=!params.has('film')&&!params.has('module')?project(locals.at(-1)?.id):null;
+    const rectExpected=rectMetadata(requestedKnown)||rectMetadata(implicitNewest);
+    if(requestedKnown)assertRectQuery(params,requestedKnown,sources.get(requestedKnown.id));
     // Explicit, manifest-listed previous official modules on current mutable
     // entry URLs resolve to the new official scene. Immutable release URLs
     // retain their own manifest and original module. Experiments are separate.
     const entry=studies.find(e=>e.id===requested);
     if(moduleName&&entry&&validModuleName(moduleName)&&Array.isArray(entry.previousModules)&&entry.previousModules.includes(moduleName))moduleName=entry.moduleName;
     if(moduleName){
-      try{extra=await loadModule(moduleName);}catch(e){warning='No se pudo cargar el módulo solicitado: '+(e?.message||e);}
+      try{extra=await loadModule(moduleName);}catch(e){if(rectExpected||/^RectLight R:/.test(String(e?.message||e)))throw e;warning='No se pudo cargar el módulo solicitado: '+(e?.message||e);}
     }
     if(requested&&!find(requested)&&project(requested)){
-      try{await ensure(requested);}catch(e){warning='No se pudo cargar el proyecto solicitado: '+(e?.message||e);}
+      try{await ensure(requested);}catch(e){if(rectExpected||/^RectLight R:/.test(String(e?.message||e)))throw e;warning='No se pudo cargar el proyecto solicitado: '+(e?.message||e);}
     }
     let newestLocal=null;
     if(!params.has('film')&&!params.has('module')){
@@ -137,12 +157,15 @@ export function createProjectCatalog() {
       // newest local module cannot hide working drafts or the built-in player.
       for(const entry of [...locals].reverse()){
         try{newestLocal=await ensure(entry.id);break;}
-        catch(e){warning='No se pudo cargar un borrador local: '+(e?.message||e);}
+        catch(e){if(rectMetadata(entry)||/^RectLight R:/.test(String(e?.message||e)))throw e;warning='No se pudo cargar un borrador local: '+(e?.message||e);}
       }
     }
     const film=find(requested)||newestLocal||(!requested&&extra.length?extra[extra.length-1]:films[0]);
     if(requested&&!find(requested)&&!warning)warning='El proyecto solicitado no existe. Se cargó el proyecto inicial.';
     if(!film)throw Error('No hay proyectos en el catálogo.');
+    if(rectExpected&&(!rectMetadata(film)||film.id!==(requestedKnown??implicitNewest).id))throw Error('RectLight R: selección protegida no disponible; no se sustituye por otro proyecto.');
+    if(rectMetadata(film)&&!requested&&moduleName&&extra.length>1)throw Error('RectLight R: un módulo con varios films requiere film explícito.');
+    assertRectQuery(params,film,sources.get(film.id));
     const fallback=locals.find(e=>e.id===film.id)?.time??(typeof defaultTime==='function'?defaultTime(film):defaultTime);
     return {film,time:normalizeProjectTime(params.get('t'),film,fallback),warning,moduleName:sources.get(film.id),resolution:normalizeProjectResolution(params.get('w'),params.get('h'))??preferredResolution(film.id)};
   }

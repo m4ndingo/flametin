@@ -41,7 +41,7 @@ function exactOwnData(o,keys){
 }
 export function assertGpuPackBinding(binding,film,moduleName){
  if(!exactOwnData(binding,['protocol','filmId','moduleName','time','parameters','options'])||binding.protocol!==gpuPackProtocol||binding.filmId!==film?.id||binding.moduleName!==moduleName||typeof moduleName!=='string'||!Number.isFinite(binding.time)||binding.time<0||binding.time>film.duration)fail('selection/scene cursor mismatch');
- if(film.hasSpotLight===true||film.hasVolumetricFog===true)fail('protected film metadata');
+ if(film.hasSpotLight===true||film.hasVolumetricFog===true||'hasAreaLights' in film&&Object.getOwnPropertyDescriptor(film,'hasAreaLights')?.value!==false)fail('protected film metadata');
  const parameters=snapshotGpuPackParameters(binding.parameters,film.id);if(!eq(parameters,binding.parameters))fail('noncanonical parameter snapshot');
  const options=assertOrdinaryPackOptions(binding.options);if(options.traversalDetail==='stack-near-first')fail('prototype limited to ordinary compatible R');
  return {protocol:gpuPackProtocol,filmId:film.id,moduleName,time:binding.time,parameters,options};

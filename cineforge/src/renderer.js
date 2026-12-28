@@ -19,9 +19,26 @@ import {energySubstrateFrameEnabled,energySubstrateRasterSources,validateEnergyS
 import {atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';
 import {physicalAtmosphereRasterSources,rasterAtmosphereUniforms} from './raster-physical-atmosphere.js';
 import {LEGACY_POINT_LIGHT_SLOTS,normalizeExtendedLights,volumetricFogUniforms,extendedLightingRequested,extendedLightingRoute,extendedLightingPreviewBloom} from './extended-lighting.js';
+import {hasRectLightDescriptor,assertNoAuthoredRectTag} from './rect-light-route.js';
+import {RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
 import {finiteDryPreview} from './finite-dry-route.js';
 import {makeProgramsAsync,awaitProgramJob} from './webgl-program-async.js';
 
+function assertOrdinaryRasterRectScope(frame,options){
+  if(frame&&typeof frame==='object'&&'areaLights' in frame){
+    try{if(hasRectLightDescriptor(frame))throw Error(RECT_PREVIEW_UNAVAILABLE);}
+    catch(error){
+      // Preserve the established extended punctual/shaft error family on
+      // coactivation, without reading an authored environment/fog getter.
+      let conflict=false;
+      try{const ld=Object.getOwnPropertyDescriptor(frame,'lights');if(ld&&Object.hasOwn(ld,'value'))conflict=extendedLightingRequested({lights:ld.value});}catch{}
+      const ed=Object.getOwnPropertyDescriptor(frame,'environment'),env=ed?.value,fd=env&&Object.getOwnPropertyDescriptor(env,'volumetricFog');
+      if(fd&&Object.hasOwn(fd,'value')&&fd.value!==undefined&&fd.value!==null&&fd.value!==0&&fd.value!==false)conflict=true;
+      if(conflict)throw new RangeError('Extended lighting / '+error.message);throw error;
+    }
+  }
+  assertNoAuthoredRectTag(frame);
+}
 const VERTEX = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -1738,10 +1755,12 @@ export class Renderer {
   * downgrade. Call with the selected camera/parameters before render().
   * Explicit inspection receiver programs remain opt-in in their own runtime. */
  async prepareFrameAsync(frame,options={}){
+  assertOrdinaryRasterRectScope(frame,options);
   if(this._disposed)throw Error('Renderer WebGL2 liberado');
   const {signal,onStatus,yieldToMain,maxWaitMs}=options,prep={signal,onStatus,yieldToMain,maxWaitMs};
   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
   await this._prepareBaseProgramsAsync(prep);
+  assertOrdinaryRasterRectScope(frame,options);
   const env=frame.environment??{},objects=frame.objects??[];
   const finiteView=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   const ext=finiteView?.lights??extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
@@ -1761,7 +1780,7 @@ export class Renderer {
    const transparent=objects.some(o=>o?.mesh&&o.visible!==false&&(Math.max(0,Math.min(1,finite(o.material?.opacity,1)))<0.999||[48,49].includes(rasterMaterialKind(o.material?.kind))));
    if(b.intensity>0||transparent)group('bloom',[{key:'bright',label:'bloom brillante',vs:SKY_VERT,fs:BLOOM_BRIGHT_FRAG},{key:'blur',label:'bloom filtro',vs:SKY_VERT,fs:BLOOM_BLUR_FRAG},{key:'composite',label:'bloom compuesto',vs:SKY_VERT,fs:BLOOM_COMPOSITE_FRAG}],x=>{this._bloomProgramBundle=x;});
   }
-  await Promise.all(jobs);return this;
+  await Promise.all(jobs);assertOrdinaryRasterRectScope(frame,options);return this;
  }
  _ensureAtmospherePrograms(){
   if(!this.atmospherePrograms){
@@ -2224,6 +2243,7 @@ export class Renderer {
   * CPU timing measures command submission, not GPU completion.
   */
  render(frame,options={}){
+  assertOrdinaryRasterRectScope(frame,options);
   // Some direct validation callers borrow this method without constructing
   // a Renderer. Preserve their validation-only entry point.
   if(!Number.isInteger(this._meshEpoch))return Renderer.prototype._renderScoped.call(this,frame,options);

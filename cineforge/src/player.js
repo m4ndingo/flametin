@@ -1,4 +1,6 @@
 import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.js';
+import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightPreview,RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
+const ordinaryPreviewFrame=(film,frame)=>denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,frame)),film);
 import { Renderer } from './renderer.js';
 import {releasePageUrl,releaseAssetUrl} from './release.js';
 import { attachABWipe } from './ab-wipe.js';
@@ -39,6 +41,7 @@ let parameterPanel=null,compareWipe=null;
 let framePreparation=null,preparedRaw=null,frameRequest=null;
 function stopCompare(){state.compareActive=false;compareWipe?.invalidate();parameterPanel?.setCompare(false,{notify:false});}
 function setCompareMode(enabled){
+  if(rectLightAdvertised(state.film)){if(enabled)error(RECT_PREVIEW_UNAVAILABLE);return false;}
   if(!enabled){stopCompare();if(state.ready&&state.mode==='live')render();return true;}
   if(!renderer||!state.ready||state.mode!=='live'){error('Comparación A|B no disponible: se requiere WebGL2 en directo.');return false;}
   try{if(!compareWipe)compareWipe=attachABWipe($);state.compareActive=true;pause();return render();}
@@ -95,7 +98,19 @@ function syncModeControls() {
   $('mode-live').hidden=state.film?.id!=='alta'||pending||loading;
   $('mode-physical').hidden=state.film?.id!=='alta'||pending||loading;
 }
+function showRectUnavailable(){
+ ++imageRequest;++localRenderRequest;releaseLocalRender();disposeFramePreparation();
+ try{renderer?.dispose();}catch{}renderer=null;
+ state.ready=false;state.mode='rect-unavailable';state.stats=null;state.still=null;
+ $('parameter-panel').hidden=true;$('offline-preview').hidden=true;$('offline-label').hidden=true;$('open-still').hidden=true;
+ $('static-title').textContent='RectLight experimental · P no disponible';
+ $('static-details').textContent=RECT_PREVIEW_UNAVAILABLE;
+ $('engine-status').textContent='RECTLIGHT · SOLO R';
+ $('stats').textContent='Sin cálculo de raster ni WebGPU automático.';
+ syncModeControls();updateLabels();error(RECT_PREVIEW_UNAVAILABLE);return false;
+}
 function showStill(physical=false) {
+  if(rectLightAdvertised(state.film))return showRectUnavailable();
   const film=state.film, image=$('offline-preview'), req=++imageRequest;
   const {study,experiment}=researchProjectContext(catalog.studies,film.id);
   image.hidden=true; $('offline-label').hidden=true; $('open-still').hidden=true;
@@ -225,7 +240,7 @@ function releaseLocalRender(){
   $('local-render-panel').hidden=true;$('local-render-status').hidden=true;
 }
 async function refreshLocalRender({load=false}={}){
-  const film=state.film;if(localRenderSuspended||!film||params.get('ui')==='0')return;
+  const film=state.film;if(localRenderSuspended||!film||rectLightAdvertised(film)||params.get('ui')==='0')return;
   // No focus/notification lookup can overtake a current explicit read/delete.
   // Coalesce the notifications into one refresh when that ticket settles.
   const pending=[localRenderLoading,localRenderDeleting].find(t=>t?.request===localRenderRequest);
@@ -331,7 +346,8 @@ function updateProjectLinks() {
     if(href){link.setAttribute('href',href);link.setAttribute('aria-disabled','false');}
     else{link.removeAttribute('href');link.setAttribute('aria-disabled','true');}
   }
-  $('project-link-info').textContent=href
+  $('project-gpu-link').textContent=rectLightAdvertised(film)?'◈ Renderizar fotograma R rectangular con mi GPU':'◈ Renderizar este proyecto con mi GPU';
+  $('project-link-info').textContent=rectLightAdvertised(film)?RECT_PREVIEW_UNAVAILABLE:href
     ? (catalog.isLocal(film.id)?'Borrador local no registrado como estudio · ':experiment?'Experimento no registrado como estudio · ':'Proyecto ')+film.title+' · cursor '+state.projectCursor.toFixed(2)+' s. Esta vista 3D es rasterizada; el render físico GPU empieza al iniciarlo.'
     : 'Guarda y registra este proyecto como módulo en examples/ para abrirlo en el renderizador GPU.';
 }
@@ -345,7 +361,7 @@ function updateLabels() {
   $('scrub').value = String(state.time);
   $('play').textContent = state.playing ? 'Ⅱ' : '▶';
   $('play').setAttribute('aria-label', state.playing ? 'Pausar' : 'Reproducir');
-  $('quality-badge').textContent = state.mode==='pending'?'SIN CARGAR':state.mode==='loading'?'PREPARANDO':!live ? 'CAPTURA' : state.cpuPreparation.pending?'RASTER · VISTA ANTERIOR' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
+  $('quality-badge').textContent = rectLightAdvertised(film)?'P NO IMPLEMENTADA · SOLO R':state.mode==='pending'?'SIN CARGAR':state.mode==='loading'?'PREPARANDO':!live ? 'CAPTURA' : state.cpuPreparation.pending?'RASTER · VISTA ANTERIOR' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
   $('fps-badge').textContent = (state.playing && state.fps ? state.fps.toFixed(1) : '—') + ' FPS';
   $('inspect-badge').hidden = !(state.orbit.yaw || state.orbit.pitch || state.orbit.zoom !== 1);
   // A cue at the exact end has the same semantics as its last displayed frame.
@@ -395,6 +411,7 @@ function requestWorkerFrame(time){
   return req.promise;
 }
 function render(precomputed=null) {
+  if(rectLightAdvertised(state.film))return showRectUnavailable();
   if (!renderer || !state.film || contextLost || state.mode!=='live') return false;
   try {
     resizeFramebuffer();
@@ -403,13 +420,13 @@ function render(precomputed=null) {
       if(frameRequest){frameRequest.controller.abort();frameRequest=null;state.cpuPreparation={...state.cpuPreparation,pending:false};}
       precomputed={raw:preparedRaw.raw};
     }
-    const raw=precomputed?.raw??assertFiniteDryFilmFrame(state.film,state.film.frame(state.time)),frame=precomputed?.frame??assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));
+    const raw=ordinaryPreviewFrame(state.film,precomputed?.raw??state.film.frame(state.time)),frame=ordinaryPreviewFrame(state.film,precomputed?.frame??applyProjectParameters(raw,state.parameters));
     const options={quality:effectiveQuality,mesh:state.mesh,aspect:canvas.width/canvas.height};
     let result;
     if(state.compareActive&&compareWipe){
       const a={...state.parameters,mode:'A'},b={...state.parameters,mode:'B'};
       const key=JSON.stringify([state.film.id,state.time,state.orbit,effectiveQuality,state.mesh,canvas.width,canvas.height]);
-      const draw=parameters=>{const f=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,parameters));return renderer.render({...f,camera:inspectCamera(f.camera)},options);};
+      const draw=parameters=>{const f=ordinaryPreviewFrame(state.film,applyProjectParameters(raw,parameters));return renderer.render({...f,camera:inspectCamera(f.camera)},options);};
       const pair=compareWipe.renderPair({source:canvas,width:canvas.width,height:canvas.height,aKey:key+parameterSettingsKey(a),bKey:key+parameterSettingsKey(b),renderA:()=>draw(a),renderB:()=>draw(b),time:state.time,identity:key});
       result=pair.result||renderer.stats;
     }else{
@@ -485,7 +502,7 @@ function play() {
 function setTime(t) {
   if(!state.film)return false;
   const cursor=normalizeProjectTime(t,state.film);
-  if(!state.ready||state.mode!=='live'){if(state.mode==='loading')return false;state.projectCursor=cursor;savedLiveTime=cursor;if(state.mode==='pending'){state.time=cursor;updateLabels();}else updateProjectLinks();if(state.mode==='fallback')showStill(state.film.id==='alta');return false;}
+  if(!state.ready||state.mode!=='live'){if(state.mode==='loading')return false;state.projectCursor=cursor;savedLiveTime=cursor;if(state.mode==='pending'||state.mode==='rect-unavailable'){state.time=cursor;updateLabels();}else updateProjectLinks();if(state.mode==='fallback')showStill(state.film.id==='alta');return false;}
   pause();state.time=cursor;state.projectCursor=cursor;
   const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:ok;
 }
@@ -520,8 +537,8 @@ function showPending(query,descriptor,{keepResolution=false}={}){
   $('offline-preview').hidden=true;$('offline-label').hidden=true;$('open-still').hidden=true;$('static-title').textContent='Vista 3D sin cargar';
   $('static-details').textContent='La escena y los programas gráficos se prepararán al pulsar Cargar vista 3D. Puedes elegir otro proyecto, calidad o tiempo antes.';
   $('engine-status').textContent='VISTA 3D · SIN CARGAR';$('stats').textContent='Sin cálculo de geometría ni WebGL2';
-  syncModeControls();updateLabels();refreshStudyStrip();refreshLocalRender();
-  error(descriptor.warning||'');
+  if(rectLightAdvertised(film)){showRectUnavailable();refreshStudyStrip();}
+  else{syncModeControls();updateLabels();refreshStudyStrip();refreshLocalRender();error(descriptor.warning||'');}
   startupMark('shell-ready');if(!startupInitialShell){startupInitialShell=true;startupMeasure('entry-to-shell','entry','shell-ready');}else startupMeasure('switch-to-shell','shell-start','shell-ready');
   return true;
 }
@@ -536,6 +553,7 @@ function cancelPreview(){
   return showPending(query,{...descriptor,time:cursor},{keepResolution:true});
 }
 async function loadPreview(){
+  if(rectLightAdvertised(state.film))return showRectUnavailable();
   if(exportMode||state.mode==='loading')return false;
   if(!pendingSelection){if(!state.film)return false;const q=selectionParams(state.film.id,state.projectCursor);showPending(q,catalog.describeQuery(q),{keepResolution:true});}
   const current=pendingSelection;
@@ -564,12 +582,13 @@ async function loadPreview(){
     // The static public registry and official catalogue can be resolved again
     // inside the dedicated Worker (including newest-working local fallback).
     const registeredOnly=source!==''&&!catalog.isLocal(d.film.id)&&!catalog.isStudy(d.film.id)&&!!catalog.find(d.film.id);
-    const workerEligible=!d.unresolved&&!d.requiresModule&&!registeredOnly&&source!==null&&source!==undefined;
+    const workerEligible=!rectLightAdvertised(d.film)&&!d.unresolved&&!d.requiresModule&&!registeredOnly&&source!==null&&source!==undefined;
     framePreparation=workerEligible?createFramePreparation():null;
     state.cpuPreparation={mode:framePreparation?'worker':'main',pending:false,timings:null,displayedTime:null};
     if(framePreparation){
       stage('Cargando módulo procedural en un trabajador CPU…');
       selected=await framePreparation.load(q,{prepareFrame:false,signal});
+      if(rectLightAdvertised(selected.film))throw Error('RectLight R: Worker no admitido');
       const known=catalog.project(selected.film.id);
       if(!known||catalog.moduleFor(selected.film.id)!==selected.moduleName||known.duration!==selected.film.duration||known.fps!==selected.film.fps)throw Error('Metadatos de trabajador no coinciden con el catálogo');
       if(!implicitDefault&&selected.film.id!==d.film.id)throw Error(selected.warning||'El proyecto preparado no coincide');
@@ -581,6 +600,12 @@ async function loadPreview(){
     if(!active())return false;startupMark('module-ready');startupMeasure('module','load-request','module-ready');
     for(const entry of catalog.projects)addOption(entry);
     state.fixedResolution=selected.resolution;
+    if(rectLightAdvertised(selected.film)){
+      state.film=selected.film;state.time=selected.time;state.projectCursor=selected.time;
+      $('film-select').value=selected.film.id;$('film-title').textContent=selected.film.title;
+      $('film-desc').textContent=selected.film.description||'';$('scrub').max=String(selected.film.duration);
+      previewLoad=null;return showRectUnavailable();
+    }
     selectLoaded(selected.film.id,selected.time,{deferDraw:true,filmOverride:framePreparation?selected.film:null});$('parameter-panel').hidden=true;
     if(framePreparation){
       // Worker generation precedes GL initialization. The first expensive
@@ -588,19 +613,19 @@ async function loadPreview(){
       stage('Calculando el fotograma solicitado en trabajador CPU…');
       startupMark('frame-start');const result=await framePreparation.frame(state.time,{signal});if(!active())return false;
       startupMark('frame-ready');startupMeasure('cpu-frame','frame-start','frame-ready');
-      raw=assertFiniteDryFilmFrame(state.film,result.raw);preparedRaw={session:framePreparation,time:result.time,raw};
+      raw=ordinaryPreviewFrame(state.film,result.raw);preparedRaw={session:framePreparation,time:result.time,raw};
       state.cpuPreparation={mode:'worker',pending:false,timings:{moduleMs:selected.timings.moduleMs,...result.timings},displayedTime:null};
-      frame=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));
+      frame=ordinaryPreviewFrame(state.film,applyProjectParameters(raw,state.parameters));
+    }
+    if(!raw){
+      stage('Calculando el fotograma solicitado…');await yieldStartup();if(!active()){try{candidate?.dispose();}catch{}return false;}
+      startupMark('frame-start');raw=ordinaryPreviewFrame(state.film,state.film.frame(state.time));frame=ordinaryPreviewFrame(state.film,applyProjectParameters(raw,state.parameters));startupMark('frame-ready');startupMeasure('cpu-frame','frame-start','frame-ready');
     }
     stage('Preparando programas gráficos WebGL2…');
     await yieldStartup();if(!active())return false;
     const onStatus=event=>stage(event?.message||'Preparando programas gráficos WebGL2…');
     candidate=typeof Renderer.createAsync==='function'?await Renderer.createAsync(canvas,{signal,onStatus}):new Renderer(canvas);
     if(!active()){try{candidate?.dispose();}catch{}return false;}
-    if(!raw){
-      stage('Calculando el fotograma solicitado…');await yieldStartup();if(!active()){try{candidate?.dispose();}catch{}return false;}
-      startupMark('frame-start');raw=assertFiniteDryFilmFrame(state.film,state.film.frame(state.time));frame=assertFiniteDryFilmFrame(state.film,applyProjectParameters(raw,state.parameters));startupMark('frame-ready');startupMeasure('cpu-frame','frame-start','frame-ready');
-    }
     viewport.classList.toggle('offline-mode',false);const {w,h}=framebufferDimensions();
     if(typeof candidate.prepareFrameAsync==='function')await candidate.prepareFrameAsync(frame,{aspect:w/h,quality:effectiveQuality,signal,onStatus});
     if(!active()){try{candidate?.dispose();}catch{}return false;}
@@ -634,9 +659,14 @@ function select(id) {
     return false;
   });
 }
-function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null}={}) {
+function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null,prepared=null}={}) {
   const film = filmOverride??library.find(f => f.id === id);
   if (!film) throw new RangeError('Escena desconocida: ' + id);
+  if(rectLightAdvertised(film)){
+    state.film=film;state.time=normalizeProjectTime(initialTime,film);state.projectCursor=state.time;
+    $('film-select').value=id;$('film-title').textContent=film.title;$('film-desc').textContent=film.description||'';$('scrub').max=String(film.duration);
+    return showRectUnavailable();
+  }
   stopCompare();if (state.film?.id !== film.id) renderer?.clearMeshes?.();
   if(!deferDraw&&params.get('ui')!=='0'&&state.film&&state.film.id!==id&&state.resolutionMode!=='manual'){const r=catalog.preferredResolution(id);state.fixedResolution=r;state.resolutionMode=r?'study':null;}
   pause();++localRenderRequest;releaseLocalRender(); state.film = film; state.time = normalizeProjectTime(initialTime,film); state.projectCursor=state.time; state.orbit = {yaw:0,pitch:0,zoom:1}; state.fps = 0;
@@ -666,12 +696,12 @@ function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null}={}) {
   }
   $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';
   error('');
-  return render();
+  return render(prepared);
 }
 const projectOptions=new Set();
 function addOption(film){
   if(projectOptions.has(film.id))return;projectOptions.add(film.id);
-  const option=document.createElement('option');option.value=film.id;option.textContent=film.title+(catalog.isLocal(film.id)?' · Borrador local':catalog.isStudy(film.id)?' · Estudio':researchProjectContext(catalog.studies,film.id).experiment?' · Experimento':'');$('film-select').append(option);
+  const option=document.createElement('option');option.value=film.id;option.textContent=film.title+(rectLightAdvertised(film)?' · RectLight solo R':'')+(catalog.isLocal(film.id)?' · Borrador local':catalog.isStudy(film.id)?' · Estudio':researchProjectContext(catalog.studies,film.id).experiment?' · Experimento':'');$('film-select').append(option);
 }
 function refreshStudyStrip(){
   const strip=$('project-study-strip'),list=$('project-study-list');
@@ -862,15 +892,19 @@ async function initialize() {
     // Automated export (below) and explicit playback/inspection handoffs remain
     // automatic. Ordinary shared scene URLs never run geometry or GL on entry.
     const explicit=params.get('play')==='1'||params.get('mode')==='physical';
-    if(explicit)await loadPreview();
+    if(explicit&&!rectLightAdvertised(selected.film))await loadPreview();
     return;
   }
   const selected=await catalog.fromQuery(params);
   for(const film of catalog.projects)addOption(film);
   if(selected.resolution){state.fixedResolution=selected.resolution;state.resolutionMode='manual';}
+  if(rectLightAdvertised(selected.film)){state.film=selected.film;state.time=selected.time;state.projectCursor=selected.time;return selectLoaded(selected.film.id,selected.time);}
+  let raw;
+  try{raw=ordinaryPreviewFrame(selected.film,selected.film.frame(selected.time));}
+  catch(e){state.film=selected.film;state.time=selected.time;state.projectCursor=selected.time;state.ready=false;state.mode='fallback';syncModeControls();updateLabels();error(String(e?.message||e));return false;}
   makeRenderer();
   if(!library.length){error('No hay escenas cargadas');return;}
-  ++selectionEpoch;selectLoaded(selected.film.id,selected.time);
+  ++selectionEpoch;selectLoaded(selected.film.id,selected.time,{prepared:{raw}});
   applyEntryQuery(selected,params);if(selected.warning)console.warn(selected.warning);
 }
 initialize();

@@ -4,6 +4,7 @@
  * retry expensive generation on the UI thread. */
 import {createFrameTransportReceiver} from './frame-preparation-transport.js';
 import {createGpuPackBinding,assertGpuPackReply} from './gpu-preparation-binding.js';
+import {rectLightAdvertised,denyRectLightPreview} from './rect-light-entry.js';
 const ownedPackClients=new WeakMap();
 /** Internal capability: renderer asks the exact selected client to generate
  * a fresh packed R result; no public consumer accepts externally supplied
@@ -78,11 +79,12 @@ export function createFramePreparation({WorkerClass=globalThis.Worker}={}){
    if(loading){
     const f=value.film;
     if(!f||typeof f.id!=='string'||typeof f.title!=='string'||!Number.isFinite(f.duration)||f.duration<=0||!Number.isFinite(f.fps)||f.fps<=0||typeof value.moduleName!=='string'||!Number.isFinite(value.time)||value.time<0||value.time>f.duration)throw Error('Metadatos de trabajador inválidos');
+    if(rectLightAdvertised(f))throw Error('RectLight R: Worker metadata route unavailable');
     loadedFilm=f;loadedPackFilm=structuredClone(f);loadedModule=value.moduleName;loadWarning=value.warning;
    }else if(value.time!==Math.min(loadedFilm.duration,Math.max(0,req.payload.time)))throw Error('Cursor de trabajador no coincide');
    if(!!wire!==(loading?req.payload.prepareFrame!==false:true))throw Error('Fotograma de trabajador ausente o inesperado');
    if(wire){
-    value.raw=receiver.unpack(wire);
+    value.raw=receiver.unpack(wire);denyRectLightPreview(value.raw,loadedFilm);
     if(!value.raw||!Array.isArray(value.raw.objects))throw Error('Fotograma de trabajador inválido');
    }
    settle(req,true,value);drain();

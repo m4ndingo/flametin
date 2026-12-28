@@ -1,4 +1,5 @@
 import * as geometry from './geometry.js';
+import {validateRectAreaLights} from './rect-light-route.js';
 export {spotLightAt} from './spot-light-at.js';
 export {geometry};
 export {bevelMesh,bevelMeshAudit,extrudeProfile,grillePanel,grillePanelAudit} from './modeling.js';
@@ -97,9 +98,19 @@ export class Film {
     if(!shot)throw Error('No camera shot');
     const frame={objects:this.world.at(t),camera:val(shot.camera,t),sun:val(this.world.sun,t),environment:val(this.world.environment,t),time:t};
     if(this.world.lights!==undefined)frame.lights=validatePointLights(val(this.world.lights,t));
+    if('areaLights' in this.world){
+      const d=Object.getOwnPropertyDescriptor(this.world,'areaLights');
+      if(!d?.enumerable||!Object.hasOwn(d,'value'))throw Error('RectLight R: World.areaLights must be own data');
+      frame.areaLights=validateRectAreaLights(val(d.value,t));
+    }
     return frame;
   }
-  descriptor(){this.validate();return {id:this.id,title:this.title,description:this.description,duration:this.duration,fps:this.fps,cues:this.cues,frame:t=>this.frame(t),...(typeof this.world.lights==='function'||this.world.lights?.length?{hasLocalLights:true}:{}),...(this.world.environment?.clouds&&this.world.environment.clouds.enabled!==false?{hasClouds:true}:{})}}
+  descriptor(){this.validate();
+    const area=Object.getOwnPropertyDescriptor(this.world,'areaLights');
+    if('areaLights' in this.world&&(!area?.enumerable||!Object.hasOwn(area,'value')))throw Error('RectLight R: World.areaLights must be own data');
+    // A temporal function is conservatively advertised without evaluating it.
+    const hasArea=area&&(typeof area.value==='function'||validateRectAreaLights(area.value).length>0);
+    return {id:this.id,title:this.title,description:this.description,duration:this.duration,fps:this.fps,cues:this.cues,frame:t=>this.frame(t),...(typeof this.world.lights==='function'||this.world.lights?.length?{hasLocalLights:true}:{}),...(hasArea?{hasAreaLights:true}:{}),...(this.world.environment?.clouds&&this.world.environment.clouds.enabled!==false?{hasClouds:true}:{})}}
 }
 export {createHarborCrane} from './harbor-crane.js';
 export {createHarborBench,createHarborRailing,createMooringBollard,createHarborBin,createHarborPerson,createFishingRod,createHarborGull,createHarborBuoy,createLifebuoyStand} from './harbor-props.js';

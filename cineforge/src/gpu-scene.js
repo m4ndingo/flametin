@@ -1,6 +1,6 @@
 /** Deterministic world-space triangle packing and binned BVH for WebGPU path tracing.
  *
- * Triangle stride: six vec4<f32> = 96 bytes. a.xyz/materialId; b-a.xyz/0;
+ * Triangle stride: six vec4<f32> = 96 bytes. a.xyz/materialId; b-a.xyz/opt-in rect emitter tag (stock 0);
  * c-a.xyz/0; three world-space normals.xyz/optional continuous surface phase. BVH node stride: two vec4 =
  * 32 bytes, bounds as f32, leftFirst and count as u32. Internal children
  * are adjacent; leaves index contiguous triangles in the final array.
@@ -8,6 +8,7 @@
 import {mat4TRS} from './math.js';
 import {waterOpticalCoefficients} from './water-optics.js';
 import {surfacePhaseForGpuMesh} from './surface-phase.js';
+import {resolveRectLightRoute,assertNoAuthoredRectTag,makeRectLightPanel,verifyGeneratedRectScene} from './rect-light-route.js';
 export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
   default:0, sand:1, sandstone:2, stone:2, 'weathered-rock':3,
@@ -69,10 +70,15 @@ const area=(lx,ly,lz,hx,hy,hz)=>{
  * Throws rather than silently decimating scenes over the triangle cap. */
 export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,materialExtension=null}={}){
   const start=performance.now();
+  const rect=resolveRectLightRoute(frame);
   if(!frame||!Array.isArray(frame.objects))throw Error('GPU scene requires frame.objects');
   if(!Number.isInteger(maxTriangles)||maxTriangles<1||maxTriangles>MAX_TRIANGLES)throw Error('Invalid GPU triangle budget');
   if(!Number.isInteger(leafSize)||leafSize<1||leafSize>32)throw Error('Invalid BVH leaf size');
+  assertNoAuthoredRectTag(frame);
+  if(rect&&materialExtension)throw Error('Rectangle R: legacy ABI8 only; material extension excluded');
+  const panel=rect?makeRectLightPanel(rect):null;
   const objs=frame.objects.filter(o=>o&&o.visible!==false&&o.mesh);
+  if(panel)objs.push(panel);
   if(!materialExtension&&objs.some(o=>o.material?.clearcoat>0))throw Error('Active clearcoat requires the explicit experimental material layout');
   if(!materialExtension&&objs.some(o=>o.material?.energySubstrate==='paired-fresnel'))throw Error('Active paired-Fresnel substrate requires its explicit experimental material layout');
   let cap=0;
@@ -114,6 +120,7 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
       const off=count*24,bo=count*6,co=count*3;
       raw[off]=x;raw[off+1]=y;raw[off+2]=z;raw[off+3]=materialId;
       raw[off+4]=ux;raw[off+5]=uy;raw[off+6]=uz;
+      if(panel&&o===panel)raw[off+7]=1;
       raw[off+8]=vx;raw[off+9]=vy;raw[off+10]=vz;
       const nx=gx/gl,ny=gy/gl,nz=gz/gl;
       for(let j=0;j<3;j++){
@@ -224,6 +231,8 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
     const source=order[i]*24;
     triangles.set(raw.subarray(source,source+24),i*24);
   }
-  return {triangles,nodes:nodeRaw.slice(0,nodeCount*32),materials:new Float32Array(mdata),
-    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax};
+  const scene={triangles,nodes:nodeRaw.slice(0,nodeCount*32),materials:new Float32Array(mdata),
+    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax,...(rect?{rectLight:true}:{})};
+  if(rect)verifyGeneratedRectScene(rect,scene);
+  return scene;
 }
