@@ -1,4 +1,5 @@
 import * as geometry from './geometry.js';
+export {spotLightAt} from './spot-light-at.js';
 export {geometry};
 export {bevelMesh,bevelMeshAudit,extrudeProfile,grillePanel,grillePanelAudit} from './modeling.js';
 export {appendLeaf,leafMesh,appendFernFrond} from './organic-geometry.js';

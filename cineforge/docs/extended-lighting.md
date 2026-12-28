@@ -10,6 +10,25 @@ La opción anterior volumetricFog se conserva **solo como aproximación de haces
 Banco reproducible: abrir el motor local con index.html?module=extended-lighting-regression.js&film=extended-local-16-on&t=2; compara extended-local-9-on/off, extended-local-16-on/off y extended-local-spot-center/outside/penumbra/blocked. Sustituye index.html por gpu.html para R. El bloqueo próximo a la fuente debe verse en R, no P. Mantén cámara/resolución/muestras/ajustes originales iguales. La utilidad del estudio es verificar contribuciones causales, no aprobar calidad de cine.
 En cada informe IA separa el backend real, adaptador, resolución, muestras, tiempo y límites encontrados. No atribuyas a tu GPU resultados de otra persona ni extrapoles rendimiento a otros dispositivos.
 
+## Autoría por destino: `spotLightAt`
+
+Si la versión instalada exporta `spotLightAt` desde `src/engine.js`, úsalo para orientar un cono puntual hacia una coordenada de mundo. Devuelve exactamente el descriptor `PointLight` ordinario, con `position`, `color`, `intensity`, `direction`, `innerAngle`, `outerAngle`; no modifica el fotograma ni selecciona una ruta por sí solo.
+
+```js
+import {spotLightAt} from '../src/engine.js';
+const lights = [spotLightAt({
+  position: [0, 1.5, 0], target: [0, 0.5, 0],
+  color: [1, .92, .78], intensity: 4,
+  innerDeg: 10, outerDeg: 32,
+})]; // asignar a frame.lights o film.world.lights
+```
+
+`innerDeg` y `outerDeg` son **semiángulos** en grados (0 ≤ interior < exterior ≤ 180), no apertura total. El eje es `target - position` y los ángulos se convierten a radianes. Las seis opciones son obligatorias, propias, de datos, sin campos extra; las coordenadas y RGB son arrays planos densos de tres números. Posición y destino están en coordenadas Y-up ±10000, delta por componente ≤10000, RGB sRGB [0,1] e intensidad [0,10000]. Rechaza dirección nula/casi nula o mal representable en f32 (error de dirección tras redondear las coordenadas >10⁻⁴), y conos cuyo salto de cosenos f32 sea <.0001. No acepta getters, vectores typed-array o límites fuera de dominio, no infiere unidades ni recorta los valores. Devuelve un snapshot con arrays nuevos; para animar la dirección, vuelve a construirlo por fotograma. `target` no se guarda: mover la posición posteriormente (p. ej. A/B) no reorienta automáticamente el eje existente. Intensidad 0 sigue siendo un cono explícito, no el OFF legacy.
+
+No cambia la elegibilidad: el fotograma debe cumplir los guards existentes de su ruta ordinaria seca opaca ABI8 y cámara pinhole. La combinación Gaussian y la ruta finite-dry conservan sus propios contratos; el helper no las habilita ni relaja sus exclusiones. La aproximación antigua de haces volumétricos es independiente y no admite conos. P aproxima la luz directa y el cono sin sombras locales; R evalúa visibilidad finita puntual. No es RectLight/disco/área, tamaño físico, sombras suaves, MIS ni una extensión de fog. No omitas ni sustituyas objetos/materiales o efectos para forzar elegibilidad. Los descriptores manuales en radianes y las ≤8 luces omnidireccionales sin cono permanecen válidos sin cambios. Al usar un `Film`, su `descriptor()` informa `hasLocalLights`; en un descriptor manual declara `hasLocalLights:true`.
+
+`tests/spot-light-at.test.js` compara los casos manuales y por destino del banco local `examples/extended-lighting-regression.js`, más destinos no axiales, validación y empaquetado. No implica exactitud cruzada P/R, calidad cinematográfica ni rendimiento de GPU física o móvil. Para una escena nueva comprueba su resultado P/R real, misma cámara, tiempo, resolución y registra backend, medidas y límites en el informe IA.
+
 ## Combinación de luces puntuales ampliadas + Gaussian HDR (R)
 
 La ruta puntual admite `environment.fogDensity: 0` explícito y `environment.bloom = { kernel: 'gaussian', intensity: 0.3, threshold: 0.6, radius: 0.65 }`. Los cuatro campos propios son obligatorios; intensidad 0–1, umbral .1–8 y radio .25–3. Cero/subdesbordamiento f32 permanecen OFF. Bloom positivo legacy/Vogel, niebla plana activa, shafts volumétricos, medios especiales y demás rutas experimentales no se mezclan. La captura R conserva 448 B principales, 816 B secundarios, post original 16 B; suma coeficientes 272 B y 32 B/píxel de temporales Gaussian (≤1920×1080 píxeles). Los grupos GPU de iluminación y post no se mezclan, y al cambiar de ruta se prepara toda la geometría. P aproxima conos sin sombra propia y bloom legacy (o no disponible), **no es Gaussian HDR ni paridad óptica P/R**.

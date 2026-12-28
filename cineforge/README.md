@@ -46,6 +46,8 @@ El control de calidad de imagen también es obligatorio: compara P y R, conserva
 
 La ruta experimental de [luces puntuales ampliadas y haces](./docs/extended-lighting.md) especifica 16 luces/conos, límites P/R y combinaciones explícitamente rechazadas. Las pruebas comparativas son un banco diagnóstico, no aprobación cinematográfica.
 
+Para orientar un cono puntual importa `spotLightAt` desde `src/engine.js`: `spotLightAt({position:[0,1.5,0],target:[0,.5,0],color:[1,.92,.78],intensity:4,innerDeg:10,outerDeg:32})`. Los grados son semiángulos; devuelve el descriptor de cono existente en radianes. Sólo para fotogramas compatibles: P directas sin sombra propia y R visibilidad puntual, no luces de área/MIS.
+
 La opción `environment.vacuum: {}` elimina el relleno terrestre implícito, la niebla y el halo atmosférico en P y R. Mira [capacidades, pruebas y límites orbitales](./docs/orbital-capabilities.md). Aún no incluye nubes volumétricas ni una atmósfera planetaria real.
 
 ## Qué incluye

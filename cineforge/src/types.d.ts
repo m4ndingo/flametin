@@ -1,4 +1,4 @@
-/** Public frame contract. Coordinates Y-up, angles radians except camera FOV. */
+/** Public frame contract. Coordinates Y-up, angles radians except camera FOV and explicitly degree-labeled APIs. */
 export type Vec3 = [number, number, number] | readonly [number, number, number];
 export type Mesh = {
   positions: Float32Array;
@@ -330,6 +330,19 @@ export function keyframes<T extends number | number[]>(
 export const MAX_POINT_LIGHTS: 16;
 export function validatePointLights<T extends readonly PointLight[]>(lights:T):T;
 export const EXTENDED_LIGHTING_UNIFORM_BYTES: 816;
+/** Targeted punctual cone authoring. Angles are explicit half-angle degrees.
+ * Plain dense world vectors, finite bounded values; no default or clamping.
+ * Returns existing ordinary PointLight cone fields in radians, not a new route.
+ * The authored Frame must still satisfy its existing extended-light eligibility. */
+export interface SpotLightAtOptions {
+  position: Vec3;
+  target: Vec3;
+  color: Vec3;
+  intensity: number;
+  innerDeg: number;
+  outerDeg: number;
+}
+export function spotLightAt(options: SpotLightAtOptions): PointLight & {direction: Vec3; innerAngle: number; outerAngle: number};
 export function normalizeSpotLight(light:PointLight):{isSpot:boolean;direction:number[];cosInner:number;cosOuter:number};
 export function volumetricFogUniforms(environment?: Partial<Environment>): Required<VolumetricFogOptions>;
 export function extendedLightingFrameEnabled(frame: Partial<Frame>): boolean;
