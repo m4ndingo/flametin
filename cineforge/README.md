@@ -8,8 +8,17 @@ Motor de cine procedural para agentes de código. Convierte una descripción en 
 
 ## Probarlo con un agente
 
-1. Clona el repositorio y abre **`flametin/cineforge/`** como carpeta de trabajo de tu agente de código.
-2. Ten instalados Node.js, Python 3 y un navegador moderno con WebGL2; para el render físico en tu propia GPU se necesita también WebGPU.
+1. Clona la rama explícita y abre **`flametin/cineforge/`** como carpeta de trabajo de tu agente de código. Mientras el PR #7 siga pendiente, usa:
+
+   ```bash
+   git clone --branch fix/pr5-compatibility --single-branch https://github.com/m4ndingo/flametin.git
+   cd flametin/cineforge
+   git branch --show-current
+   git rev-parse HEAD
+   ```
+
+   Solo después de que el PR #7 se fusione en `release/cineforge-0.5.82-local`, clona esa rama con el mismo comando sustituyendo el nombre de rama. `main` no es el destino de este PR. El identificador de paquete y visor es `0.5.82-core.1`; registra el commit exacto al probar la skill y no lo confundas con la versión privada de laboratorio.
+2. Ten instalados Node.js, Python 3 y un navegador moderno con WebGL2; para el render físico en tu propia GPU se necesita también WebGPU. Las rutas ordinarias no requieren instalar dependencias npm externas. Las pruebas de esta revisión se ejecutan con Node 24; otras versiones no están certificadas aquí.
 3. Describe lo que quieres ver. Por ejemplo:
 
 > Crea un corto de 12 segundos de una estación científica durante una tormenta de arena.
@@ -48,7 +57,7 @@ La ruta experimental de [luces puntuales ampliadas y haces](./docs/extended-ligh
 
 Para orientar un cono puntual importa `spotLightAt` desde `src/engine.js`: `spotLightAt({position:[0,1.5,0],target:[0,.5,0],color:[1,.92,.78],intensity:4,innerDeg:10,outerDeg:32})`. Los grados son semiángulos; devuelve el descriptor de cono existente en radianes. Sólo para fotogramas compatibles: P directas sin sombra propia y R visibilidad puntual, no luces de área/MIS.
 
-La opción `environment.vacuum: {}` elimina el relleno terrestre implícito, la niebla y el halo atmosférico en P y R. Mira [capacidades, pruebas y límites orbitales](./docs/orbital-capabilities.md). Aún no incluye nubes volumétricas ni una atmósfera planetaria real.
+La opción `environment.vacuum: {}` elimina el relleno terrestre implícito, la niebla y el halo atmosférico en P y R. Mira [capacidades, pruebas y límites orbitales](./docs/orbital-capabilities.md). No incluye nubes volumétricas 3D ni un sistema planetario general. Existe una ruta opt-in separada y acotada de atmósfera esférica clara Rayleigh/Mie, descrita en el apartado experimental; no se mezcla con vacío ni con la niebla ordinaria.
 
 ## Qué incluye
 
@@ -67,7 +76,7 @@ Python wgpu, Blender/Cycles, ffmpeg y Playwright son opcionales para flujos offl
 
 **Límites:** el agente genera código, no el motor automáticamente a partir de texto. El render físico está en desarrollo; el rendimiento depende del hardware, la escena y la calidad. El repositorio público es código y ejemplos: no contiene el archivo privado, fotos de referencia o vídeos históricos; algunas pruebas de comparación/clip están disponibles solo al renderizarlas nuevamente.
 
-Versión **0.5.82-core.1**: núcleo del motor 0.5.82 con la interfaz y ejemplos públicos anteriores conservados.
+Versión de paquete/interfaz **0.5.82-core.1**: línea base del motor 0.5.82 con mejoras acotadas en esta rama. El commit exacto distingue las revisiones; el fichero `research-status.json` describe solo el catálogo público local, no es un registro de release ni de aprobación de los experimentos. No confundir la prueba local con la edición privada del laboratorio.
 
 ## Agua procedural: flotación, contacto y óptica
 
@@ -75,4 +84,18 @@ La skill incluye automáticamente las comprobaciones físicas y visuales cuando 
 
 ## ModelKit
 
-Esta variante local usa los módulos esenciales del motor 0.5.82 (WebGL2, WebGPU y empaquetado actual) con los 12 ejemplos y visores públicos anteriores. No incluye nuevos módulos de escenas, ni el frontend de laboratorio/estudios, ni activa modos de investigación por defecto. Las dependencias opt-in del núcleo son experimentales y no están certificadas para todos los dispositivos. Ejecuta `npm run test:core` para verificar el contrato local y el núcleo, o `npm run test:modelkit` para el modelado. Usa `npm run serve`; abre `modelkit.html` desde la URL devuelta y pulsa **Abrir vista 3D** cuando quieras construir y explorar la rejilla. La ficha y sus controles aparecen antes de importar el motor; durante la compilación, el controlador gráfico aún puede bloquear. Para una prueba técnica explícita y limitada a ModelKit, abre `modelkit.html?shaderProfile=modelkit-generic-opaque-v1`: usa el fragmento reducido experimental y conserva el raster completo como ruta por defecto. No equivale a certificar latencia de navegador/GPU. Consulta [docs/modelkit.md](./docs/modelkit.md). No se añaden referencias, imágenes, vídeos, capturas ni archivos históricos de pruebas. Cada invocación de la skill devuelve un informe local con modelo y limitaciones detectadas.
+Esta variante local conserva los visores y los doce estudios públicos anteriores (más escenas de código auxiliares), con módulos opt-in y probetas diagnósticas adicionales. No se añaden nuevos estudios oficiales, ni el frontend privado de laboratorio, ni se activan los experimentos por defecto. Las dependencias opt-in del núcleo son experimentales y no están certificadas para todos los dispositivos. Ejecuta `npm run test:core` para verificar el contrato local y el núcleo, o `npm run test:modelkit` para el modelado. Usa `npm run serve`; abre `modelkit.html` desde la URL devuelta y pulsa **Abrir vista 3D** cuando quieras construir y explorar la rejilla. La ficha y sus controles aparecen antes de importar el motor; durante la compilación, el controlador gráfico aún puede bloquear. Para una prueba técnica explícita y limitada a ModelKit, abre `modelkit.html?shaderProfile=modelkit-generic-opaque-v1`: usa el fragmento reducido experimental y conserva el raster completo como ruta por defecto. No equivale a certificar latencia de navegador/GPU. Consulta [docs/modelkit.md](./docs/modelkit.md). No se añaden referencias, imágenes, vídeos, capturas ni archivos históricos de pruebas. Cada invocación de la skill devuelve un informe local con modelo y limitaciones detectadas.
+
+
+## Rutas experimentales acotadas
+
+Estas capacidades están presentes como rutas de código y ejemplos de prueba explícitos, no como materiales, iluminación o simulación universales ni como escenas oficiales recién aprobadas. No se mezclan implícitamente. Cada ruta conserva sus propias exclusiones; si la escena no encaja en ellas, informa del límite en lugar de omitir efectos o rebajarla a otro backend.
+
+- **Luces puntuales ampliadas y Gaussian HDR:** [contrato y probetas](./docs/extended-lighting.md), incluida la combinación limitada. P es una aproximación sin sombras locales; R aplica el Gaussian explícito. Para la prueba conjunta usa `gpu.html?module=c64-light-bloom-combined.js&film=c64-lb-spot-center-gaussian&t=2`.
+- **Niebla finita:** perfil opt-in `finite-aabb-single-scatter-v1`, R compatible direccional y un volumen acotado; consulta [el perfil y sus limitaciones](./docs/extended-lighting.md#bounded-finite-dry-volume-r-opt-in). No equivale a niebla volumétrica completa, y P no reproduce la contribución finita. La probeta genérica está en [examples/c65-finite-dry-chart.js](./examples/c65-finite-dry-chart.js).
+- **RectLight:** un rectángulo de área y MIS en R exclusivo, no luces de área genéricas ni SpotLight. La [guía](./docs/experimental-rect-light-r.md) contiene el módulo genérico que puedes crear y registrar sin `--preview` para abrir Mi GPU; no dispone de P, Worker, animación ni exportación.
+- **Color RGB continuo por vértice:** [contrato directo experimental](./docs/experimental-vertex-rgb.md) y [probeta genérica](./examples/vertex-rgb-direct.js). Solo fotograma directo P y R stock-fast, materiales secos opacos de arena/piedra y opción `vertexColorExperiment:true`. No uses registro de Films, visores generales, parámetros A/B, Worker, móvil, animación ni exportadores. Renderiza desde el código de la guía usando dos canvas separados; en R usa `WebGpuRenderer.create(renderCanvas,{traversal:'fast'})` y `setFrame(frame,{width:640,height:360,vertexColorExperiment:true})`.
+- **Materiales y atmósfera:** existen variantes experimentales P/R separadas de `material.clearcoat` / `clearcoatRoughness` y `material.energySubstrate:'paired-fresnel'` para superficies secas opacas dentro del dominio cerrado de [clearcoat](./src/pbr-clearcoat-study.js) y [sustrato](./src/pbr-substrate-energy.js); no son PBR universal ni se combinan entre sí. La [atmósfera esférica clara](./src/physical-atmosphere.js) es dispersión única Rayleigh/Mie opt-in con `environment.atmosphere` (preset exportado `earthAtmosphere`), geometría seca y sol direccional de `angularRadius:0`, sin nubes, vacío, niebla legacy ni luces locales. No equivale al sistema planetario general, nubes 3D, materiales universales o aprobación visual/hardware. Consulta las validaciones del código antes de producir contenido; no se incluyen los estudios privados.
+- El perfil ModelKit reducido y `rpack=worker` son opciones separadas; siguen las limitaciones de sus apartados anteriores y no habilitan los demás experimentos.
+
+Para comprobar el conjunto ejecuta `npm test` (la ruta `test:core` solo cubre un subconjunto); para RGB directo también puedes ejecutar `node --test tests/vertex-color-direct-host.test.js tests/vertex-color-v3-stock-route.test.js`. Los controles de código y las pruebas de render por software no certifican la calidad visual de cada proyecto, ni el rendimiento de GPU física/navegador.

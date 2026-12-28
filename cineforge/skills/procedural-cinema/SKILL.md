@@ -21,7 +21,7 @@ On every such request, automatically:
 6. Register every new valid scene automatically as soon as its first real frame works: run `node scripts/register_project.mjs --module <filename>.js --time <verified-seconds> --preview <actual-image-path>` with the exact scene time and actual captured image. Registration also ensures the correct local server, returns its real URL and verified local HTTP links, records the draft, selects the newest draft at the bare viewer URL (falls back to the last valid registration on explicit load if the latest fails) and adds it to the main/GPU selectors and local Studies. If no real image is available, omit `--preview` (and mark visual evidence pending). `--port` is an optional preference, never a guaranteed port; use `--json` for a machine-readable receipt. Registration validates structure and served bytes, not artistic quality. Open the returned viewer, GPU and Studies links. The ordinary viewer and Mi GPU URLs first expose controls/metadata only: explicitly activate **Cargar vista 3D** or **Cargar vista 3D en directo** for P, and **Iniciar** for R. Inspect the actual canvas at the recorded time only after the requested frame is ready, then inspect representative motion. A metadata shell is not a rendered image. A working endpoint or passing test is not a finished visual result. Keep drafts separate from official studies, and never publish local projects automatically.
 7. Deliver runnable local source plus a still or preview, and an export only if requested. No music, paid APIs, or external publishing unless explicitly asked. Report actual hardware, resolution, samples, measured times and verification limits. Do not promise arbitrary cinematic quality or speed. A beautiful still does not verify a moving film.
 
-**Bounded R-only exception:** the usual matching P/R, interactive preview, automatic preview-image registration and export requirements apply only when the installed, approved route supports them. For the restricted rectangle R still described below, do not manufacture a P approximation, use interactive inspection, attach a preview image during registration, or attempt animation/export. Register without `--preview`, open the actual Mi GPU URL and explicitly press **Iniciar** for the selected R still. If the brief requires unsupported P or video, report that limitation rather than silently substituting a point light or another route.
+**Bounded experimental exceptions:** the usual matching P/R, interactive preview, automatic preview-image registration and export requirements apply only when the installed route supports them. For the restricted rectangle R still described below, do not manufacture a P approximation, use interactive inspection, attach a preview image during registration, or attempt animation/export. Register without `--preview`, open the actual Mi GPU URL and explicitly press **Iniciar** for the selected R still. If the brief requires unsupported P or video, report that limitation rather than silently substituting a point light or another route. For the explicit authored vertex RGB direct still, do not register the frame as a Film, call the project-parameter adapter, promise ordinary viewer/GPU/Studies links, or enable Worker/mobile/animation/export. Serve a local authoring module with the direct P/R APIs and separate canvases (see its checked example below); provide actual matching evidence and source rather than a deceptive stock viewer. The finite dry R route allows a labelled approximate P without the finite volume and no unsupported animation/export. Ordinary projects retain the default workflow.
 
 Example brief: “Un corto de 12 segundos de una estación científica durante una tormenta de arena.” No additional technical instructions are needed.
 
@@ -167,11 +167,15 @@ For a minor camera/material/timing revision, reopen the saved film and update on
 
 Para la ruta RectLight R-only explícita, registra sin `--preview`, conserva `hasAreaLights:true` como metadato propio y usa exclusivamente el enlace Mi GPU de fotograma R tras pulsar Iniciar. La ficha P sólo informa de la limitación: no promete animación, inspección ni vídeo.
 
-Cada proyecto procedural nuevo debe exportar `film` o `films[]` desde un módulo propio de `examples/`, con identificador estable y único, duración/FPS y `frame(t)`. Usa el registro local obligatorio; no añadas automáticamente el proyecto a `examples/films.js` ni al catálogo oficial. Prueba los enlaces devueltos con `module`, `film`, `t` y la URL real del servidor. Verifica ida y vuelta, cursor y catálogo; si se solicita exportación, comprueba un intervalo real exacto. No presentar el catálogo de ejemplos como generación autónoma por prompt. El último WebM local por proyecto se reproduce también en el visor principal mediante IndexedDB. En una apertura ordinaria la ficha muestra primero metadatos y sólo comprueba la clave del archivo; pulsa **Cargar vídeo guardado** para leer el WebM. El enlace explícito `rendered=1` conserva su carga directa. No lanzar otro render ni forzar la lectura del vídeo para descubrir la ficha; informar si se agota cuota y ofrecer descarga opcional, nunca representar un ZIP como vídeo. Compartir públicamente requiere autorización explícita.
+Cada proyecto procedural ordinario nuevo (excepto el fotograma directo de RGB por vértice descrito más abajo, que no se registra) debe exportar `film` o `films[]` desde un módulo propio de `examples/`, con identificador estable y único, duración/FPS y `frame(t)`. Usa el registro local obligatorio; no añadas automáticamente el proyecto a `examples/films.js` ni al catálogo oficial. Prueba los enlaces devueltos con `module`, `film`, `t` y la URL real del servidor. Verifica ida y vuelta, cursor y catálogo; si se solicita exportación, comprueba un intervalo real exacto. No presentar el catálogo de ejemplos como generación autónoma por prompt. El último WebM local por proyecto se reproduce también en el visor principal mediante IndexedDB. En una apertura ordinaria la ficha muestra primero metadatos y sólo comprueba la clave del archivo; pulsa **Cargar vídeo guardado** para leer el WebM. El enlace explícito `rendered=1` conserva su carga directa. No lanzar otro render ni forzar la lectura del vídeo para descubrir la ficha; informar si se agota cuota y ofrecer descarga opcional, nunca representar un ZIP como vídeo. Compartir públicamente requiere autorización explícita.
 
 
 ## CineForge: ruta de calidad actual
 Para nuevas escenas usa el WebGL2 preview y WebGPU R físico; analiza P/R/F con misma pose y cámara y F independiente semántica. Usa `scripts/gpu_native_smoke.py`, `scripts/native_preview.py` y `scripts/compare_research_triple.py` según entorno. Separa seis ejes: composición, geometría, materiales, iluminación, plausibilidad, limpieza; 7/10 sólo si todos resultan convincentes tras revisión visual. Mejora una familia a la vez; prueba cada pieza y material aislado con la biblioteca `experiments/component-library/index.mjs` y contratos `registry.json`, confirma en la escena completa, guarda evidencia y regresiones. No sustituyas un resultado por más muestras si el problema es geometría/material. Mantén parámetros en tiempo real cuando proceda y etiqueta límites de GPU/dispositivo. Esta edición local no incluye hosting ni su histórico de pruebas.
+
+## Existing restricted material and atmosphere experiments
+
+The installed source includes separate optional P/R dry opaque material experiments: `material.clearcoat` with `clearcoatRoughness` (neutral dielectric fixed IOR, limited color/roughness/metallic domain; read `src/pbr-clearcoat-study.js`) and `material.energySubstrate:'paired-fresnel'` (separate energy model, no clearcoat coactivation; read `src/pbr-substrate-energy.js`). These are bounded research routes, not universal PBR, variable-IOR transmission or arbitrary subsurface/curvature wear. Also present is optional clear spherical single-scattering Rayleigh/Mie atmosphere, configured with `environment.atmosphere` and the exported `earthAtmosphere` preset; read `src/physical-atmosphere.js` and the actual types for its restricted dry directional-sun route (`sun.angularRadius:0`, no local lights, legacy fog, clouds, vacuum, water or other protected media). Do not combine experiments or claim a full orbital planet, 3D volumetric clouds, general material support or visual/hardware validation. No private study fixtures are shipped here.
 
 ## ModelKit: bounded reusable modeling API
 
@@ -179,7 +183,63 @@ Use the explicitly authored `bevelMesh`, `bevelMeshAudit`, `extrudeProfile`, `gr
 
 ## Mandatory AI invocation feedback
 
-Every observable invocation (including delegated agents, rejected calls and study/scene revisions) returns a local `feedback/<id>.json` and a brief outcome summary. Include the confirmed model identity and its provenance (null if unavailable), requested/confirmed reasoning effort, actual UTC start/end, token/cost counters only if exposed, tested and untested scope, measured hardware/resolution/sampling/timing where applicable, and each concrete limitation: engine, host/provider, workflow or unknown; category/severity/priority; verification state; local reproducible evidence path; next corrective action. Do not infer the effective model from an inherited or requested selection. No hidden session/log access, private paths, credentials, or automatic sharing. Keep failed/rejected work visible; distinguish not evaluated from observed no limitation. This is a local receipt, not a certification of visual quality.
+Record the exact installed engine commit (e.g. `git rev-parse HEAD`, including branch when available); the package identifier alone does not distinguish revisions on this release line. Every observable invocation (including delegated agents, rejected calls and study/scene revisions) returns a local `feedback/<id>.json` and a brief outcome summary. Include the confirmed model identity and its provenance (null if unavailable), requested/confirmed reasoning effort, actual UTC start/end, token/cost counters only if exposed, tested and untested scope, measured hardware/resolution/sampling/timing where applicable, and each concrete limitation: engine, host/provider, workflow or unknown; category/severity/priority; verification state; local reproducible evidence path; next corrective action. Do not infer the effective model from an inherited or requested selection. No hidden session/log access, private paths, credentials, or automatic sharing. Keep failed/rejected work visible; distinguish not evaluated from observed no limitation. This is a local receipt, not a certification of visual quality.
+
+The following example is illustrative **only, not an executed report**. It follows the CineForge AI-feedback v1 report shape, so receipts can be reviewed using the same structure later. The public edition does not install the JSON Schema, semantic validator or private registry. Fill only observed values, use null for genuinely unavailable values, and persist a distinct receipt for every invocation:
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "example-rgb-01",
+  "recordType": "firsthand",
+  "modelSelection": "inherited",
+  "scope": {
+    "kind": "engine",
+    "id": "vertex-rgb",
+    "tested": ["Illustrative scope: static vertex RGB pack check"],
+    "notTested": ["Physical GPU", "Visual quality", "Motion"]
+  },
+  "execution": {
+    "id": "example-rgb-01",
+    "kind": "agent",
+    "actor": "Local code agent",
+    "stage": "Static authored RGB diagnostic",
+    "requestedModel": null,
+    "actualModel": null,
+    "modelSource": null,
+    "effort": null,
+    "actualEffort": null,
+    "status": "inherited-unverified",
+    "startedAt": null,
+    "finishedAt": null,
+    "elapsedSeconds": null,
+    "tokens": null,
+    "cost": null,
+    "notes": "Illustrative only. Engine commit and branch not recorded; replace with actual values when known."
+  },
+  "outcome": "partial",
+  "summary": "Example format: motion and visual quality remain unevaluated.",
+  "limitations": [
+    {
+      "id": "example-color-continuity",
+      "origin": "engine",
+      "category": "materials",
+      "description": "Example hypothesis: color continuity across complex geometry might require further checks.",
+      "severity": "medium",
+      "priority": "p1",
+      "verification": "hypothesis",
+      "status": "open",
+      "evidence": [],
+      "affected": ["Vertex RGB multiplier"],
+      "nextAction": "Compare the same dry authored frame in P and stock-fast R."
+    }
+  ]
+}
+```
+
+Record the exact actual engine commit/branch, device, resolution, samples and timings (where measured) in `execution.notes` or the explicit tested scope. `modelSelection` is `explicit` with a known requested ID, `inherited` without override, or `unreported` if selection is unknown; never infer `execution.actualModel`. A self-declared but unconfirmed identity can be retained as optional `modelDeclaration: {id,source}`, not as confirmed telemetry. Set `execution.status` to `confirmed` only with actualModel and modelSource, `inherited-unverified` for unconfirmed identity, or `rejected` for a rejected request. `outcome` means the task-stage result: `completed`, `partial` or `failed` (a rejected invocation is failed; a later retry is a distinct receipt). UTC start/end and their elapsedSeconds must agree when known or all be null. Tokens/cost require actual telemetry and provenance, else null.
+
+For every actual observation, use `origin` engine/host/workflow/unknown, `verification: "observed"` only with reproducible evidence, e.g. an evidence object `{description,path}` (relative local path) or `{description,command}` (curated reproducible command); retain hypotheses as hypotheses. If no findings were observed in the evaluated scope, use `limitations: []` and state that scope explicitly. If the engine was not evaluated, state this rather than implying no limitations. Save the outcome locally; do not publish or synchronize it automatically.
 
 For a defect across a medium boundary, freeze the relevant pose and sweep the actual camera from above to below. Compare real P/R at matched geometry, time, camera and resolution; distinguish physical Snell/TIR discontinuity from artifacts. Review every relevant angle and temporal segment yourself before asking for user retest. Never force a silhouette via a fabricated overlay or alter IOR just to conceal an artifact.
 
@@ -190,4 +250,4 @@ For a defect across a medium boundary, freeze the relevant pose and sweep the ac
 
 ### Explicit bounded authored vertex RGB (direct still only)
 
-If the installed engine contains `docs/experimental-vertex-rgb.md`, the generic `examples/vertex-rgb-direct.js` and actual direct host entry, use its strict opt-in dry opaque sand/stone contract only. Author one linear multiplier RGB per original vertex directly on the SceneObject; do not pass it as `World.add` options. Even neutral tagged data must be validated and explicitly opted in. Use direct `Renderer.createAsync` + `prepareFrameAsync` + `render` or `WebGpuRenderer.create({traversal:'fast'})` with the canvas argument and `setFrame(...,{vertexColorExperiment:true})`. Do not route through registered Film viewers, Worker, mobile, animation, export, inspection, specialized profile or other extensions. Report unsupported routes explicitly, retain source/parameter/CPU-GPU probe evidence and report limitations, model if actually exposed, and aesthetic/physical GPU status separately. Do not equate exact neutral rendering or a technical source check with artistic approval.
+If the installed engine contains `docs/experimental-vertex-rgb.md`, the generic `examples/vertex-rgb-direct.js` and actual direct host entry, use its strict opt-in dry opaque sand/stone contract only. Author one linear multiplier RGB per original vertex directly on the SceneObject; do not pass it as `World.add` options. Even neutral tagged data must be validated and explicitly opted in. Use direct `Renderer.createAsync` + `prepareFrameAsync` + `render` or `WebGpuRenderer.create(renderCanvas,{traversal:'fast'})` and `setFrame(...,{vertexColorExperiment:true})`. Keep the frame direct, outside register_project.mjs, ordinary Film viewers and the project parameter adapter/A/B. Do not select Worker, compatible/mobile traversal, animation, export, inspection, specialized profile or other extensions. Use the actual generic example in the guide, with `const frame=vertexRgbFrame('active')`, `await Renderer.createAsync(previewCanvas)` then `prepareFrameAsync(frame,{quality:'cine',vertexColorExperiment:true})` and `render(frame,{quality:'cine',vertexColorExperiment:true})`, and `await WebGpuRenderer.create(renderCanvas,{traversal:'fast'})` then `setFrame(frame,{width:640,height:360,vertexColorExperiment:true})`, `sample(16)` and `verifyFrame()`; do not share the same canvas across contexts. Report unsupported routes explicitly, retain source/parameter/CPU-GPU probe evidence and report limitations, model if actually exposed, and aesthetic/physical GPU status separately. Do not equate exact neutral rendering or a technical source check with artistic approval.

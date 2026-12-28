@@ -3,11 +3,10 @@ import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.j
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightPreview,RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
 const ordinaryPreviewFrame=(film,frame)=>denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(frame,'Film preview'))),film);
 import { Renderer } from './renderer.js';
-import {releasePageUrl,releaseAssetUrl} from './release.js';
+import {releasePageUrl} from './release.js';
 import { attachABWipe } from './ab-wipe.js';
 import { mountResearchStatus } from './research-status.js';
 import { researchProjectContext } from './research-validation.js';
-import {researchStillCandidates} from './research-still.js';
 import { createProjectCatalog, normalizeProjectTime, validModuleName } from './project-catalog.js';
 import {createFramePreparation} from './frame-preparation.js';
 import { getLatestRenderMetadata, getLatestRender, deleteLatestRender } from './local-renders.js';
@@ -59,7 +58,9 @@ function selectParameters(film){
     state.parameters=next;saveParameterDraft(next);if(!state.playing)schedulePausedRender();
   }});
 }
-let savedLiveTime = 0, imageRequest = 0, physicalMotionAvailable = false, physicalFixedAvailable = false;
+let savedLiveTime = 0, imageRequest = 0;
+// Public code-only distribution deliberately excludes the private historical captures.
+const HISTORY_UNAVAILABLE='Este paquete público no incluye las capturas históricas. Usa la vista 3D o Mi GPU para generar un render nuevo.';
 let effectiveQuality = 'cine', contextLost = false, autoScale = 1, passiveRenderScheduled = false;
 
 if (params.get('ui') === '0') document.body.classList.add('export-mode');
@@ -97,7 +98,7 @@ function syncModeControls() {
   $('mode-live').setAttribute('aria-pressed',String(live));
   $('mode-physical').setAttribute('aria-pressed',String(state.mode==='physical'));
   $('mode-live').hidden=state.film?.id!=='alta'||pending||loading;
-  $('mode-physical').hidden=state.film?.id!=='alta'||pending||loading;
+  $('mode-physical').hidden=true;
 }
 function showRectUnavailable(){
  ++imageRequest;++localRenderRequest;releaseLocalRender();disposeFramePreparation();
@@ -110,43 +111,23 @@ function showRectUnavailable(){
  $('stats').textContent='Sin cálculo de raster ni WebGPU automático.';
  syncModeControls();updateLabels();error(RECT_PREVIEW_UNAVAILABLE);return false;
 }
-function showStill(physical=false) {
+function showStill() {
   if(rectLightAdvertised(state.film))return showRectUnavailable();
   const film=state.film, image=$('offline-preview'), req=++imageRequest;
-  const {study,experiment}=researchProjectContext(catalog.studies,film.id);
   image.hidden=true; $('offline-label').hidden=true; $('open-still').hidden=true;
-  $('static-title').textContent='Cargando fotograma';
-  $('static-details').textContent='Imagen fija, no es una reproducción interactiva.';
   const valid=()=>req===imageRequest && state.film===film && state.mode!=='live';
-  // Decode each candidate in an independent Image: a stale request cannot
-  // invoke the callbacks or display a different film after a selection change.
-  const display=(asset,isPhysical,revised,captureTime)=>{
-    if(!valid())return;
-    state.time=Number.isFinite(captureTime)?captureTime:(({alta:2.8,kinema:4,transfer:.3})[film.id]??0);
-    state.still={src:asset.src,width:asset.naturalWidth,height:asset.naturalHeight,physical:isPhysical,revised};
-    updateLabels();
-    $('quality-badge').textContent='CAPTURA';
-    $('offline-label').textContent=(isPhysical?'CINE FÍSICO OFFLINE':'FOTOGRAMA PROCEDURAL')+' · '+state.time.toFixed(2)+' s · IMAGEN FIJA';
-    $('engine-status').textContent=isPhysical?'CINE FÍSICO OFFLINE':'CAPTURA · NO INTERACTIVA';
-    const dims=asset.naturalWidth+' × '+asset.naturalHeight;
-    $('static-title').textContent=state.mode==='fallback'?'Vista previa estática · no es un render nuevo':isPhysical?'ALTA · fotograma físico '+(revised?'revisado':'anterior'):'Fotograma procedural exportado';
-    $('static-details').textContent=state.time.toFixed(2)+' s de escena · '+dims+' píxeles · Captura guardada, no cambia al ajustar'+(experiment?' · Experimento no sustituye la versión activa':'')+(Math.abs(state.projectCursor-state.time)>1e-8?' · Cursor pedido '+state.projectCursor.toFixed(2)+' s; captura más cercana disponible':'')+(state.fixedResolution&&(asset.naturalWidth!==state.fixedResolution[0]||asset.naturalHeight!==state.fixedResolution[1])?' · Resolución de captura distinta de la solicitada':'')+(state.mode==='fallback'?' · Vista 3D no disponible en este navegador: '+(state.liveFailure||'sin contexto WebGL2'):'');
-    $('stats').textContent=`Imagen fija · ${dims} · tiempo de escena ${state.time.toFixed(2)} s`;
-    image.alt=(isPhysical?'Render físico procedural':'Fotograma procedural')+' de '+film.title+' a '+state.time.toFixed(2)+' segundos';
-    image.style.maxWidth=asset.naturalWidth+'px';image.style.maxHeight=asset.naturalHeight+'px';
-    image.src=asset.src;
-    $('open-still').href=asset.src;$('open-still').hidden=false;
-    image.hidden=false; $('offline-label').hidden=false;error('');
-  };
   const failed=()=>{
     if(!valid())return;
     state.still=null;image.hidden=true;$('offline-label').hidden=true;
-    $('static-title').textContent='Fotograma no disponible';$('static-details').textContent=(state.liveFailure?'Vista 3D no disponible: '+state.liveFailure+'. ':'')+'Prueba otra escena o reintenta la vista 3D.';
-    error('No está disponible el fotograma de prueba para esta escena.');
+    $('static-title').textContent='Fotograma no disponible';
+    $('static-details').textContent=(state.liveFailure?'Vista 3D no disponible: '+state.liveFailure+'. ':'')+(catalog.isLocal(film.id)?'El borrador no tiene una imagen local disponible. Reintenta la vista 3D.':HISTORY_UNAVAILABLE);
+    error(catalog.isLocal(film.id)?'No está disponible la imagen local de este borrador.':HISTORY_UNAVAILABLE);
   };
   if(catalog.isLocal(film.id)){
     const preview=catalog.localProject(film.id)?.preview;
     if(!preview){failed();$('static-title').textContent='Borrador local sin imagen guardada';return;}
+    $('static-title').textContent='Cargando imagen local';
+    $('static-details').textContent='Imagen fija, no es una reproducción interactiva.';
     const asset=new Image();asset.onload=()=>{
       if(!valid())return;if(!(asset.naturalWidth>0&&asset.naturalHeight>0)){failed();return;}
       state.still={src:asset.src,width:asset.naturalWidth,height:asset.naturalHeight,physical:false,local:true};
@@ -156,36 +137,12 @@ function showStill(physical=false) {
       $('stats').textContent='Imagen local fija · '+asset.naturalWidth+' × '+asset.naturalHeight;$('open-still').href=asset.src;$('open-still').hidden=false;error('');
     };asset.onerror=failed;asset.src=preview.path;return;
   }
-  const proofs=researchStillCandidates(catalog.studies,film.id,{time:state.projectCursor,resolution:state.fixedResolution});
-  const candidates=physical&&film.id==='alta' ? [
-    ['./proof/alta-physical-fixed.png',true,true],
-    ['./proof/alta-cycles.png',true,false],
-    ['./proof/alta-fullhd.png',false,false],
-    ['./proof/alta.png',false,false]
-  ] : [...proofs.map(proof=>[proof.engineImage,/WGSL|Cycles|físico|path.trac/i.test(proof.backend||''),true,proof.time]),...(experiment?[]:[['./proof/'+film.id+'.png',false,false]])];
-  function tryNext(index) {
-    if(!valid())return;
-    if(index>=candidates.length){failed();return;}
-    const [src,isPhysical,revised,captureTime]=candidates[index];
-    const asset=new Image();
-    asset.onload=()=>{if(asset.naturalWidth>0&&asset.naturalHeight>0)display(asset,isPhysical,revised,captureTime);else tryNext(index+1);};
-    asset.onerror=()=>tryNext(index+1);
-    asset.src=releaseAssetUrl(src);
-  }
-  tryNext(0);
-}
-function refreshPhysicalComparison() {
-  const asset=new Image();
-  asset.onload=()=>{
-    if(!asset.naturalWidth)return;
-    $('physical-comparison').src=asset.src;
-    $('physical-comparison-label').textContent='Cycles · imagen fija revisada · 2,8 s · '+asset.naturalWidth+' × '+asset.naturalHeight;
-  };
-  asset.src=releaseAssetUrl('./proof/alta-physical-fixed.png');
+  // Do not request absent private proof assets, even on an explicit fallback.
+  failed();
 }
 function setMode(mode) {
   if(!state.film)return false;
-  if(mode==='physical'&&state.film.id!=='alta')return false;
+  if(mode==='physical'){error(HISTORY_UNAVAILABLE);return false;}
   if(mode==='live'&& !state.ready)return false;
   pause();
   if(state.mode==='live'){savedLiveTime=state.time;state.projectCursor=state.time;}
@@ -194,7 +151,7 @@ function setMode(mode) {
     ++imageRequest;$('offline-preview').hidden=true;$('offline-label').hidden=true;
     $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';state.time=savedLiveTime;error('');return render();
   }
-  showStill(state.film.id==='alta');
+  showStill();
   return false;
 }
 function framebufferDimensions() {
@@ -407,7 +364,7 @@ function requestWorkerFrame(time){
     pause();stopCompare();state.liveFailure=e?.message||String(e);state.ready=false;state.mode='fallback';
     try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
     error('No se pudo preparar el fotograma en el trabajador: '+state.liveFailure);
-    if(state.film)showStill(state.film.id==='alta');console.error(e);return false;
+    if(state.film)showStill();console.error(e);return false;
   });
   return req.promise;
 }
@@ -443,7 +400,7 @@ function render(precomputed=null) {
     pause();state.liveFailure=e?.message||String(e);state.ready=false;state.mode='fallback';
     disposeFramePreparation({retainTelemetry:true});try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
     error('La escena no se pudo renderizar: ' + state.liveFailure);
-    if(state.film)showStill(state.film.id==='alta');
+    if(state.film)showStill();
     console.error(e);
     return false;
   }
@@ -503,7 +460,7 @@ function play() {
 function setTime(t) {
   if(!state.film)return false;
   const cursor=normalizeProjectTime(t,state.film);
-  if(!state.ready||state.mode!=='live'){if(state.mode==='loading')return false;state.projectCursor=cursor;savedLiveTime=cursor;if(state.mode==='pending'||state.mode==='rect-unavailable'){state.time=cursor;updateLabels();}else updateProjectLinks();if(state.mode==='fallback')showStill(state.film.id==='alta');return false;}
+  if(!state.ready||state.mode!=='live'){if(state.mode==='loading')return false;state.projectCursor=cursor;savedLiveTime=cursor;if(state.mode==='pending'||state.mode==='rect-unavailable'){state.time=cursor;updateLabels();}else updateProjectLinks();if(state.mode==='fallback')showStill();return false;}
   pause();state.time=cursor;state.projectCursor=cursor;
   const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:ok;
 }
@@ -641,7 +598,7 @@ async function loadPreview(){
     previewLoad=null;disposeFramePreparation({retainTelemetry:true});state.ready=false;state.mode='fallback';state.liveFailure=e?.message||String(e);
     $('engine-status').textContent='VISTA 3D NO DISPONIBLE';syncModeControls();
     error('No se pudo preparar la vista 3D: '+state.liveFailure);
-    if(selected?.film){showStill(selected.film.id==='alta');applyEntryQuery(selected,handoffQuery);}else{$('static-title').textContent='Vista 3D no disponible';$('static-details').textContent='Puedes reintentar o seleccionar otro proyecto.';}
+    if(selected?.film){showStill();applyEntryQuery(selected,handoffQuery);}else{$('static-title').textContent='Vista 3D no disponible';$('static-details').textContent='Puedes reintentar o seleccionar otro proyecto.';}
     console.error(e);return false;
   }
 }
@@ -676,10 +633,10 @@ function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null,prepar
   $('film-title').textContent = film.title;
   $('film-desc').textContent = film.description || '';
   $('scrub').max = String(film.duration);
-  $('proof-panel').hidden = film.id !== 'alta';
-  $('watch-render').hidden = film.id !== 'alta';
-  $('watch-physical').hidden = film.id !== 'alta' || !physicalMotionAvailable;
-  $('watch-physical-fixed').hidden = film.id !== 'alta' || !physicalFixedAvailable;
+  $('proof-panel').hidden=true;
+  $('watch-render').hidden=true;
+  $('watch-physical').hidden=true;
+  $('watch-physical-fixed').hidden=true;
   for(const [panel,button,video] of [['recorded-film','watch-render','rendered-video'],['physical-film','watch-physical','physical-video'],['physical-fixed-film','watch-physical-fixed','physical-fixed-video']]){
     $(panel).hidden=true;$(button).setAttribute('aria-expanded','false');$(video).pause();
   }
@@ -691,8 +648,8 @@ function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null,prepar
   if(deferDraw){updateLabels();return true;}
   if (!renderer) {
     updateLabels();
-    $('stats').textContent = 'WebGL2 no disponible · fotograma estático';
-    showStill(film.id==='alta');
+    $('stats').textContent = 'WebGL2 no disponible';
+    showStill();
     return false;
   }
   $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';
@@ -744,73 +701,11 @@ function clearResolution() {
 
 for(const id of ['gpu-nav','project-gpu-link'])$(id).addEventListener('click',e=>{if($(id).getAttribute('aria-disabled')==='true')e.preventDefault();});
 $('film-select').addEventListener('change',e=>exportMode?select(e.target.value):queueProject(e.target.value));
-$('retry-live').addEventListener('click',()=>{if(exportMode){if(!state.film)return;try{renderer?.dispose();}catch{}renderer=null;contextLost=false;++imageRequest;makeRenderer();syncModeControls();if(state.ready)setTime(state.projectCursor);else showStill(state.film.id==='alta');}else if(state.mode==='loading')cancelPreview();else loadPreview();});
+$('retry-live').addEventListener('click',()=>{if(exportMode){if(!state.film)return;try{renderer?.dispose();}catch{}renderer=null;contextLost=false;++imageRequest;makeRenderer();syncModeControls();if(state.ready)setTime(state.projectCursor);else showStill();}else if(state.mode==='loading')cancelPreview();else loadPreview();});
 $('play').addEventListener('click', () => state.playing ? pause() : play());
 $('mode-live').addEventListener('click',()=>setMode('live'));
 $('mode-physical').addEventListener('click',()=>setMode('physical'));
-const mediaPanels=[
-  ['recorded-film','watch-render','rendered-video'],
-  ['physical-fixed-film','watch-physical-fixed','physical-fixed-video'],
-  ['physical-film','watch-physical','physical-video']
-];
-function toggleMediaPanel(panelId,available) {
-  if(!available||state.film?.id!=='alta')return;
-  const panel=$(panelId), opening=panel.hidden;
-  for(const [id,button,video] of mediaPanels){
-    $(video).pause();$(id).hidden=true;$(button).setAttribute('aria-expanded','false');
-  }
-  if(opening){
-    pause();panel.hidden=false;
-    const entry=mediaPanels.find(v=>v[0]===panelId);
-    $(entry[1]).setAttribute('aria-expanded','true');
-    panel.scrollIntoView({block:'start',behavior:'smooth'});
-  }
-}
-$('watch-physical').addEventListener('click',()=>toggleMediaPanel('physical-film',physicalMotionAvailable));
-$('watch-physical-fixed').addEventListener('click',()=>toggleMediaPanel('physical-fixed-film',physicalFixedAvailable));
-$('watch-render').addEventListener('click',()=>toggleMediaPanel('recorded-film',true));
-for(const [panel,button,id,label,fixed] of [
-  ['physical-film','watch-physical','physical-video','physical-duration',false],
-  ['physical-fixed-film','watch-physical-fixed','physical-fixed-video','physical-fixed-duration',true]
-]){
-  const v=$(id);
-  v.addEventListener('play',pause);
-  v.addEventListener('loadedmetadata',()=>{
-    const seconds=v.duration,w=v.videoWidth,h=v.videoHeight;
-    const valid=Number.isFinite(seconds)&&seconds>0&&w>0&&h>0;
-    $(label).textContent=valid?'Duración real: '+seconds.toFixed(2)+' s · Resolución real: '+w+' × '+h+' píxeles.':'Metadatos no disponibles.';
-    if(valid)v.style.maxWidth=w+'px';
-    if(fixed){
-      physicalFixedAvailable=valid;
-      $(button).textContent=valid?'▶ Clip físico revisado · '+w+'×'+h:'▶ Clip físico revisado';
-    }else physicalMotionAvailable=valid;
-    $(button).hidden=!valid||state.film?.id!=='alta';
-  });
-  v.addEventListener('error',()=>{
-    if(fixed)physicalFixedAvailable=false;else physicalMotionAvailable=false;
-    $(button).hidden=true;$(panel).hidden=true;
-  });
-}
-async function checkPhysicalMotion() {
-  // Probe only exact locally served MP4 files; reject SPA HTML fallback.
-  if(location.protocol!=='http:'&&location.protocol!=='https:')return;
-  for(const [filename,video] of [
-    ['alta-physical-fixed.mp4','physical-fixed-video'],
-    ['alta-cycles-motion.mp4','physical-video']
-  ]){
-    try{
-      const url=new URL(releaseAssetUrl('./proof/'+filename),document.baseURI||location.href);
-      if(url.origin!==location.origin)continue;
-      const resp=await fetch(url,{method:'HEAD',credentials:'same-origin',cache:'no-store',redirect:'error'});
-      const type=resp.headers.get('content-type')||'';
-      const length=resp.headers.get('content-length');
-      if(!resp.ok || !/^(video\/mp4|application\/octet-stream)(;|$)/i.test(type) || length==='0')continue;
-      // Do not display until the browser has actually parsed duration/dimensions.
-      $(video).src=url.href;
-    }catch{}
-  }
-}
-$('rendered-video').addEventListener('play', pause);
+// Legacy static panels remain hidden; local user video controls below are independent.
 $('scrub').addEventListener('input', e => setTime(e.target.value));
 $('quality').addEventListener('change', e => setQuality(e.target.value));
 $('reset-camera').addEventListener('click', resetCamera);
@@ -866,7 +761,7 @@ document.addEventListener('visibilitychange',()=>{
   if(document.hidden){cancelAnimationFrame(raf);raf=0;last=0;lastDraw=0;}
   else if(state.playing&&!raf) {last=0;raf=requestAnimationFrame(frameLoop);} else schedulePausedRender();
 });
-canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();contextLost=true;pause();disposeFramePreparation({retainTelemetry:true});state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill(state.film.id==='alta');});
+canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();contextLost=true;pause();disposeFramePreparation({retainTelemetry:true});state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill();});
 canvas.addEventListener('webglcontextrestored',()=>{
   contextLost=false; ++imageRequest; if(exportMode){makeRenderer();syncModeControls();render();}else if(state.mode==='fallback')loadPreview();
 });
@@ -881,9 +776,8 @@ window.cineforge = {
 };
 
 function applyEntryQuery(selected,query){
- if(query.get('mode')==='physical'&&state.film.id==='alta')setMode('physical');
+ if(query.get('mode')==='physical'){error(HISTORY_UNAVAILABLE);return;}
  if(query.get('play')==='1')play();
- if(!exportMode){checkPhysicalMotion();refreshPhysicalComparison();}
 }
 async function initialize() {
   state.quality=allowedQualities.includes(params.get('quality'))?params.get('quality'):'cine';effectiveQuality=state.quality;
@@ -892,7 +786,8 @@ async function initialize() {
     showPending(params,selected);mountResearchStatus('main-cycle');
     // Automated export (below) and explicit playback/inspection handoffs remain
     // automatic. Ordinary shared scene URLs never run geometry or GL on entry.
-    const explicit=params.get('play')==='1'||params.get('mode')==='physical';
+    const explicit=params.get('play')==='1'&&params.get('mode')!=='physical';
+    if(params.get('mode')==='physical')error(HISTORY_UNAVAILABLE);
     if(explicit&&!rectLightAdvertised(selected.film))await loadPreview();
     return;
   }
