@@ -4,8 +4,6 @@ import {releasePageUrl} from './release.js';
 import {researchProjectContext} from './research-validation.js';
 import { attachABWipe, attachPreviewRenderWipe, attachPhysicalCompareWipe } from './ab-wipe.js';
 import { saveLatestRender } from './local-renders.js';
-import { WebGpuRenderer, requestWebGpuAdapter } from './webgpu-renderer.js';
-import { createLivePreview } from './live-preview.js';
 import { createFramePreparation } from './frame-preparation.js';
 import { createTripleAnalysisPanel, tripleReference } from './triple-analysis-panel.js';
 import { createDiagnosticPanel } from './diagnostic-panel.js';
@@ -16,6 +14,9 @@ const $=id=>document.getElementById(id);
 const canvas=$('gpu-canvas');
 const params=new URLSearchParams(location.search);
 const explicitPreview=params.get('ui')==='0'||params.get('play')==='1'||params.get('preview')==='raster';
+// An explicitly requested legacy capture retains its initial preview contract.
+// Ordinary entry resolves neither graphics module until the user asks for it.
+const legacyPreviewModule=explicitPreview?await import('./live-preview.js'):null;
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const finite=(v,f=0)=>Number.isFinite(Number(v))?Number(v):f;
 const catalog=createProjectCatalog();
@@ -58,6 +59,16 @@ function releaseFramePreparation(){
  try{old?.client.dispose();}catch{}
 }
 const cancelled=()=>new DOMException('Cancelado','AbortError');
+async function rendererModule(signal){
+ if(signal?.aborted)throw cancelled();
+ const result=await import('./webgpu-renderer.js');
+ if(signal?.aborted)throw cancelled();
+ return result;
+}
+function makeLivePreview(module){
+ const result=module.createLivePreview({rasterCanvas:$('gpu-live-canvas'),physicalCanvas:$('gpu-live-physical-canvas'),onStatus:previewStatus});
+ result.setMode(state.previewMode);return result;
+}
 async function workerRawFrame(preparation,time,signal){
  if(signal?.aborted||preparation!==currentFramePreparation())throw cancelled();
  preparation.packConsumed=true;
@@ -366,6 +377,7 @@ function startDiagnostic(){
   try{
    announce('Preparando trazador de diagnóstico · '+size.width+' × '+size.height+' · 1 spp…');
    const requested=state.mobileModeRequested;
+   const {WebGpuRenderer}=await rendererModule(signal);check();
    r=await WebGpuRenderer.create($('gpu-diagnostic-render-canvas'),{diagnostics:true,mobileMode:requested,traversal:requested==='auto'?'auto':'compat'});
    diagnosticDevice=r;check();
    await r.setFrame(diagnosticFrame,{...size,reuseKey});check();
@@ -496,6 +508,8 @@ function setCompareMode(enabled){
 }
 function setPreviewMode(mode,{keepPhysicalCompare=false}={}){
   if(operation||pbCaptureInFlight)return false;
+  // Preserve the synchronous invalid-mode error even before loading P.
+  if(!['off','raster','physical'].includes(mode))throw Error('Invalid live preview mode: '+mode);
   clearPackRetry();invalidatePreviewBuild();
   if(mode==='physical'&&finiteDryAdvertised(state.film)){announce('Niebla finita: vista física rápida no disponible; usa R normal Equilibrada.','error');return false;}if(state.diagnosticVisible)closeDiagnostic();if(!keepPhysicalCompare&&state.physicalCompareActive)stopPhysicalCompare();invalidatePB();if(mode!=='raster'&&state.compareActive)stopCompare();
   setOutputView(false);setPresentingPhysical(false);if(mode!=='physical'&&state.previewVisible!=='physical')$('gpu-live-physical-canvas').hidden=true;state.previewMode=mode;state.previewFailed=false;state.autoScrub=false;clearTimeout(debounce);
@@ -507,12 +521,28 @@ function setPreviewMode(mode,{keepPhysicalCompare=false}={}){
 }
 function requestLivePreview({invalidateFinal=false}={}){
   if(state.diagnosticVisible&&!operation){markDiagnosticStale();return false;}
-  if(!livePreview||state.previewMode==='off'||!state.film||state.previewFailed)return false;
+  if(state.previewMode==='off'||!state.film||state.previewFailed)return false;
   setOutputView(false);state.autoScrub=false;clearTimeout(debounce);
   if(operation){if(state.mode==='rendering'){pendingPreview=true;operation.abort();announce('Cambiando a vista previa al terminar la muestra actual…');}return false;}
   if(invalidateFinal){invalidatePB();clearCurrentFrame();}
   if(!loadedSelection())return loadingProject?true:loadSelectedThen(()=>requestLivePreview());
   if(state.previewMode==='physical'&&finiteDryAdvertised(state.film)){setPreviewMode('off');announce('Niebla finita: vista física rápida no disponible; usa R normal Equilibrada.','error');return false;}
+  if(!livePreview){
+    // Keep the existing public module/Worker selection and Promise boundary
+    // above: only an explicit P request can prepare scene data. ESM evaluation
+    // is uninterruptible; never create a controller for a superseded intent.
+    invalidatePreviewBuild();const ticket=previewBuildEpoch,expected=key(),mode=state.previewMode;
+    const current=()=>ticket===previewBuildEpoch&&key()===expected&&!operation&&!loadingProject&&loadedSelection()&&mode===state.previewMode&&!state.previewFailed;
+    $('gpu-live-status').textContent='Cargando motor de vista previa bajo demanda…';refreshControls();
+    perfMark('preview-module-start');
+    import('./live-preview.js').then(module=>{
+      if(!current())return;perfMark('preview-module-end');
+      livePreview=makeLivePreview(module);requestLivePreview();
+    }).catch(error=>{
+      if(current()){perfMark('preview-module-error');previewStatus({state:'error',mode,message:error?.message||String(error)});}
+    });
+    return true;
+  }
   invalidatePreviewBuild();
   const ticket=previewBuildEpoch, expected=key(), mode=state.previewMode;
   $('gpu-live-status').textContent=currentFramePreparation()?'Preparando vista solicitada en un Worker…':!explicitPreview?'Preparando vista local de compatibilidad; la carga puede bloquear momentáneamente…':'Preparando vista solicitada…';
@@ -823,6 +853,7 @@ async function ensureRenderer(signal) {
   announce('Solicitando el adaptador y compilando el motor WebGPU…');
   const begin=localTime();
   let created=null,creationLoss=null;
+  const {WebGpuRenderer}=await rendererModule(signal);
   const r=await WebGpuRenderer.create(canvas,{mobileMode:requested,traversal:requested==='auto'?'auto':'compat',onStatus:m=>{
     const text=typeof m==='string'?m:m?.message||m?.phase;
     if(m?.state==='device-lost'||isDeviceLoss(text)){
@@ -1188,6 +1219,7 @@ function changeSceneLoaded(id,time=null,{film=catalog.find(id)??catalog.project(
 async function checkAdapterOnly() {
   return runTask('checking',async signal=>{
     announce('Comprobando un adaptador WebGPU sin iniciar un render.');
+    const {requestWebGpuAdapter}=await rendererModule(signal);
     const adapter=await requestWebGpuAdapter(navigator.gpu);
     if(signal.aborted)throw new DOMException('Cancelado','AbortError');
     if(!adapter)throw Error('No hay adaptador WebGPU disponible');
@@ -1405,8 +1437,8 @@ async function registerProjectModule(name){
 async function initialize() {
   const selected=explicitPreview?await catalog.fromQuery(params,{defaultTime:gpuDefaultTime}):catalog.describeQuery(params,{defaultTime:gpuDefaultTime});
   for(const f of catalog.projects)addOption(f);
-  livePreview=createLivePreview({rasterCanvas:$('gpu-live-canvas'),physicalCanvas:$('gpu-live-physical-canvas'),onStatus:previewStatus});
-  livePreview.setMode(state.previewMode);$('gpu-live-toggle').checked=state.previewMode==='raster';
+  if(legacyPreviewModule)livePreview=makeLivePreview(legacyPreviewModule);
+  $('gpu-live-toggle').checked=state.previewMode==='raster';
   if(state.previewMode==='off')$('gpu-live-status').textContent='Vista 3D bajo demanda. Actívala para explorar o pulsa Iniciar para un render final sin preparar una vista raster.';
   if(!explicitPreview&&(selected.requiresModule||!params.has('film')&&!params.has('module')&&catalog.isLocal(selected.film.id)))queryPending={query:new URLSearchParams(params),descriptor:selected};
   if(selected.unresolved)addOption(selected.film);
