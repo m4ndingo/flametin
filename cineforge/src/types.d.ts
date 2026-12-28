@@ -323,6 +323,7 @@ export interface ConvexChamferStats {
 export function bevelMesh(input: Mesh, opts?: ConvexChamferOptions): Mesh;
 export function bevelMeshAudit(input: Mesh, opts?: ConvexChamferOptions): {mesh:Mesh;stats:ConvexChamferStats};
 export function extrudeProfile(contour: ReadonlyArray<readonly [number,number]>, depth:number, opts?:ConvexChamferOptions):Mesh;
+export function extrudeSimpleProfile(contour: ReadonlyArray<readonly [number,number]>, depth:number, opts?:{radius?:0;width?:0;segments?:1;angleThreshold?:0}):Mesh;
 export interface GrillePanelOptions {
   width?:number; height?:number; depth?:number; slats?:number; frameWidth?:number; slatWidth?:number; jointGap?:number; radius?:number; orientation?:'vertical'|'horizontal';
 }
