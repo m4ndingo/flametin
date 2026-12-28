@@ -1,12 +1,15 @@
 /** Deterministic world-space triangle packing and binned BVH for WebGPU path tracing.
  *
- * Triangle stride: six vec4<f32> = 96 bytes. a.xyz/materialId; b-a.xyz/0;
+ * Triangle stride: six vec4<f32> = 96 bytes. a.xyz/materialId; b-a.xyz/opt-in rect emitter tag (stock 0);
  * c-a.xyz/0; three world-space normals.xyz/optional continuous surface phase. BVH node stride: two vec4 =
  * 32 bytes, bounds as f32, leftFirst and count as u32. Internal children
  * are adjacent; leaves index contiguous triangles in the final array.
  */
 import {mat4TRS} from './math.js';
 import {waterOpticalCoefficients} from './water-optics.js';
+import {surfacePhaseForGpuMesh} from './surface-phase.js';
+import {vertexColorMultiplierRoute,vertexColorNeedsShader,inspectVertexColorFrameObjects} from './vertex-color-multiplier.js';
+import {resolveRectLightRoute,assertNoAuthoredRectTag,makeRectLightPanel,verifyGeneratedRectScene} from './rect-light-route.js';
 export const GPU_TRIANGLE_FLOATS=24, GPU_NODE_BYTES=32, GPU_MATERIAL_FLOATS=8;
 export const MATERIAL_KIND=Object.freeze({
   default:0, sand:1, sandstone:2, stone:2, 'weathered-rock':3,
@@ -66,12 +69,26 @@ const area=(lx,ly,lz,hx,hy,hz)=>{
 /** Build scene for one frame. Static scenes may cache this result; changes to
  * world transforms or geometry require a fresh pack/build before tracing.
  * Throws rather than silently decimating scenes over the triangle cap. */
-export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,materialExtension=null}={}){
+export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,materialExtension=null,vertexColorExperiment=false}={}){
   const start=performance.now();
+  // Validate experimental authored metadata before Rect or stock frame reads.
+  let vertexColors;try{vertexColors=vertexColorMultiplierRoute(frame,{enabled:vertexColorExperiment});}catch(error){
+    // Preserve legacy Rect malformed-object error precedence without ever
+    // invoking authored accessors or weakening the vertex route.
+    if(frame&&typeof frame==='object'&&'areaLights' in frame)try{inspectVertexColorFrameObjects(frame);}catch{resolveRectLightRoute(frame);}
+    throw error;
+  }
+  const rect=resolveRectLightRoute(frame);
   if(!frame||!Array.isArray(frame.objects))throw Error('GPU scene requires frame.objects');
+  if(vertexColors&&(materialExtension||rect))throw Error('Vertex RGB multiplier requires exclusive ordinary ABI8 phase-free scene');
+  const activeVertexColors=vertexColorNeedsShader(vertexColors)?vertexColors:null;
   if(!Number.isInteger(maxTriangles)||maxTriangles<1||maxTriangles>MAX_TRIANGLES)throw Error('Invalid GPU triangle budget');
   if(!Number.isInteger(leafSize)||leafSize<1||leafSize>32)throw Error('Invalid BVH leaf size');
+  assertNoAuthoredRectTag(frame);
+  if(rect&&materialExtension)throw Error('Rectangle R: legacy ABI8 only; material extension excluded');
+  const panel=rect?makeRectLightPanel(rect):null;
   const objs=frame.objects.filter(o=>o&&o.visible!==false&&o.mesh);
+  if(panel)objs.push(panel);
   if(!materialExtension&&objs.some(o=>o.material?.clearcoat>0))throw Error('Active clearcoat requires the explicit experimental material layout');
   if(!materialExtension&&objs.some(o=>o.material?.energySubstrate==='paired-fresnel'))throw Error('Active paired-Fresnel substrate requires its explicit experimental material layout');
   let cap=0;
@@ -96,14 +113,12 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
   }
   for(const o of objs){
     const materialId=getMaterial(o.material),position=o.position??[0,0,0],rotation=o.rotation??[0,0,0];
+    const vertexColor=activeVertexColors?.get(o);
     const scale=typeof o.scale==='number'?[o.scale,o.scale,o.scale]:(o.scale??[1,1,1]);
     if([position,rotation,scale].some(a=>a.length!==3||!Array.from(a).every(Number.isFinite)))throw Error('GPU scene requires finite TRS transforms');
     if(scale.some(x=>Math.abs(x)<1e-10))throw Error('GPU scene cannot trace singular object transforms');
     const mirror=scale[0]*scale[1]*scale[2]<0,m=o.mesh,[p,n]=worldGeometry(m,mat4TRS(position,rotation,scale),scale);
-    const kind=mdata[materialId*stride+7],growth=m.surfacePhase??m.growth;
-    if(growth!=null&&(!(growth instanceof Float32Array)||growth.length!==p.length/3||!growth.every(Number.isFinite)))throw Error('Surface phase must contain one finite value per vertex');
-    if((kind===20||kind===21)&&growth==null)throw Error('Shell material ('+(o.material?.kind??kind)+') requires one finite growth phase per vertex (wrap mesh with withSurfacePhase or ensureSurfacePhase)');
-    if((kind===22||kind===23||kind===37||kind===38)&&growth==null)throw Error('Phase material ('+(o.material?.kind??kind)+') requires one finite surface phase per vertex (wrap mesh with withSurfacePhase, ensureSurfacePhase, or withMachiningPhase)');
+    const growth=surfacePhaseForGpuMesh(m,mdata[materialId*stride+7],p.length/3);
     const indices=m.indices;
     for(let k=0;k<indices.length;k+=3){
       const a=indices[k]*3,b=indices[k+(mirror?2:1)]*3,c=indices[k+(mirror?1:2)]*3;
@@ -116,6 +131,7 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
       const off=count*24,bo=count*6,co=count*3;
       raw[off]=x;raw[off+1]=y;raw[off+2]=z;raw[off+3]=materialId;
       raw[off+4]=ux;raw[off+5]=uy;raw[off+6]=uz;
+      if(panel&&o===panel)raw[off+7]=1;
       raw[off+8]=vx;raw[off+9]=vy;raw[off+10]=vz;
       const nx=gx/gl,ny=gy/gl,nz=gz/gl;
       for(let j=0;j<3;j++){
@@ -124,7 +140,11 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
         if(n[vi]*nx+n[vi+1]*ny+n[vi+2]*nz>.001){
           raw[ni]=n[vi];raw[ni+1]=n[vi+1];raw[ni+2]=n[vi+2];
         }else{raw[ni]=nx;raw[ni+1]=ny;raw[ni+2]=nz;}
-        if(growth)raw[ni+3]=growth[vi/3];
+        // Exclusive opt-in: reuse phase-only corner slots as exact numeric
+        // 24-bit RGB signed delta integers. Original indexed winding/face
+        // enumeration/BVH untouched; identity packs positive zero. No tag.
+        if(vertexColor)raw[ni+3]=vertexColor.packedRGB[vi/3];
+        else if(growth)raw[ni+3]=growth[vi/3];
       }
       // Use the rounded stored edge endpoints for conservative GPU bounds.
       const ax=x+raw[off+4],ay=y+raw[off+5],az=z+raw[off+6],
@@ -226,6 +246,8 @@ export function buildGpuScene(frame,{maxTriangles=MAX_TRIANGLES,leafSize=6,mater
     const source=order[i]*24;
     triangles.set(raw.subarray(source,source+24),i*24);
   }
-  return {triangles,nodes:nodeRaw.slice(0,nodeCount*32),materials:new Float32Array(mdata),
-    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax};
+  const scene={triangles,nodes:nodeRaw.slice(0,nodeCount*32),materials:new Float32Array(mdata),
+    triangleCount:count,nodeCount,materialCount:mdata.length/stride,...(materialExtension?{materialFloatStride:stride}:{}),buildMs:performance.now()-start,skippedDegenerate:skipped,maxDepth:depthMax,...(rect?{rectLight:true}:{}),...(activeVertexColors?{vertexColorMultiplier:true,vertexColorEncoding:'signed-delta-rgb8-f32-phase-v1'}:{})};
+  if(rect)verifyGeneratedRectScene(rect,scene);
+  return scene;
 }

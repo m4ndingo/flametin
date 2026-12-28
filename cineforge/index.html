@@ -61,7 +61,7 @@
         </div>
         <div id="static-info" class="static-info" hidden>
           <div><strong id="static-title">Fotograma procedural</strong><span id="static-details">Imagen fija · no interactiva</span></div>
-          <button id="retry-live" type="button" hidden>Reintentar vista 3D</button><a id="open-still" href="./proof/alta-cycles.png" target="_blank" rel="noopener" hidden>Ver imagen original ↗</a>
+          <button id="retry-live" type="button" hidden>Reintentar vista 3D</button><a id="open-still" target="_blank" rel="noopener" hidden>Ver imagen original ↗</a>
         </div>
         <div class="options">
           <div class="option-group">
@@ -84,48 +84,23 @@
         <span class="chip">WEBM · RENDER EXPORTADO</span>
       </div>
       <p class="proof-desc" id="local-render-meta"></p>
-      <video id="local-render-video" controls playsinline preload="metadata"></video>
+      <button id="local-render-watch" type="button">Cargar vídeo guardado</button>
+      <video id="local-render-video" controls playsinline preload="metadata" hidden></video>
       <div class="local-render-actions">
         <label><input id="local-render-loop" type="checkbox"> Repetir</label>
-        <a id="local-render-download" href="" download>Descargar opcionalmente ↓</a>
+        <a id="local-render-download" download hidden>Descargar opcionalmente ↓</a>
         <button id="local-render-delete" type="button">Eliminar copia local</button>
       </div>
       <p class="proof-desc">Puedes ver esta película sin descargarla. Es una grabación renderizada, no una vista 3D interactiva. Se guarda únicamente en este navegador y dispositivo; no se sincroniza.</p>
       <p id="local-render-error" role="status" class="proof-desc" hidden></p>
     </section>
     <p id="local-render-status" class="proof-desc" role="status" hidden></p>
-    <section id="proof-panel" class="proof-panel" hidden aria-label="Comparación de calidad">
-      <div class="proof-heading">
-        <div><p class="eyebrow">ALTA / MISMO INSTANTE · 2,8 s</p><h2>CineForge: tres imágenes, dos técnicas</h2></div>
-        <span class="chip">COMPARACIÓN VISUAL</span>
-      </div>
-      <p class="proof-desc">El render rasterizado anterior y el nuevo render físico offline utilizan geometría procedural. La referencia aspiracional es una imagen generativa independiente, no una captura del motor ni una textura de la escena. No es una comparación de FPS.</p>
-      <div class="compare-grid compare-three">
-        <figure><img src="./proof/alta-fullhd.png" alt="ALTA: render procedural WebGL2 CineForge 0.2 a 2,8 segundos" loading="lazy"><figcaption><span>01</span> CineForge v0.2 · rasterizado</figcaption><p>Shaders WebGL2 ejecutados en GLES nativo · 2,8 s</p></figure>
-        <figure><img id="physical-comparison" src="./proof/alta-cycles.png" alt="ALTA: render físico Cycles de geometría procedural a 2,8 segundos" loading="lazy"><figcaption><span>02</span> CineForge · Cine físico offline</figcaption><p id="physical-comparison-label">Cycles · imagen renderizada · 2,8 s</p></figure>
-        <figure><img src="./proof/alta-ai-reference.png" alt="Reinterpretación cinematográfica de referencia generada por IA" loading="lazy"><figcaption><span>03</span> Referencia aspiracional · IA</figcaption><p>Guía de arte externa · no render 3D</p></figure>
-      </div>
-      <div id="recorded-film" class="recorded-film" hidden>
-        <p class="eyebrow">PELÍCULA EXPORTADA · ARCHIVO MP4</p>
-        <h2>ALTA · render cinematográfico v0.2</h2>
-        <video id="rendered-video" controls playsinline preload="metadata" poster="./proof/alta.png">
-          <source src="./proof/alta-cine.mp4" type="video/mp4">
-          Tu navegador no permite reproducir este archivo de vídeo.
-        </video>
-        <p class="proof-desc">Esta película fue renderizada previamente. No es el motor 3D en directo; aquí no se puede orbitar ni inspeccionar la malla. <a href="./proof/alta-cine.mp4" download>Descargar MP4</a></p>
-      </div>
-      <div id="physical-fixed-film" class="recorded-film" hidden>
-        <p class="eyebrow">CINE FÍSICO OFFLINE · CLIP REVISADO</p>
-        <h2>ALTA · render físico revisado</h2>
-        <video id="physical-fixed-video" controls playsinline preload="metadata">Tu navegador no permite reproducir este archivo de vídeo.</video>
-        <p class="proof-desc">Prueba revisada de 1 segundo, con 24 fotogramas calculados y 12 muestras de luz por píxel. Filtrado guiado por geometría, sin interpolación ni niebla volumétrica. No es el corto completo. <span id="physical-fixed-duration">Duración y resolución pendientes de verificar.</span> <a href="./proof/alta-physical-fixed.mp4" download>Descargar MP4</a></p>
-      </div>
-      <div id="physical-film" class="recorded-film" hidden>
-        <p class="eyebrow">DIAGNÓSTICO DE MOVIMIENTO · NO ES EL RESULTADO FINAL</p>
-        <h2>ALTA · microprueba Cycles</h2>
-        <video id="physical-video" controls playsinline preload="metadata">Tu navegador no permite reproducir este archivo de vídeo.</video>
-        <p class="proof-desc">Prueba de movimiento del segundo 2,8 al 3,8 de ALTA, renderizada a propósito a baja resolución. No representa la calidad de la imagen fija ni una película completa. <span id="physical-duration">Duración y resolución pendientes de verificar.</span> <a href="./proof/alta-cycles-motion.mp4" download>Descargar MP4</a></p>
-      </div>
+    <!-- Historical ALTA captures are kept in the private archive, not this public distribution.
+         Retain hidden legacy IDs solely for shell compatibility; no resource URLs. -->
+    <section id="proof-panel" hidden aria-label="Comparativas históricas no incluidas">
+      <div id="recorded-film" hidden><video id="rendered-video" preload="none" hidden></video></div>
+      <div id="physical-fixed-film" hidden><video id="physical-fixed-video" preload="none" hidden></video></div>
+      <div id="physical-film" hidden><video id="physical-video" preload="none" hidden></video></div>
     </section>
     <section class="notes">
       <div><p class="eyebrow">CONTROL CREATIVO</p><p><strong>Arrastra</strong> para orbitar. Usa la rueda o dos dedos para acercarte. Restaura la cámara cinematográfica con ↺ Cámara.</p></div>

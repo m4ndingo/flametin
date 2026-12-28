@@ -6,6 +6,7 @@
  * Legacy and the separate C41 clearcoat route remain byte-identical.
  */
 import {buildGpuScene} from './gpu-scene.js';
+import {resolveRectLightRoute} from './rect-light-route.js';
 import {buildClearcoatScene} from './pbr-clearcoat-study.js';
 export const ENERGY_SUBSTRATE_MODEL='paired-fresnel';
 const kinds=new Set([undefined,'default','steel','copper','brass','orb']);
@@ -38,6 +39,8 @@ export function energySubstrateFrameEnabled(frame){
  return true;
 }
 export function buildEnergySubstrateScene(frame,options={}){
+ // A strict active rectangle must be checked before any other variant scans.
+ if(resolveRectLightRoute(frame))return buildGpuScene(frame,options);
  if(!energySubstrateFrameEnabled(frame))return buildClearcoatScene(frame,options);
  const scene=buildGpuScene(frame,{...options,materialExtension:(m,legacy)=>{
   const active=validateEnergySubstrate(m);

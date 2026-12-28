@@ -8,6 +8,7 @@ export function bloomUniforms(environment={}){
   return {intensity:clamp(raw,0,1),threshold:1.05,radius:1};
  }
  if(typeof raw!=='object'||Array.isArray(raw))throw Error('bloom requires a number or object');
+ if(raw.kernel!==undefined&&!['legacy','gaussian'].includes(raw.kernel))throw Error('bloom kernel must be legacy or gaussian');
  const intensity=raw.intensity===undefined?0.22:raw.intensity;
  const threshold=raw.threshold===undefined?1.05:raw.threshold;
  const radius=raw.radius===undefined?1.0:raw.radius;

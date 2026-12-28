@@ -132,6 +132,21 @@ export async function saveLatestRender(projectId,result) {
     return {blob,metadata:meta};
   });
 }
+/** Read the v1 metadata and only the blob key, never the WebM payload.
+ * The two stores are checked in one readonly transaction to exclude ghosts.
+ */
+export async function getLatestRenderMetadata(projectId) {
+  projectId=keyFor(projectId);
+  return runTx('readonly',async (metaStore,blobStore)=>{
+    // Missing getKey must fail before starting any request. Create both raw
+    // IDB requests before promises so a synchronous second request failure
+    // cannot orphan the first request's rejected Promise when tx aborts.
+    if(typeof blobStore.getKey!=='function')throw storageError();
+    const metaRequest=metaStore.get(projectId),keyRequest=blobStore.getKey(projectId);
+    const [meta,key]=await Promise.all([req(metaRequest),req(keyRequest)]);
+    return meta&&key===projectId?meta:null;
+  });
+}
 export async function getLatestRender(projectId) {
   projectId=keyFor(projectId);
   return runTx('readonly',async (metaStore,blobStore)=>{

@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 /** Project-scoped non-destructive live look adjustments. No DOM/GPU dependencies. */
 import {CLOUD_DEFAULTS} from './clouds.js';
 export const PARAMETER_VERSION = 1;
@@ -190,6 +191,7 @@ function rotateSun(direction,yaw,elevation){
   return [horizontal*Math.sin(azimuth),Math.sin(pitch),horizontal*Math.cos(azimuth)];
 }
 export function applyProjectParameters(frame,state){
+  denyVertexColorOffline(frame,'project parameter adapter');
   const v=effectiveValues(state);
   if(!v||parameterSettingsKey(state)==='[]')return frame;
   let result={...frame};

@@ -5,6 +5,7 @@
  * Single-scatter two-interface attenuation, not a multiple-scattering layer.
  */
 import {buildGpuScene} from './gpu-scene.js';
+import {resolveRectLightRoute} from './rect-light-route.js';
 const minR=.08,maxR=.25;
 const kinds=new Set([undefined,'default','steel','copper','brass','orb']);
 const dryExcluded=new Set(['water','water-surface-parity','water-clear-pool','water-clear-droplet','planetary-surface','orbital-clouds','atmosphere-shell']);
@@ -41,6 +42,8 @@ export function clearcoatFrameEnabled(frame){
   return true;
 }
 export function buildClearcoatScene(frame,options={}){
+ // A strict active rectangle must be checked before any other variant scans.
+ if(resolveRectLightRoute(frame))return buildGpuScene(frame,options);
   if(!clearcoatFrameEnabled(frame))return buildGpuScene(frame,options);
   return buildGpuScene(frame,{...options,materialExtension:(m,legacy)=>{
     const [w,r]=validateClearcoat(m);

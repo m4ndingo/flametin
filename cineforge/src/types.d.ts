@@ -1,4 +1,4 @@
-/** Public frame contract. Coordinates Y-up, angles radians except camera FOV. */
+/** Public frame contract. Coordinates Y-up, angles radians except camera FOV and explicitly degree-labeled APIs. */
 export type Vec3 = [number, number, number] | readonly [number, number, number];
 export type Mesh = {
   positions: Float32Array;
@@ -46,6 +46,8 @@ export interface SceneObject {
   rotation: Vec3;
   scale: Vec3;
   castShadow?: boolean;
+  /** Opt-in per-original-vertex linear RGB multiplier [0,2], exact length positions.length. Direct dry still P/R only. */
+  vertexColorMultiplier?: Float32Array;
 }
 export interface Camera {
   eye: Vec3;
@@ -72,11 +74,11 @@ export interface PointLight {
   color: Vec3;
   /** Nonnegative intensity in engine-relative units. */
   intensity: number;
-  /** Optional spotlight beam direction (from light toward target). Omit for omnidirectional point light. */
+  /** Optional spotlight beam direction (light→target). Explicit spot requires all three cone fields. Omit all for omni. */
   direction?: Vec3;
-  /** Optional inner spotlight cone half-angle in radians (full intensity inside). Requires direction. */
+  /** Inner cone half-angle in radians, full intensity inside. Required with direction and outerAngle. */
   innerAngle?: number;
-  /** Optional outer spotlight cone half-angle in radians (smooth Hermite falloff to zero). Requires direction. */
+  /** Outer cone half-angle in radians, smooth falloff. Required with direction and innerAngle; strict f32 cosine gap. */
   outerAngle?: number;
 }
 export interface VolumetricFogOptions {
@@ -114,6 +116,13 @@ export interface PhysicalAtmosphere {
   viewSteps:number;
   sunSteps:number;
 }
+/** Explicit bounded finite dry R single-scatter route; legacy maxDistance
+ * shaft remains a separate artistic approximation. P omits finite volume. */
+export interface FiniteVolumetricFog {
+  profile:'finite-aabb-single-scatter-v1'; enabled:true;
+  min:Vec3; max:Vec3; density:number; heightFalloff:number; baseHeight:number;
+  albedo:Vec3; anisotropy:number; steps:number;
+}
 export interface Environment {
   atmosphere?: PhysicalAtmosphere | {enabled:false};
   skyTop: Vec3;
@@ -124,10 +133,10 @@ export interface Environment {
   exposure?: number;
   /** Optional optical/display response; 0 preserves the legacy grade. */
   toneMap?: {shadows?:number;highlights?:number};
-  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. */
-  bloom?: number | {intensity?:number;threshold?:number;radius?:number};
-  /** Optional single-scattering volumetric fog & light shafts (shadowed sun/moon + local/spot cones). */
-  volumetricFog?: boolean | VolumetricFogOptions;
+  /** Optional HDR linear-radiance optical bloom before tone map; 0 preserves legacy output. Gaussian is an explicit ordinary WebGPU R opt-in; the guarded extended punctual-light route also supports a complete explicit Gaussian descriptor with fogDensity:0. P retains legacy approximate preview. Standalone volumetric fog remains separate. */
+  bloom?: number | {intensity?:number;threshold?:number;radius?:number;kernel?:'legacy'|'gaussian'};
+  /** Experimental standalone artistic shaft approximation, <=8 omnidirectional lights, fogDensity:0. No combination with spot cones, >8 lights, active bloom, special materials or optics. */
+  volumetricFog?: boolean | VolumetricFogOptions | FiniteVolumetricFog | {profile:'finite-aabb-single-scatter-v1';enabled:false} | (Omit<FiniteVolumetricFog,'enabled'> & {enabled:false});
   /** Opt-in confidence-adaptive spatial reconstruction, 0 exact legacy. */
   reconstructionDetail?: number;
   /** Optional raster-only radiometric parity approximation; not a path tracer. */
@@ -153,7 +162,24 @@ export interface Environment {
   /** Optional directional cirrus field (procedural, no image textures). */
   clouds?: {mode?:"cirrus"|"storm";enabled?:boolean;coverage?:number;scale?:number;elevation?:number;wind?:readonly [number,number];haze?:number;azimuth?:number;sunDisk?:number};
 }
+/** Experimental finite rectangle authored for ordinary full-frame R only.
+ * Descriptor/packing alone do not enable rendering; the installed guarded host
+ * must explicitly support this route. No P approximation or punctual carrier.
+ * U and V are orthonormal; U×V emits. */
+export interface RectAreaLight {
+  kind: "rect";
+  id: string;
+  center: Vec3;
+  axisU: Vec3;
+  axisV: Vec3;
+  width: number;
+  height: number;
+  color: Vec3;
+  radiance: number;
+}
 export interface Frame {
+  /** Omit or [] for legacy OFF; one bounded rectangle maximum. */
+  areaLights?: readonly RectAreaLight[];
   shadowTarget?: Vec3;
   shadowRadius?: number;
   time: number;
@@ -180,6 +206,10 @@ export interface FilmDefinition {
   fps: number;
   /** Advertises point-light controls without evaluating scene geometry. */
   hasLocalLights?: boolean;
+  /** Own opt-in metadata for bounded finite dry R; P omits finite volume. */
+  hasVolumetricFog?: boolean;
+  /** Own true opt-in metadata for one finite RectLight, ordinary authored-camera R still only. */
+  hasAreaLights?: boolean;
   /** Advertises the optional live cloud controls. */
   hasClouds?: boolean;
   /** Optional preview-only dielectric water response control. */
@@ -194,6 +224,15 @@ export interface RenderOptions {
   quality?: Quality;
   mesh?: boolean;
   aspect?: number;
+  /** Explicit direct authored vertex RGB route; not enabled by Film/player/export. */
+  vertexColorExperiment?: boolean;
+}
+export interface WebGpuFrameOptions {
+  width?: number;
+  height?: number;
+  reuseKey?: string | null;
+  /** Explicit authored still only: stock-fast ordinary R, no reuse. */
+  vertexColorExperiment?: boolean;
 }
 export interface RendererContract {
   render(frame: Frame, options?: RenderOptions): void | unknown;
@@ -217,6 +256,7 @@ export interface EntityContract {
 export interface WorldContract {
   sun: Temporal<Sun>;
   lights?: Temporal<readonly PointLight[]>;
+  areaLights?: Temporal<readonly RectAreaLight[]>;
   environment: Temporal<Environment>;
   add(mesh: Mesh, material: Material, options?: EntityOptions): EntityContract;
   generate(fn: (time: number) => SceneObject[]): WorldContract;
@@ -320,10 +360,21 @@ export function keyframes<T extends number | number[]>(
 ): (time: number) => T;
 export const MAX_POINT_LIGHTS: 16;
 export function validatePointLights<T extends readonly PointLight[]>(lights:T):T;
-export function ensureSurfacePhase(mesh: Mesh, options?: {mode?: 'planar' | 'radial'; scale?: number}): Mesh;
-export const PHASE_REQUIRED_MATERIAL_KINDS: readonly string[];
-export function validateMaterialPhaseRequirements(frame: Frame): Frame;
 export const EXTENDED_LIGHTING_UNIFORM_BYTES: 816;
+/** Targeted punctual cone authoring. Angles are explicit half-angle degrees.
+ * Plain dense world vectors, finite bounded values; no default or clamping.
+ * Returns existing ordinary PointLight cone fields in radians, not a new route.
+ * The authored Frame must still satisfy its existing extended-light eligibility. */
+export interface SpotLightAtOptions {
+  position: Vec3;
+  target: Vec3;
+  color: Vec3;
+  intensity: number;
+  innerDeg: number;
+  outerDeg: number;
+}
+export function spotLightAt(options: SpotLightAtOptions): PointLight & {direction: Vec3; innerAngle: number; outerAngle: number};
+export function normalizeSpotLight(light:PointLight):{isSpot:boolean;direction:number[];cosInner:number;cosOuter:number};
 export function volumetricFogUniforms(environment?: Partial<Environment>): Required<VolumetricFogOptions>;
 export function extendedLightingFrameEnabled(frame: Partial<Frame>): boolean;
 export function packExtendedLighting(frame: Partial<Frame>): Float32Array;
@@ -333,6 +384,7 @@ export class World implements WorldContract {
   geometry: typeof geometry;
   sun: Temporal<Sun>;
   lights?: Temporal<readonly PointLight[]>;
+  areaLights?: Temporal<readonly RectAreaLight[]>;
   environment: Temporal<Environment>;
   add(mesh: Mesh, material: Material, options?: EntityOptions): EntityContract;
   generate(fn: (time: number) => SceneObject[]): this;
@@ -357,6 +409,8 @@ export class Film implements FilmContract {
 }
 export class Renderer implements RendererContract {
   constructor(canvas: HTMLCanvasElement);
+  static createAsync(canvas: HTMLCanvasElement, options?: {signal?: AbortSignal; onStatus?: (event: unknown)=>void; yieldToMain?: (ms: number)=>Promise<void>; maxWaitMs?: number}): Promise<Renderer>;
+  prepareFrameAsync(frame: Frame, options?: RenderOptions & {signal?: AbortSignal; onStatus?: (event: unknown)=>void; yieldToMain?: (ms: number)=>Promise<void>; maxWaitMs?: number}): Promise<this>;
   render(frame: Frame, options?: RenderOptions): unknown;
   dispose(): void;
 }
@@ -381,7 +435,8 @@ export type {BotanicalFruitOptions,BotanicalFruitGeometry} from './botanical-fru
 export {createNautilusShell,createBeachPebble,createBeachGrains} from './nautilus-geometry.js';
 export type {NautilusShellOptions,NautilusShellPart,NautilusShell,BeachPebbleOptions,BeachGrainsOptions,BeachGrainGroup} from './nautilus-geometry.js';
 
-export {withSurfacePhase} from './surface-phase.js';
+export {withSurfacePhase,ensureSurfacePhase,PHASE_REQUIRED_MATERIAL_KINDS,validateMaterialPhaseRequirements} from './surface-phase.js';
+export type {SurfacePhaseOptions,MeshWithSurfacePhase,MaterialPhaseFrameLike} from './surface-phase.js';
 
 export {createHarborCrane} from './harbor-crane.js';
 export type {HarborCraneOptions,HarborCraneGeometry,HarborCraneInventoryItem} from './harbor-crane.js';
