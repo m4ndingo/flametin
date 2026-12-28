@@ -23,6 +23,8 @@ import {hasRectLightDescriptor,assertNoAuthoredRectTag} from './rect-light-route
 import {RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
 import {finiteDryPreview} from './finite-dry-route.js';
 import {makeProgramsAsync,awaitProgramJob} from './webgl-program-async.js';
+import {GENERIC_OPAQUE_PROFILE,assertGenericOpaqueFrame,genericOpaqueFragment} from './opaque-raster-profile-v1.js';
+const genericOpaqueRenderers=new WeakSet();
 
 function assertOrdinaryRasterRectScope(frame,options){
   if(frame&&typeof frame==='object'&&'areaLights' in frame){
@@ -1689,14 +1691,20 @@ const GL_ERROR_NAMES={0x0500:'GL_INVALID_ENUM',0x0501:'GL_INVALID_VALUE',0x0502:
 export class Renderer {
  /** Viewer-facing asynchronous startup. The old synchronous constructor is
   * still supported by direct callers, tests and native source consumers. */
- static async createAsync(canvas,{signal,onStatus,yieldToMain,maxWaitMs}={}){
+ static async createAsync(canvas,{signal,onStatus,yieldToMain,maxWaitMs,shaderProfile=null,initialFrame}={}){
   let r;try{
+   if(shaderProfile!==null&&shaderProfile!==GENERIC_OPAQUE_PROFILE)throw Error('Unknown experimental raster shader profile');
+   const generic=shaderProfile===GENERIC_OPAQUE_PROFILE;
+   if(generic)assertGenericOpaqueFrame(initialFrame);
    if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
    try{onStatus?.({state:'initializing',message:'Inicializando WebGL2…'});}catch{}
    await (yieldToMain??(ms=>new Promise(resolve=>setTimeout(resolve,ms))))(0);
    if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+   if(generic)assertGenericOpaqueFrame(initialFrame);
    r=new Renderer(canvas,{deferPrograms:true});
+   if(generic)genericOpaqueRenderers.add(r);
    await r._prepareBaseProgramsAsync({signal,onStatus,yieldToMain,maxWaitMs});
+   if(generic)assertGenericOpaqueFrame(initialFrame);
    return r;
   }catch(error){r?.dispose();throw error;}
  }
@@ -1745,7 +1753,7 @@ export class Renderer {
  _prepareBaseProgramsAsync(options){
   if(this.program&&this.depth&&this.sky)return Promise.resolve();
   return this._prepareProgramGroup('base',[
-   {key:'program',label:'materiales',vs:VERTEX,fs:FRAGMENT},
+   {key:'program',label:'materiales',vs:VERTEX,fs:genericOpaqueRenderers.has(this)?genericOpaqueFragment(FRAGMENT):FRAGMENT},
    {key:'depth',label:'sombras',vs:SHADOW_VERT,fs:SHADOW_FRAG},
    {key:'sky',label:'cielo',vs:SKY_VERT,fs:SKY_FRAG}
   ],group=>{this.program=group.program;this.depth=group.depth;this.sky=group.sky;},options);
@@ -1755,11 +1763,13 @@ export class Renderer {
   * downgrade. Call with the selected camera/parameters before render().
   * Explicit inspection receiver programs remain opt-in in their own runtime. */
  async prepareFrameAsync(frame,options={}){
+  if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
   assertOrdinaryRasterRectScope(frame,options);
   if(this._disposed)throw Error('Renderer WebGL2 liberado');
   const {signal,onStatus,yieldToMain,maxWaitMs}=options,prep={signal,onStatus,yieldToMain,maxWaitMs};
   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
   await this._prepareBaseProgramsAsync(prep);
+  if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
   assertOrdinaryRasterRectScope(frame,options);
   const env=frame.environment??{},objects=frame.objects??[];
   const finiteView=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
@@ -1780,7 +1790,7 @@ export class Renderer {
    const transparent=objects.some(o=>o?.mesh&&o.visible!==false&&(Math.max(0,Math.min(1,finite(o.material?.opacity,1)))<0.999||[48,49].includes(rasterMaterialKind(o.material?.kind))));
    if(b.intensity>0||transparent)group('bloom',[{key:'bright',label:'bloom brillante',vs:SKY_VERT,fs:BLOOM_BRIGHT_FRAG},{key:'blur',label:'bloom filtro',vs:SKY_VERT,fs:BLOOM_BLUR_FRAG},{key:'composite',label:'bloom compuesto',vs:SKY_VERT,fs:BLOOM_COMPOSITE_FRAG}],x=>{this._bloomProgramBundle=x;});
   }
-  await Promise.all(jobs);assertOrdinaryRasterRectScope(frame,options);return this;
+  await Promise.all(jobs);if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertOrdinaryRasterRectScope(frame,options);return this;
  }
  _ensureAtmospherePrograms(){
   if(!this.atmospherePrograms){
@@ -1886,6 +1896,7 @@ export class Renderer {
  // Called only by an explicit viewer diagnostic choice. Both programs are
  // imported lazily and each compiles only at its first eligible own-medium draw.
  async prepareInspectionReceiver(){
+  if(genericOpaqueRenderers.has(this))throw Error('Generic opaque raster profile cannot prepare inspection receiver');
   if(this.inspectionReceiver&&this.inspectionAbove)return true;
   const epoch=this.inspectionReceiverEpoch;
   const [{createInspectionReceiverRuntime},{createInspectionAboveRuntime}]=await Promise.all([import('./inspection-receiver-runtime.js'),import('./inspection-above-runtime.js')]);
@@ -2243,6 +2254,7 @@ export class Renderer {
   * CPU timing measures command submission, not GPU completion.
   */
  render(frame,options={}){
+  if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
   assertOrdinaryRasterRectScope(frame,options);
   // Some direct validation callers borrow this method without constructing
   // a Renderer. Preserve their validation-only entry point.

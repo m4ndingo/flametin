@@ -15,7 +15,7 @@
     "test": "node --test tests/*.test.js",
     "test:quick": "node --test tests/arcus-light-study-poc.test.js tests/ab-wipe.test.js tests/arcus-scene.test.js",
     "serve": "node scripts/local_server.mjs",
-    "test:modelkit": "node --test tests/modelkit.test.js tests/modelkit-startup.test.js",
+    "test:modelkit": "node --test tests/modelkit.test.js tests/modelkit-startup.test.js tests/modelkit-generic-profile-v1.test.js",
     "test:core": "node --test tests/modelkit.test.js tests/gpu-compat.test.js tests/gpu-renderer.test.js tests/parameter-panel.test.js tests/project-parameters.test.js tests/water-optics.test.js tests/fluid-splash.test.js tests/planar-reflection.test.js tests/local-project-registration.test.js tests/orbital-engine-enhancements.test.js tests/public-no-reference.test.js tests/project-catalog.test.js tests/player-entry.test.js"
   }
 }
