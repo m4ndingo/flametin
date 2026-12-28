@@ -1,12 +1,17 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {spawnSync} from 'node:child_process';
 import {Worker as NodeWorker} from 'node:worker_threads';
 import {registerHooks} from 'node:module';
 import {createHash} from 'node:crypto';
 import {WebGpuRenderer} from '../src/webgpu-renderer.js';
 import {applyProjectParameters,updateProjectParameter,parameterSettingsKey} from '../src/project-parameters.js';
 
+const root=fileURLToPath(new URL('../',import.meta.url));
 const html=fs.readFileSync(new URL('../gpu.html',import.meta.url),'utf8');
 const bridge=new URL('data:text/javascript,'+encodeURIComponent(`import {parentPort,workerData} from 'node:worker_threads'; globalThis.addEventListener=(kind,fn)=>{if(kind==='message')parentPort.on('message',data=>fn({data}));};globalThis.postMessage=(value,transfer)=>parentPort.postMessage(value,transfer);await import(workerData.entry);`));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -30,7 +35,7 @@ function digest(value){
 
 const bytes=data=>new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
 const noop=()=>{};
-function mockGpu(traversal='compat',mobile='balanced',options={}){
+function mockGpu(traversal='compat',mobile='balanced',options={},Renderer=WebGpuRenderer){
  globalThis.GPUTextureUsage={COPY_DST:2,RENDER_ATTACHMENT:16,COPY_SRC:1};
  globalThis.GPUBufferUsage={STORAGE:128,COPY_DST:8,COPY_SRC:4,UNIFORM:64,MAP_READ:1};
  globalThis.GPUMapMode={READ:1};
@@ -43,12 +48,12 @@ function mockGpu(traversal='compat',mobile='balanced',options={}){
    createCommandEncoder(){return {beginComputePass:pass,beginRenderPass:pass,copyTextureToTexture:noop,copyBufferToBuffer(src,from,dst,to,size){dst.data.set(src.data.subarray(from,from+size),to);},finish(){return {};}};},
    pushErrorScope(f){scopes.push(f);},async popErrorScope(){assert(scopes.pop());return null;},destroy:noop};
  const context={configure:noop,unconfigure:noop,getCurrentTexture(){return {};}};
- const r=new WebGpuRenderer({width:64,height:32},{info:{}},device,context,'rgba8unorm',event=>{statuses.push(event.state);statusHook?.(event);options.onStatus?.(event);},traversal,mobile,options);
+ const r=new Renderer({width:64,height:32},{info:{}},device,context,'rgba8unorm',event=>{statuses.push(event.state);statusHook?.(event);options.onStatus?.(event);},traversal,mobile,options);
  r.tracePipeline=r.presentPipeline={getBindGroupLayout(){return {};}};
  return {r,device,buffers,writes,statuses,scopes,setStatusHook:f=>{statusHook=f;},setAllocationHook:f=>{allocationHook=f;},lose:()=>lose({reason:'destroyed',message:'test device lost'}),dispatches:()=>dispatches,read:label=>buffers.findLast(b=>b.label===label)};
 }
 
-test('C68 actual Mi GPU entry using real selected Worker and real renderer / synthetic GPU', {timeout:180000}, async()=>{
+test('C68 actual Mi GPU entry using real selected Worker and real renderer / synthetic GPU', {timeout:180000}, async t=>{
  let onPost=null,config={};
  let elems,el,winEvents;
  const frames=[],previews=[],workers=[],requests=[],mainImports=[],captures=[],renders=[],events=[];
@@ -85,10 +90,12 @@ test('C68 actual Mi GPU entry using real selected Worker and real renderer / syn
   return next(specifier,context);
  }});
 
- const original=WebGpuRenderer.create;
- WebGpuRenderer.create=async(_canvas,opts)=>{
+ const restores=[];
+ function installGpu(Renderer){
+ const original=Renderer.create;restores.push(()=>{Renderer.create=original;});
+ Renderer.create=async(_canvas,opts)=>{
    const mobile=config.stack?'auto':opts.mobileMode==='safe'?'safe':'balanced';
-   const m=mockGpu(config.stack?'fast':'compat',mobile,{onStatus:opts.onStatus});
+   const m=mockGpu(config.stack?'fast':'compat',mobile,{onStatus:opts.onStatus},Renderer);
    const r=m.r;renders.push(m);creates++;
    const originalSet=r.setFrame.bind(r),originalPack=r.setOrdinaryWorkerFrame.bind(r),originalVerify=r.verifyFrame.bind(r),originalSample=r.sample.bind(r),originalPresent=r.present.bind(r);
    r.setFrame=async(frame,settings)=>{frames.push({frame,settings});return originalSet(frame,settings);};
@@ -102,9 +109,12 @@ test('C68 actual Mi GPU entry using real selected Worker and real renderer / syn
    if(config.onRenderer)config.onRenderer(m);
    return r;
  };
- const go=async(query,options={})=>{
+ }
+ installGpu(WebGpuRenderer);
+ const go=async(query,options={},checkout=root)=>{
    config=options;onPost=null;setup(query);
-   await import('../src/gpu-player.js?c68-entry-'+creates+'-'+workers.length+'-'+Math.random());await waitFor(()=>window.cineforgeGpu?.state.film,'shell');
+   const url=pathToFileURL(join(checkout,'src/gpu-player.js'));url.search='c68-entry-'+creates+'-'+workers.length+'-'+Math.random();
+   await import(url);await waitFor(()=>window.cineforgeGpu?.state.film,'shell');
    const g=window.cineforgeGpu;el('gpu-spp-1').click();
    return g;
  };
@@ -226,5 +236,72 @@ test('C68 actual Mi GPU entry using real selected Worker and real renderer / syn
    n=requests.length;g=await go(optin+'&guidedInspection=invalid');
    await run(g,'legacy public query remains raw');done(g,'legacy public query');assert.equal(since(n,'pack-ordinary-r').length,0);assert.equal(since(n,'load')[0].prepareFrame,true);close();
    console.log('PASS public unsupported guided transfer flag does not opt into pack');
- }finally{hook.deregister();WebGpuRenderer.create=original;for(const w of workers)if(!w.terminated)await w.terminate();if(oldWorker===undefined)delete globalThis.Worker;else globalThis.Worker=oldWorker;delete globalThis.__c67GpuPreview;}
+
+   // A real generated local registration in an isolated checkout, not a
+   // shipped study or an injected catalogue mock. Use its returned Mi GPU URL.
+   const dir=fs.mkdtempSync(join(tmpdir(),'cineforge-exact-local-rpack-'));
+   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+   fs.cpSync(join(root,'src'),join(dir,'src'),{recursive:true});fs.mkdirSync(join(dir,'examples'));fs.mkdirSync(join(dir,'scripts'));
+   for(const name of ['package.json','index.html','gpu.html','research.html','examples/local-projects.js','scripts/register_project.mjs','scripts/local_server.mjs','scripts/serve_local.py'])fs.copyFileSync(join(root,name),join(dir,name));
+   const moduleBody=`import {sphere} from '../src/geometry.js';
+    const mesh=sphere(.19,24,12),color=[.45,.38,.31];
+    const make=(id,kind='ordinary',meta={})=>({id,title:id,duration:4,fps:24,...meta,frame:time=>({time,
+      objects:Array.from({length:64},(_,i)=>({mesh,position:[(i%8-3.5)*.49,(Math.floor(i/8)-3.5)*.49,((i%3)-1)*.07+time*.02],rotation:[time*.03,0,0],scale:[1,1,1],castShadow:true,material:{kind:'default',color,roughness:.7,metallic:0,grain:0}})),
+      camera:{eye:[0,0,6],target:[0,0,0],fov:48},sun:{direction:[1,1,1],color:[1,1,1],intensity:1},
+      environment:{skyTop:[.1,.2,.3],skyHorizon:[.2,.3,.4],fogColor:[0,0,0],fogDensity:0,ambient:.2,volumetricFog:kind==='shaft'||kind==='later'&&time>1},
+      lights:kind==='extended'?Array.from({length:9},(_,i)=>({position:[i,1,1],color:[1,1,1],intensity:.3})):[]})});
+    export const films=[make('local-rpack-ordinary'),make('local-rpack-advertised','shaft',{hasVolumetricFog:true}),make('local-rpack-later','later'),make('local-rpack-extended','extended'),make('local-rpack-spot-meta','ordinary',{hasSpotLight:true})];`;
+   fs.writeFileSync(join(dir,'examples/ordinary-local.js'),moduleBody);
+   fs.writeFileSync(join(dir,'examples/runtime-only.js'),moduleBody.slice(0,moduleBody.indexOf('export const films='))+"export const film=make('runtime-only');");
+   fs.writeFileSync(join(dir,'examples/films.js'),moduleBody.slice(0,moduleBody.indexOf('export const films='))+"export const films=[make('alta')];");
+   fs.writeFileSync(join(dir,'examples/research-catalog.js'),'export const researchEntries=[];');
+   const registration=spawnSync(process.execPath,['scripts/register_project.mjs','--module','ordinary-local.js','--time','.25','--port','18771','--json'],{cwd:dir,encoding:'utf8',timeout:120000});
+   assert.equal(registration.status,0,registration.stderr);const localReceipt=JSON.parse(registration.stdout);
+   t.after(()=>{try{process.kill(localReceipt.server.pid);}catch(error){if(error.code!=='ESRCH')throw error;}});
+   assert.equal(localReceipt.visualApproval,false);assert.equal(localReceipt.entries.length,5);assert.ok(localReceipt.checks.length>=5);assert(localReceipt.checks.every(c=>c.bytes>0&&/^[a-f0-9]{64}$/.test(c.sha256)));
+   const localLink=(id,append='')=>{const url=new URL(localReceipt.entries.find(e=>e.id===id).links.gpu);return url.search+'&w=64&h=32'+append;};
+   const localId='local-rpack-ordinary',localUrl=localLink(localId),localOptin=localLink(localId,'&rpack=worker');
+   const {WebGpuRenderer:LocalRenderer}=await import(pathToFileURL(join(dir,'src/webgpu-renderer.js')));installGpu(LocalRenderer);
+   const localImports=mainImports.length;
+   n=requests.length;const localCreates=creates,wr=workers.length;g=await go(localOptin,{},dir);
+   assert.equal(creates,localCreates);assert.equal(workers.length,wr);assert.equal(typeof g.state.film.frame,'undefined');assert.equal(g.state.time,.25);
+   const pLocal=updateProjectParameter(g.state.parameters,'exposure',1.45);g.state.parameters=pLocal;
+   await run(g,'registered local exact pack');done(g,'registered local exact pack');noRaw(n);assert.equal(since(n,'load').length,1);assert.equal(since(n,'pack-ordinary-r').length,1);assert.equal(mainImports.length,localImports);
+   assert.equal(g.state.framePreparation.source,'worker-pack');assert.match(el('gpu-perf-details-text').textContent,/Escena\/BVH Worker/);const actualLocal=renders.at(-1),localR=g.renderer,localRReceipt=localR.getOrdinaryWorkerReceipt();
+   assert.equal(localRReceipt.projectId,localId);assert.equal(localRReceipt.moduleName,'ordinary-local.js');assert.equal(localRReceipt.time,.25);assert.equal(localRReceipt.parameterMode,'B');assert.equal(localRReceipt.parameterKey,parameterSettingsKey(pLocal));
+   const authoredLocal=(await import(pathToFileURL(join(dir,'examples/ordinary-local.js')))).films.find(f=>f.id===localId);
+   const stockLocal=mockGpu('compat','balanced',{},LocalRenderer);
+   await stockLocal.r.setFrame(applyProjectParameters(authoredLocal.frame(.25),pLocal),{width:64,height:32});
+   const exactHashes={};for(const label of ['triangles','BVH','materials','threaded BVH directional ropes']){const h=digest(actualLocal.read(label).data);assert.equal(h,digest(stockLocal.read(label).data),label);exactHashes[label]=h;}
+   for(const name of ['f32','postF32']){const h=digest(localR._params[name]);assert.equal(h,digest(stockLocal.r._params[name]));exactHashes[name]=h;}assert.deepEqual(localR._expectedProbe,stockLocal.r._expectedProbe);stockLocal.r.dispose();assert.equal(g.state.frameVerification.maskStatus,'match');assert.equal(localR.samples,1);
+   console.log(JSON.stringify({scope:'C87 real registered local CLI / Node Worker / actual renderer + synthetic GPU',registeredFields:localReceipt.entries.map(e=>({id:e.id,moduleName:e.moduleName,time:e.time})),httpChecks:localReceipt.checks.length,triangles:localR.info.triangleCount,resultBytes:localRReceipt.resultBytes,hashes:exactHashes,timings:localRReceipt.timings,source:g.state.framePreparation.source,actualCompactMask:g.state.frameVerification.maskStatus}));close();
+   // Cancellation and parameter changes are still latest-generation-wins on
+   // this exact registered user route, with no raw packet even on retry.
+   n=requests.length;g=await go(localOptin,{},dir);onPost=data=>{if(data.kind==='pack-ordinary-r'){onPost=null;g.cancel();}};
+   await run(g,'local pack cancel');assert.equal(g.state.hasFrame,false);assert.equal(g.state.prepared,false);noRaw(n);assert(workers.at(-1).terminated);
+   await run(g,'local retry');done(g,'local retry');noRaw(n);assert.equal(since(n,'load').length,2);assert.equal(since(n,'pack-ordinary-r').length,2);close();
+   n=requests.length;g=await go(localOptin,{},dir);const localBefore=events.length;
+   onPost=data=>{if(data.kind==='pack-ordinary-r'){onPost=null;g.state.parameters=updateProjectParameter(g.state.parameters,'exposure',1.7);}};
+   await run(g,'local stale parameter');assert.equal(g.state.hasFrame,false);assert.equal(g.state.prepared,false);assert.equal(events.slice(localBefore).filter(e=>e.kind==='sample'||e.kind==='present').length,0);noRaw(n);
+   await run(g,'local stale retry');done(g,'local stale retry');noRaw(n);assert.equal(g.renderer.getOrdinaryWorkerReceipt().parameterKey,parameterSettingsKey(g.state.parameters));close();
+   // Eligibility is strictly the unique persisted ID+module pair, never a
+   // fallback, runtime-only registration, omitted or repeated local fields.
+   for(const [label,query] of [['ordinary local default',localUrl],['local duplicate rpack',localOptin+'&rpack=worker'],['local duplicate film',localOptin+'&film='+localId],['local duplicate module',localOptin+'&module=ordinary-local.js'],['local missing module','?film='+localId+'&t=.25&w=64&h=32&rpack=worker'],['local inspection',localOptin+'&inspection=1'],['local Worker off',localOptin+'&worker=off'],['local mismatched module','?film='+localId+'&module=runtime-only.js&t=.25&w=64&h=32&rpack=worker'],['module-only local','?module=ordinary-local.js&t=.25&w=64&h=32&rpack=worker'],['runtime only','?film=runtime-only&module=runtime-only.js&t=.25&w=64&h=32&rpack=worker']]){
+    n=requests.length;g=await go(query,{},dir);await run(g,label);done(g,label);assert.equal(since(n,'pack-ordinary-r').length,0,label);assert.notEqual(g.state.framePreparation.source,'worker-pack');assert.doesNotMatch(el('gpu-perf-details-text').textContent,/Escena\/BVH Worker/);close();
+   }
+   n=requests.length;g=await go('?w=64&h=32&rpack=worker',{},dir);
+   // Latest local fixture has a protected metadata flag but its ordinary raw
+   // frame remains supported; implicit default may not opt in to R pack.
+   await run(g,'implicit registration');done(g,'implicit registration');assert.equal(since(n,'pack-ordinary-r').length,0);assert.equal(since(n,'load')[0].prepareFrame,true);close();
+   n=requests.length;g=await go(localOptin,{},dir);g.changeScene('local-rpack-spot-meta',.25);await run(g,'other registered project from dropdown');done(g,'other registered project from dropdown');assert.equal(since(n,'pack-ordinary-r').length,0);close();
+   // Advertised protected films fail at metadata-only load, and unadvertised
+   // extended or changing protected frames fail within the worker guard.
+   for(const id of ['local-rpack-advertised','local-rpack-spot-meta']){
+    n=requests.length;const beforeGpu=creates;g=await go(localLink(id,'&rpack=worker'),{},dir);await run(g,id);assert.equal(g.state.hasFrame,false);assert.match(el('gpu-status').textContent,/Worker R:.*ruta física no admitida/);assert.equal(creates,beforeGpu);noRaw(n);assert.equal(since(n,'pack-ordinary-r').length,0);assert(workers.at(-1).terminated);close();
+   }
+   for(const id of ['local-rpack-extended','local-rpack-later']){
+    n=requests.length;const query=new URLSearchParams(localLink(id,'&rpack=worker'));if(id==='local-rpack-later')query.set('t','1.5');g=await go('?'+query,{},dir);const beforeEvents=events.length;await run(g,id);assert.equal(g.state.hasFrame,false);assert.equal(g.state.prepared,false);assert.match(g.state.error,/outside ordinary legacy/);noRaw(n);assert.equal(since(n,'pack-ordinary-r').length,1);assert.equal(events.slice(beforeEvents).filter(e=>e.kind==='sample'||e.kind==='present').length,0);assert(workers.at(-1).terminated);close();
+   }
+   console.log('PASS explicit registered local route exact pack parity, cancellation/latest-wins, default/ambiguous/runtime/inspection exclusions and protected metadata/frame rejection');
+ }finally{hook.deregister();for(const restore of restores)restore();for(const w of workers)if(!w.terminated)await w.terminate();if(oldWorker===undefined)delete globalThis.Worker;else globalThis.Worker=oldWorker;delete globalThis.__c67GpuPreview;}
 });

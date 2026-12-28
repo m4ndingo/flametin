@@ -36,12 +36,20 @@ let persistedProjectId=null, parameterPanel=null, compareWipe=null, livePreview=
 let previewBuildRAF=null,previewBuildEpoch=0,previewBuildController=null,queryPending=null,modulePrepMs=0,moduleLoadedAt=0;
 let projectLoadPromise=null,framePreparation=null,workerCompatibilitySelection=false,selectionWarning=null;
 let packRetrySelection=null,packedFrame=null;
-// Opt-in cold ordinary still only. Public allowlist contains exact shipped
-// modules, never inferred local/fallback or archived private projects.
+// Opt-in cold ordinary still only. Keep the two exact shipped modules;
+// a local draft is eligible ONLY on a direct, exact persisted registration
+// link. Never infer eligibility from newest-local fallback, arbitrary runtime
+// registration, module-only/old/mismatched URL or the project dropdown.
 const ordinaryPackModules=new Map([['transfer',''],['arcus','research-arcus-active.js']]);
 const packSelectionId=()=>({id:state.film?.id,moduleName:catalog.moduleFor(state.film?.id)});
 const packSelected=candidate=>candidate?.id===state.film?.id&&candidate?.moduleName===catalog.moduleFor(state.film?.id);
-const workerPackScope=()=>params.getAll('rpack').length===1&&params.get('rpack')==='worker'&&workerEligible()&&!queryPending&&!selectionWarning&&!catalog.isLocal(state.film?.id)&&ordinaryPackModules.has(state.film?.id)&&ordinaryPackModules.get(state.film.id)===catalog.moduleFor(state.film.id)&&params.get('view')!=='free'&&!params.has('guidedInspection')&&state.previewMode==='off'&&!state.previewVisible&&!state.previewFailed&&!state.compareActive&&!state.physicalCompareActive&&!state.diagnosticVisible&&!rectLightAdvertised(state.film)&&!finiteDryAdvertised(state.film)&&state.film?.hasVolumetricFog!==true;
+const ordinaryPackSelection=()=>{
+ const {id,moduleName}=packSelectionId();
+ if(catalog.isLocal(id))return !!moduleName&&catalog.localProject(id)?.moduleName===moduleName&&params.getAll('film').length===1&&params.get('film')===id&&params.getAll('module').length===1&&params.get('module')===moduleName;
+ return ordinaryPackModules.has(id)&&ordinaryPackModules.get(id)===moduleName;
+};
+const protectedPackFilm=f=>rectLightAdvertised(f)||finiteDryAdvertised(f)||f?.hasVolumetricFog===true||f?.hasSpotLight===true;
+const workerPackScope=()=>params.getAll('rpack').length===1&&params.get('rpack')==='worker'&&workerEligible()&&!queryPending&&!selectionWarning&&ordinaryPackSelection()&&!hasInspectionQuery(params)&&state.previewMode==='off'&&!state.previewVisible&&!state.previewFailed&&!state.compareActive&&!state.physicalCompareActive&&!state.diagnosticVisible&&!protectedPackFilm(state.film);
 const markPackRetry=()=>{packRetrySelection=packSelectionId();};
 const clearPackRetry=()=>{packRetrySelection=null;};
 const gpuDefaultTime=f=>f.id==='alta'?2.8:f.duration/3;
@@ -151,6 +159,10 @@ function loadSelectedThen(action,{measure=false,requireSync=false,packCold=false
     perfMark('worker-load-end');
     if(epoch!==selectionEpoch||framePreparation!==owner)return false;
     if(rectLightAdvertised(selected.film))throw Error('RectLight R: Worker no admitido');
+    // A cold registered local is initially only catalogue metadata. If the
+    // actual loaded Film advertises a protected route, reject here rather
+    // than silently switch the explicit experimental request to raw packing.
+    if(packCold&&protectedPackFilm(selected.film))throw Error('Worker R: el proyecto anuncia una ruta física no admitida. Abre el enlace normal sin rpack=worker.');
     const known=catalog.project(selected.film?.id),knownSource=catalog.moduleFor(known?.id);
     const expectedTime=known?normalizeProjectTime(q.get('t'),known,catalog.localProject(known.id)?.time??gpuDefaultTime(known)):null;
     // A public broken implicit latest-local may resolve to an earlier local or
@@ -980,7 +992,7 @@ async function reopenPackOwner(options,signal){
   try{
     const found=await client.load(query,{defaultTime:options.time,prepareFrame:false,signal});
     requirePackSelection(options,signal);
-    if(framePreparation!==owner||found.warning||found.film?.id!==id||found.moduleName!==moduleName||found.time!==options.time||found.film.duration!==options.film.duration||found.film.fps!==options.film.fps||found.raw!==undefined)throw Error(found.warning||'El reintento Worker no acredita la selección original.');
+    if(framePreparation!==owner||found.warning||found.film?.id!==id||found.moduleName!==moduleName||found.time!==options.time||found.film.duration!==options.film.duration||found.film.fps!==options.film.fps||found.raw!==undefined||protectedPackFilm(found.film))throw Error(found.warning||'El reintento Worker no acredita la selección original.');
     owner.loaded=true;owner.time=found.time;owner.timings=found.timings;owner.loadWallMs=localTime()-start;return owner;
   }catch(error){if(framePreparation===owner)releaseFramePreparation();throw error;}
 }

@@ -8,7 +8,7 @@ const now=()=>performance.now();
 let film=null,filmModule=null,loadWarning=null,busy=false;
 function filmMetadata(f){
  const out={};
- for(const k of ['id','title','description','duration','fps','seed','resolution','hasLocalLights','hasVolumetricFog','hasAreaLights','hasClouds','hasWater','inventory','cues']){
+ for(const k of ['id','title','description','duration','fps','seed','resolution','hasLocalLights','hasSpotLight','hasVolumetricFog','hasAreaLights','hasClouds','hasWater','inventory','cues']){
   const d=Object.getOwnPropertyDescriptor(f,k);
   if(d){if(!Object.hasOwn(d,'value'))throw TypeError('Metadato de escena no transportable: '+k);out[k]=d.value;}
  }
