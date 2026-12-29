@@ -1760,6 +1760,14 @@ export class Renderer {
    {key:'sky',label:'cielo',vs:SKY_VERT,fs:SKY_FRAG}
   ],group=>{this.program=group.program;this.depth=group.depth;this.sky=group.sky;},options);
  }
+ /** Viewer-only cold route query. A legacy synchronous constructor/export
+  * deliberately retains direct rendering. No GL calls or allocations here. */
+ needsRestrictedPreviewPreparation(frame){
+  if(!this._asyncProgramMode)return false;
+  return (!this.atmospherePrograms&&atmosphereFrameEnabled(frame))||
+    (!this.energySubstrateProgram&&energySubstrateFrameEnabled(frame))||
+    (!this.clearcoatProgram&&clearcoatFrameEnabled(frame));
+ }
  /** Prewarm only optional shader families actually requested by this frame.
   * No geometry upload/draw, resolution changes, FBO allocation or quality
   * downgrade. Call with the selected camera/parameters before render().

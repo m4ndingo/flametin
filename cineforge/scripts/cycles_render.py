@@ -233,10 +233,39 @@ def denoise_guided(folder,frame,scene,output,steps=4):
  img=bpy.data.images.new('Guide filtered linear RGB',width=w,height=h,alpha=True,float_buffer=True)
  img.colorspace_settings.name='Linear Rec.709';img.pixels.foreach_set(rgba.ravel());img.save_render(str(output),scene=scene);bpy.data.images.remove(img)
 
+# Direct cached JSON is not a Film: defend against the three known unsupported
+# optics fields, not arbitrary scene validation. Keep this script standalone.
+def deny_restricted_scene_data(data):
+    def refuse(label):
+        # SystemExit also returns non-zero in standalone Blender -P invocation.
+        raise SystemExit(f'{label}: legacy native Cycles cannot render the active or malformed experimental route; use the browser WebGL2 P or WebGPU R route')
+
+    def bounded_number(value, low, high):
+        # Comparisons reject NaN/Inf; reject booleans despite Python int subclass.
+        return type(value) in (int, float) and low <= value <= high
+
+    # Check every frame before output allocation, including late activation in
+    # older exports. All serialized objects are rendered by the consumer;
+    # unlike a Film's authored frame, no invisible-object exemption applies.
+    for frame in data['frames']:
+        environment = frame.get('environment') or {}
+        atmosphere = environment.get('atmosphere')
+        if atmosphere is not None and not (isinstance(atmosphere, dict) and atmosphere.get('enabled') is False):
+            refuse('Physical atmosphere')
+        for obj in frame['objects']:
+            material = obj.get('material') or {}
+            if 'energySubstrate' in material and material['energySubstrate'] != 'legacy':
+                refuse('Paired-Fresnel substrate')
+            if ('clearcoat' in material and not bounded_number(material['clearcoat'], 0, 0) or
+                    'clearcoatRoughness' in material and not bounded_number(material['clearcoatRoughness'], .08, .25)):
+                refuse('Clearcoat')
+
 def main():
  argv=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--input',required=True);p.add_argument('--output',required=True);p.add_argument('--width',type=int,default=960);p.add_argument('--height',type=int,default=540);p.add_argument('--samples',type=int,default=24);p.add_argument('--exposure',type=float,default=-.4);p.add_argument('--sun-scale',type=float,default=.85);p.add_argument('--clamp-indirect',type=float,default=3.,help='Indirect radiance cap to reduce Monte Carlo fireflies; 0 disables');p.add_argument('--sky-strength',type=float,default=.40);p.add_argument('--sky-style',choices=['physical','dusk'],default='physical');p.add_argument('--sun-elevation',type=float,default=None,help='Optional solar elevation in degrees; keeps scene sun azimuth');p.add_argument('--guided-denoise',action='store_true',help='Use rendered EXR albedo/normal/depth guides, retaining raw png');p.add_argument('--denoise',action='store_true',help='Only enable on builds with OIDN support');p.add_argument('--post-denoise',type=float,default=0,help='Optional FFmpeg spatial non-local means strength (e.g. 3). Retains raw PNG; not OIDN or temporal denoise.');p.add_argument('--fog',action='store_true');p.add_argument('--fog-scale',type=float,default=.16);p.add_argument('--no-glow',dest='glow',action='store_false');p.set_defaults(glow=True);args=p.parse_args(argv)
- data=json.loads(pathlib.Path(args.input).read_text());folder=pathlib.Path(args.output);folder.mkdir(parents=True,exist_ok=True)
+ data=json.loads(pathlib.Path(args.input).read_text())
+ deny_restricted_scene_data(data)
+ folder=pathlib.Path(args.output);folder.mkdir(parents=True,exist_ok=True)
  start=time.monotonic();guide_dir=tempfile.TemporaryDirectory(prefix='cineforge-guides-') if args.guided_denoise else None
  args.guide_path=guide_dir.name if guide_dir else ''
  bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)

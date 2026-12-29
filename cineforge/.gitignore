@@ -12,3 +12,6 @@ render-output/
 # Local-only generated image proofs and concurrent registration lock
 media/local-projects/
 examples/local-projects.js.lock
+
+# Local-only per-invocation AI receipts (not an HTTP access control).
+/feedback/

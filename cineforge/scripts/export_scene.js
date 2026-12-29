@@ -5,6 +5,7 @@ import {extendedLightingRoute} from '../src/extended-lighting.js';
 import {denyFiniteDryOffline} from '../src/finite-dry-route.js';
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightOffline,RECT_OFFLINE_UNAVAILABLE} from '../src/rect-light-entry.js';
 import {denseBloomRequested} from '../src/bloom-gaussian.js';
+import {denyRestrictedExperimentalNative} from '../src/restricted-native-offline.js';
 import {cloudUniforms} from '../src/clouds.js';
 import {vacuumUniforms} from '../src/vacuum.js';
 import {planarReflectionForFrame} from '../src/planar-reflection.js';
@@ -51,6 +52,7 @@ for(let n=0;n<+count;n++){
  const f=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(+start+n/+fps),'native raster export'))),film);
  if(extendedLightingRoute(f))throw Error('Extended lighting/shaft approximation: legacy native P exporter cannot render this route; use browser WebGL2 preview');
  if(denseBloomRequested(f.environment))throw Error('Active Gaussian bloom: legacy native P exporter is not this route; use browser WebGPU R or approximate WebGL2 preview');
+ denyRestrictedExperimentalNative(f,'P');
  const camera=f.camera,eye=camera.eye,target=camera.target,light=norm(f.sun.direction);
  const forward=norm(sub(target,eye)),upRef=Math.abs(forward[1])>.98?[0,0,1]:[0,1,0],right=norm(cross(forward,upRef)),up=norm(cross(right,forward));
  const fov=camera.fov*Math.PI/180,vp=mat4Multiply(mat4Perspective(fov,+aspect,camera.near??.05,camera.far??400),mat4LookAt(eye,target,upRef));

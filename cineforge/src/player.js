@@ -36,11 +36,12 @@ const state = {
   cpuPreparation:{mode:'none',pending:false,timings:null,displayedTime:null}
 };
 let localRenderRequest=0,localRenderUrl=null,localRenderKey=null,localRenderLoading=null,localRenderDeleting=null,localRenderSuspended=false;
-let renderer = null, raf = 0, last = 0, lastDraw = 0, fpsSamples = [], lastAdapt = 0;
+let renderer = null, raf = 0, last = 0, lastDraw = 0, fpsSamples = [], lastAdapt = 0,resumeRestrictedPlayback=false;
 let parameterPanel=null,compareWipe=null;
-let framePreparation=null,preparedRaw=null,frameRequest=null;
+let framePreparation=null,preparedRaw=null,frameRequest=null,restrictedPrepRequest=null,restrictedPrepFailure=null,lastRenderedTime=null;
 function stopCompare(){state.compareActive=false;compareWipe?.invalidate();parameterPanel?.setCompare(false,{notify:false});}
 function setCompareMode(enabled){
+  allowRestrictedRetry();
   if(rectLightAdvertised(state.film)){if(enabled)error(RECT_PREVIEW_UNAVAILABLE);return false;}
   if(!enabled){stopCompare();if(state.ready&&state.mode==='live')render();return true;}
   if(!renderer||!state.ready||state.mode!=='live'){error('Comparación A|B no disponible: se requiere WebGL2 en directo.');return false;}
@@ -169,8 +170,7 @@ function framebufferDimensions() {
   w = Math.max(2, w - w % 2); h = Math.max(2, h - h % 2);
   return {w,h,factor};
 }
-function resizeFramebuffer() {
-  const {w,h,factor}=framebufferDimensions();
+function resizeFramebuffer({w,h,factor}=framebufferDimensions()) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   if(factor!==null)state.scale=factor;
 }
@@ -319,7 +319,7 @@ function updateLabels() {
   $('scrub').value = String(state.time);
   $('play').textContent = state.playing ? 'Ⅱ' : '▶';
   $('play').setAttribute('aria-label', state.playing ? 'Pausar' : 'Reproducir');
-  $('quality-badge').textContent = rectLightAdvertised(film)?'P NO IMPLEMENTADA · SOLO R':state.mode==='pending'?'SIN CARGAR':state.mode==='loading'?'PREPARANDO':!live ? 'CAPTURA' : state.cpuPreparation.pending?'RASTER · VISTA ANTERIOR' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
+  $('quality-badge').textContent = rectLightAdvertised(film)?'P NO IMPLEMENTADA · SOLO R':state.mode==='pending'?'SIN CARGAR':state.mode==='loading'?'PREPARANDO':!live ? 'CAPTURA' : restrictedPrepRequest?'RASTER · PREPARANDO SHADERS · VISTA ANTERIOR':restrictedPrepFailure?'RASTER · ERROR DE SHADER · VISTA ANTERIOR':state.cpuPreparation.pending?'RASTER · VISTA ANTERIOR' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
   $('fps-badge').textContent = (state.playing && state.fps ? state.fps.toFixed(1) : '—') + ' FPS';
   $('inspect-badge').hidden = !(state.orbit.yaw || state.orbit.pitch || state.orbit.zoom !== 1);
   // A cue at the exact end has the same semantics as its last displayed frame.
@@ -338,7 +338,70 @@ function updateLabels() {
 // The selected worker remains attached only to its own project. Camera and
 // parameter edits at an unchanged time reuse exact authored geometry; only
 // the latest different timeline cursor is accepted as a current frame.
+// A cold restricted shader may first be needed after the selected initial
+// frame (e.g. authored OFF -> ON at a later cursor). Share each program job
+// within its renderer, but only the latest current pose may install a draw.
+function abortRestrictedPreparation(){
+  const req=restrictedPrepRequest;restrictedPrepRequest=null;req?.controller.abort();
+}
+function completedRender(ok){return ok===false?false:restrictedPrepRequest?.promise??ok;}
+function allowRestrictedRetry(){if(restrictedPrepFailure)restrictedPrepFailure.retry=true;}
+function restrictedPreparationFailed(e,key,time){
+  // No target was resized or drawn while waiting. A failed new optional
+  // group must not discard an already verified display or hide its error
+  // behind the static fallback. Leave controls available for a new edit.
+  if(lastRenderedTime===null)return renderFailure(e);
+  const message=e?.message||String(e);
+  restrictedPrepFailure={key,retry:false};
+  pause();
+  const detail='No se pudo preparar el shader a '+time.toFixed(2)+' s: '+message+'. Se conserva la vista de '+lastRenderedTime.toFixed(2)+' s.';
+  $('stats').textContent=detail;error(detail);updateLabels();return false;
+}
+function renderFailure(e){
+  if(state.compareActive){stopCompare();render();error('Comparación A|B no disponible: '+(e?.message||e));return false;}
+  pause();state.liveFailure=e?.message||String(e);state.ready=false;state.mode='fallback';
+  disposeFramePreparation({retainTelemetry:true});try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
+  error('La escena no se pudo renderizar: '+state.liveFailure);
+  if(state.film)showStill();
+  console.error(e);return false;
+}
+function prepareRestrictedPreview(frames,options,raw,dimensions){
+  const time=state.time,film=state.film;
+  const key=JSON.stringify([film.id,time,state.orbit,options.quality,options.mesh,dimensions.w,dimensions.h,state.compareActive,
+    parameterSettingsKey(state.parameters),...(state.compareActive?[parameterSettingsKey({...state.parameters,mode:'A'}),parameterSettingsKey({...state.parameters,mode:'B'})]:[])]);
+  // Resize/visibility observers that repeat an unchanged failed pose do not
+  // create a retry loop. A new demand or explicit user retry can try again.
+  if(restrictedPrepFailure?.key===key&&!restrictedPrepFailure.retry)return false;
+  if(restrictedPrepFailure)restrictedPrepFailure.retry=false;
+  const rendererAtRequest=renderer,controller=new AbortController();
+  const req={controller,time,promise:null};restrictedPrepRequest=req;
+  const current=()=>restrictedPrepRequest===req&&!controller.signal.aborted&&renderer===rendererAtRequest&&state.film===film&&state.time===time&&state.ready&&state.mode==='live'&&!contextLost;
+  $('stats').textContent='Preparando shaders WebGL2 · vista anterior hasta terminar';updateLabels();
+  req.promise=(async()=>{
+    try{
+      for(const f of frames){
+        if(!current())return false;
+        if(rendererAtRequest.needsRestrictedPreviewPreparation(f)){
+          await rendererAtRequest.prepareFrameAsync(f,{...options,signal:controller.signal});
+          if(!current())return false;
+          if(rendererAtRequest.needsRestrictedPreviewPreparation(f))throw Error('Los programas WebGL2 solicitados no se prepararon.');
+        }
+      }
+      if(!current())return false;
+      restrictedPrepRequest=null;
+      // Geometry is already prepared for this exact cursor; reapply current
+      // camera, parameters, A/B and dimensions after the asynchronous wait.
+      const ok=render({raw});
+      if(ok&&!restrictedPrepRequest&&state.playing){
+        last=lastDraw=0;fpsSamples=[];state.fps=0;resumeRestrictedPlayback=true;updateLabels();
+      }
+      return completedRender(ok);
+    }catch(e){if(!current())return false;restrictedPrepRequest=null;return restrictedPreparationFailed(e,key,time);}
+  })();
+  return true;
+}
 function disposeFramePreparation({retainTelemetry=false}={}){
+  abortRestrictedPreparation();restrictedPrepFailure=null;lastRenderedTime=null;
   const old=framePreparation;framePreparation=null;preparedRaw=null;
   const req=frameRequest;frameRequest=null;req?.controller.abort();old?.dispose();
   state.cpuPreparation=retainTelemetry?{...state.cpuPreparation,pending:false}:{mode:'none',pending:false,timings:null,displayedTime:null};
@@ -357,7 +420,7 @@ function requestWorkerFrame(time){
     frameRequest=null;state.cpuPreparation={...state.cpuPreparation,pending:false,timings:result.timings};
     if(state.time!==result.time||!state.ready||state.mode!=='live')return false;
     preparedRaw={session,time:result.time,raw:result.raw};
-    return render({raw:result.raw});
+    return completedRender(render({raw:result.raw}));
   }).catch(e=>{
     if(!current())return false;
     frameRequest=null;disposeFramePreparation({retainTelemetry:true});
@@ -372,38 +435,38 @@ function render(precomputed=null) {
   if(rectLightAdvertised(state.film))return showRectUnavailable();
   if (!renderer || !state.film || contextLost || state.mode!=='live') return false;
   try {
-    resizeFramebuffer();
+    abortRestrictedPreparation();
     if(framePreparation&&!precomputed?.raw){
       if(preparedRaw?.session!==framePreparation||preparedRaw.time!==state.time){requestWorkerFrame(state.time);return true;}
       if(frameRequest){frameRequest.controller.abort();frameRequest=null;state.cpuPreparation={...state.cpuPreparation,pending:false};}
       precomputed={raw:preparedRaw.raw};
     }
     const raw=ordinaryPreviewFrame(state.film,precomputed?.raw??state.film.frame(state.time)),frame=ordinaryPreviewFrame(state.film,precomputed?.frame??applyProjectParameters(raw,state.parameters));
-    const options={quality:effectiveQuality,mesh:state.mesh,aspect:canvas.width/canvas.height};
-    let result;
-    if(state.compareActive&&compareWipe){
-      const a={...state.parameters,mode:'A'},b={...state.parameters,mode:'B'};
-      const key=JSON.stringify([state.film.id,state.time,state.orbit,effectiveQuality,state.mesh,canvas.width,canvas.height]);
-      const draw=parameters=>{const f=ordinaryPreviewFrame(state.film,applyProjectParameters(raw,parameters));return renderer.render({...f,camera:inspectCamera(f.camera)},options);};
-      const pair=compareWipe.renderPair({source:canvas,width:canvas.width,height:canvas.height,aKey:key+parameterSettingsKey(a),bKey:key+parameterSettingsKey(b),renderA:()=>draw(a),renderB:()=>draw(b),time:state.time,identity:key});
-      result=pair.result||renderer.stats;
-    }else{
-      const camera=inspectCamera(frame.camera);result=renderer.render({...frame,camera},options);
+    const dimensions=framebufferDimensions();
+    const options={quality:effectiveQuality,mesh:state.mesh,aspect:dimensions.w/dimensions.h};
+    const inspected=f=>({...f,camera:inspectCamera(f.camera)});
+    const comparing=state.compareActive&&compareWipe;
+    const a=comparing?{...state.parameters,mode:'A'}:null,b=comparing?{...state.parameters,mode:'B'}:null;
+    const frames=comparing?[a,b].map(parameters=>inspected(ordinaryPreviewFrame(state.film,applyProjectParameters(raw,parameters)))):[inspected(frame)];
+    if(!exportMode&&frames.some(f=>renderer.needsRestrictedPreviewPreparation?.(f))){
+      return prepareRestrictedPreview(frames,options,raw,dimensions);
     }
+    // Changing canvas dimensions implicitly erases its pixels. Defer that
+    // change until a cold optional program has completed for the new pose.
+    resizeFramebuffer(dimensions);
+    let result;
+    if(comparing){
+      const key=JSON.stringify([state.film.id,state.time,state.orbit,effectiveQuality,state.mesh,canvas.width,canvas.height]);
+      const pair=compareWipe.renderPair({source:canvas,width:canvas.width,height:canvas.height,aKey:key+parameterSettingsKey(a),bKey:key+parameterSettingsKey(b),renderA:()=>renderer.render(frames[0],options),renderB:()=>renderer.render(frames[1],options),time:state.time,identity:key});
+      result=pair.result||renderer.stats;
+    }else result=renderer.render(frames[0],options);
     state.stats = result || renderer.stats || null;
+    lastRenderedTime=state.time;if(restrictedPrepFailure){restrictedPrepFailure=null;error('');}
     if(framePreparation)state.cpuPreparation={...state.cpuPreparation,pending:false,displayedTime:state.time};
     $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}${state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(state.film)?' · P SIN VOLUMEN (niebla finita solo R)':''}`;
     updateLabels();
     return true;
-  } catch (e) {
-    if(state.compareActive){stopCompare();const ok=render();error('Comparación A|B no disponible: '+(e?.message||e));return false;}
-    pause();state.liveFailure=e?.message||String(e);state.ready=false;state.mode='fallback';
-    disposeFramePreparation({retainTelemetry:true});try{renderer?.dispose();}catch{}renderer=null;syncModeControls();
-    error('La escena no se pudo renderizar: ' + state.liveFailure);
-    if(state.film)showStill();
-    console.error(e);
-    return false;
-  }
+  } catch(e) {return renderFailure(e);}
 }
 function schedulePausedRender() {
   if (!state.playing && !passiveRenderScheduled) {
@@ -412,18 +475,25 @@ function schedulePausedRender() {
   }
 }
 function pause() {
-  state.playing = false;
+  state.playing = false;resumeRestrictedPlayback=false;
   cancelAnimationFrame(raf);
   raf = 0;
   last = 0;
   updateLabels();
 }
 function resetCamera() {
-  state.orbit = {yaw:0,pitch:0,zoom:1};
+  allowRestrictedRetry();state.orbit = {yaw:0,pitch:0,zoom:1};
   schedulePausedRender();
 }
 function frameLoop(now) {
   if (!state.playing || document.hidden) { last = 0; raf = 0; return; }
+  // The driver/tab might not have delivered any RAF while the optional
+  // group was pending. Rebase at the first resumed RAF without redrawing
+  // the pose that was just committed.
+  if(resumeRestrictedPlayback){resumeRestrictedPlayback=false;last=now;lastDraw=0;raf=requestAnimationFrame(frameLoop);return;}
+  // Hold the authored cursor while a cold shader is linking; do not jump
+  // by the compilation interval or report it as playback cadence.
+  if(restrictedPrepRequest){last=now;lastDraw=0;raf=requestAnimationFrame(frameLoop);return;}
   // One ordinary playback pose in flight; don't supersede all heavy frames.
   if(framePreparation&&frameRequest){raf=requestAnimationFrame(frameLoop);return;}
   const delta = last ? (now - last) / 1000 : 0;
@@ -451,9 +521,15 @@ function frameLoop(now) {
 }
 function play() {
   if (!state.ready || state.mode!=='live' || state.playing || !state.film) return;
-  if (state.time >= state.film.duration) state.time = 0;
+  allowRestrictedRetry();
+  if (state.time >= state.film.duration){
+    // Rewinding from a cold end pose supersedes its waiter even before the
+    // first playback RAF. Otherwise that stale request can hold the new
+    // timeline cursor indefinitely when its shader completes.
+    abortRestrictedPreparation();state.time=0;
+  }
   $('rendered-video').pause(); $('physical-video').pause(); $('physical-fixed-video').pause();$('local-render-video').pause();
-  state.playing = true; last = 0; lastDraw = 0; fpsSamples = []; state.fps = 0;
+  state.playing = true;resumeRestrictedPlayback=false;last = 0; lastDraw = 0; fpsSamples = []; state.fps = 0;
   updateLabels();
   raf = requestAnimationFrame(frameLoop);
 }
@@ -461,8 +537,8 @@ function setTime(t) {
   if(!state.film)return false;
   const cursor=normalizeProjectTime(t,state.film);
   if(!state.ready||state.mode!=='live'){if(state.mode==='loading')return false;state.projectCursor=cursor;savedLiveTime=cursor;if(state.mode==='pending'||state.mode==='rect-unavailable'){state.time=cursor;updateLabels();}else updateProjectLinks();if(state.mode==='fallback')showStill();return false;}
-  pause();state.time=cursor;state.projectCursor=cursor;
-  const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:ok;
+  allowRestrictedRetry();pause();state.time=cursor;state.projectCursor=cursor;
+  const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:completedRender(ok);
 }
 let selectionEpoch=0,previewLoad=null,pendingSelection=null;
 const yieldStartup=()=>new Promise(resolve=>setTimeout(resolve,0));
@@ -590,7 +666,8 @@ async function loadPreview(){
     renderer=candidate;candidate=null;state.ready=true;state.mode='live';state.liveFailure=null;$('parameter-panel').hidden=!parameterPanel;
     $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';error('');syncModeControls();
     // Exactly one authored frame at the requested cursor, never a t=0 warmup.
-    const ok=render({raw,frame});
+    let ok=render({raw,frame});
+    if(restrictedPrepRequest){ok=await restrictedPrepRequest.promise;if(!active())return false;}
     if(ok){pendingSelection=null;previewLoad=null;applyEntryQuery(selected,handoffQuery);startupMark('first-frame');startupMeasure('request-to-first-frame','load-request','first-frame');if(selected.warning)console.warn(selected.warning);return true;}
     previewLoad=null;return false;
   }catch(e){
@@ -684,7 +761,7 @@ async function registerProjectModule(name){
 function setQuality(q) {
   if(state.mode==='loading')return false;
   if (!allowedQualities.includes(q)) throw new Error('Calidad desconocida: '+q);
-  state.quality = q; effectiveQuality = q; autoScale=1; fpsSamples=[]; lastDraw=0; state.fps=0;
+  allowRestrictedRetry();state.quality = q; effectiveQuality = q; autoScale=1; fpsSamples=[]; lastDraw=0; state.fps=0;
   updateLabels();
   if (!state.playing) render();
 }
@@ -692,11 +769,11 @@ function setResolution(w,h) {
   if(state.mode==='loading')return false;
   w=Math.trunc(finite(w)); h=Math.trunc(finite(h));
   if(w<2||h<2||w>8192||h>8192)throw new RangeError('Dimensiones entre 2 y 8192');
-  state.fixedResolution=[w,h];state.resolutionMode='manual'; return render();
+  allowRestrictedRetry();state.fixedResolution=[w,h];state.resolutionMode='manual'; return render();
 }
 function clearResolution() {
   if(state.mode==='loading')return false;
-  state.fixedResolution=null;state.resolutionMode=null; return render();
+  allowRestrictedRetry();state.fixedResolution=null;state.resolutionMode=null; return render();
 }
 
 for(const id of ['gpu-nav','project-gpu-link'])$(id).addEventListener('click',e=>{if($(id).getAttribute('aria-disabled')==='true')e.preventDefault();});
