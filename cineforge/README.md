@@ -8,7 +8,7 @@ Motor de cine procedural para agentes de código. Convierte una descripción en 
 
 ## Medir mi GPU
 
-Desde esta carpeta ejecuta `npm run bench:gpu` o pídele a Codex que lo ejecute y analice el informe. El [banco local](docs/cinebench.md) prepara sus dependencias, abre el navegador y escribe `diagnostico.md` y los datos en `~/CineForge-benchmarks/`. Requiere Node 24, Python 3.10+ con venv y pip, y una sesión gráfica. La primera ejecución puede descargar dependencias y Chromium. Para validar solo las escenas y el servidor usa `npm run bench:gpu -- --preflight`.
+Desde esta carpeta ejecuta `npm run bench:gpu` o pídele a Codex que lo ejecute y analice el informe. El [banco local](docs/cinebench.md) prepara sus dependencias, abre el navegador y escribe `diagnostico.md` y los datos en `~/CineForge-benchmarks/`. Requiere Node 24, Python 3.10+ con venv y pip, y una sesión gráfica. La primera ejecución puede descargar dependencias y Chromium. Para validar solo las escenas y el servidor usa `npm run bench:gpu -- --preflight`. Si quieres enviar los resultados al repositorio, usa explícitamente `npm run bench:gpu:sync`; para un banco ya finalizado, `npm run bench:gpu:sync -- --sync-existing RUTA`. Se crea únicamente un PR borrador con el resumen saneado; las capturas y datos originales quedan en local. Consulta [sincronización CineBench](docs/cinebench.md#sincronización-opt-in-con-github).
 
 ## Probarlo con un agente
 
