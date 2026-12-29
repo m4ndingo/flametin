@@ -12,3 +12,6 @@ render-output/
 # Local-only generated image proofs and concurrent registration lock
 media/local-projects/
 examples/local-projects.js.lock
+
+# Local-only raw CineBench runs (sanitized JSON summaries live in benchmarks/results/)
+benchmarks/runs/

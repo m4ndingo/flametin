@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from cinebench import BASE_TREES, CORE, SMOKE, detect, stats
+from cinebench import BASE_TREES, CORE, SMOKE, default_benchmarks_root, detect, stats
 
 REPO = 'm4ndingo/flametin'
 REMOTE = 'https://github.com/m4ndingo/flametin.git'
@@ -390,6 +390,16 @@ def git_text(cmd,cwd,*args):
     try:return cmd.git(cwd,*args).stdout.decode('ascii').strip()
     except UnicodeError:raise SyncError('Git devolvió una identidad inesperada.') from None
 
+def blob_matches(blob,expected_sha,expected_bytes=None):
+    """Accept exact Git LF blob bytes or exact Windows CRLF checkout bytes."""
+    if hashlib.sha256(blob).hexdigest()==expected_sha and (expected_bytes is None or len(blob)==expected_bytes):
+        return True
+    if b'\x00' not in blob:
+        crlf=blob.replace(b'\r\n',b'\n').replace(b'\n',b'\r\n')
+        if hashlib.sha256(crlf).hexdigest()==expected_sha and (expected_bytes is None or len(crlf)==expected_bytes):
+            return True
+    return False
+
 def verify_provenance(cmd,repo,summary,files):
     src=summary['source'];commit=hex_value(src['commit'],HEX40)
     need(cmd.git(repo,'merge-base','--is-ancestor',commit,'HEAD',ok=False).returncode==0,
@@ -397,11 +407,11 @@ def verify_provenance(cmd,repo,summary,files):
     for key,sub in (('srcTree','src'),('examplesTree','examples')):
         need(git_text(cmd,repo,'rev-parse',commit+':cineforge/'+sub)==src[key],'Árbol medido distinto del commit oficial.')
     runner=cmd.git(repo,'show',commit+':cineforge/scripts/cinebench.py').stdout
-    need(hashlib.sha256(runner).hexdigest()==src['benchmarkScriptSha256'],'El ejecutor medido no coincide con el commit oficial.')
+    need(blob_matches(runner,src['benchmarkScriptSha256']),'El ejecutor medido no coincide con el commit oficial.')
     for name,p in files.items():
         need(name in HTTP_FILES|{'examples/films.js'})
         b=cmd.git(repo,'show',commit+':cineforge/'+name).stdout
-        need(len(b)==p['bytes'] and hashlib.sha256(b).hexdigest()==p['sha256'],'Un archivo HTTP medido difiere del commit oficial.')
+        need(blob_matches(b,p['sha256'],p['bytes']),'Un archivo HTTP medido difiere del commit oficial.')
 
 def verify_existing_branch(cmd,repo,head,path,data):
     hex_value(head,HEX40)
@@ -512,7 +522,7 @@ def main(argv=None):
         folder=a.sync_existing;bench_exit=None
     else:
         need(a.sync_dry_run or '--preflight' not in rest,'Un preflight CPU solo admite --sync-dry-run.')
-        folder=a.out or Path.home()/'CineForge-benchmarks'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        folder=a.out or default_benchmarks_root()/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         bench=subprocess.run([sys.executable,'scripts/cinebench.py',*rest,'--out',str(folder)])
         bench_exit=bench.returncode
         need(bench_exit in (0,2),'El banco no terminó; no se sincroniza.')
