@@ -179,4 +179,21 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(sync.SyncError):sync.publish(s,self.files,self.cmd)
         self.assertEqual(len(self.cmd.prs),0);self.assertEqual(git(self.bare,'for-each-ref','--format=%(refname)','refs/heads/cinebench/results/'),'')
 
+    def test_windows_crlf_checkout_provenance_accepted_and_tamper_rejected(self):
+        crlf_files={}
+        for name in sync.HTTP_FILES:
+            lf=('public fixture '+name+'\n').encode()
+            crlf=lf.replace(b'\n',b'\r\n')
+            crlf_files[name]={'sha256':sha(crlf),'bytes':len(crlf)}
+        runner_crlf=('public fixture scripts/cinebench.py\n').encode().replace(b'\n',b'\r\n')
+        source=dict(self.summary['source'],benchmarkScriptSha256=sha(runner_crlf))
+        crlf_run=self.root/'run_crlf';fixture(crlf_run,source,crlf_files)
+        s,f=sync.build_summary(crlf_run)
+        url=sync.publish(s,f,self.cmd)
+        self.assertTrue(url.startswith(f'https://github.com/{sync.REPO}/pull/'))
+        # Even a single extra byte on top of CRLF must still fail provenance verification.
+        tampered=copy.deepcopy(f);first=next(iter(tampered))
+        tampered[first]['bytes']+=1
+        with self.assertRaises(sync.SyncError):sync.publish(s,tampered,self.cmd)
+
 if __name__=='__main__':unittest.main()

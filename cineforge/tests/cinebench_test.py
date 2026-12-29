@@ -10,7 +10,7 @@ import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from cinebench import detect, stats, summarize, INIT, NODE
+from cinebench import detect, stats, summarize, default_benchmarks_root, INIT, NODE
 from cinebench_report import ranking, write_report
 
 class BenchTest(unittest.TestCase):
@@ -66,6 +66,17 @@ class BenchTest(unittest.TestCase):
         self.assertIn('12 MiB',report)
         self.assertNotIn('Primera comprobación',report)
         self.assertNotIn('Temperatura entre',report)
+
+    def test_default_benchmarks_root(self):
+        import os
+        old=os.environ.pop('CINEBENCH_OUT_DIR',None)
+        try:
+            self.assertEqual(default_benchmarks_root(),ROOT/'benchmarks'/'runs')
+            os.environ['CINEBENCH_OUT_DIR']=str(self.out/'custom-bench')
+            self.assertEqual(default_benchmarks_root(),self.out/'custom-bench')
+        finally:
+            if old is None:os.environ.pop('CINEBENCH_OUT_DIR',None)
+            else:os.environ['CINEBENCH_OUT_DIR']=old
 
     def test_full_preflight(self):
         subprocess.run([sys.executable,'scripts/cinebench.py','--preflight','--suite','full',

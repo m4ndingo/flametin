@@ -10,6 +10,10 @@ from pathlib import Path
 
 SHA = '8cf0f57c921bd17804f2a8b4b8b4e9c007756a22'
 NODE=os.environ.get('CINEBENCH_NODE','node')
+CINEFORGE_ROOT=Path(__file__).resolve().parents[1]
+def default_benchmarks_root():
+    override=os.environ.get('CINEBENCH_OUT_DIR','').strip()
+    return Path(override).expanduser() if override else CINEFORGE_ROOT/'benchmarks'/'runs'
 # Git trees of the PR #7 merge. Remain comparable across documentation and runner commits.
 BASE_TREES={'src':'ddba97def774d4db4748459a29bd0fdee0e6bae9','examples':'cff76c963dbf00403a63336feb67e45fa94590d1'}
 MODULES = ['extended-lighting-regression.js','c64-light-bloom-combined.js','c65-finite-dry-chart.js']
@@ -167,7 +171,7 @@ def parse():
     p.add_argument('--warmup',type=int,default=1)
     p.add_argument('--motion',type=int,default=5,help='Poses TRANSFER desde 0.30 s a 25 fps, 0 desactiva')
     p.add_argument('--only',nargs='+',help='IDs exactos de las cartas, opcionalmente transfer')
-    p.add_argument('--out',type=Path,help='Carpeta nueva, por defecto en ~/CineForge-benchmarks')
+    p.add_argument('--out',type=Path,help='Carpeta nueva, por defecto en cineforge/benchmarks/runs (o CINEBENCH_OUT_DIR)')
     p.add_argument('--channel',default='auto',choices=['auto','chrome','msedge','chromium'])
     p.add_argument('--timeout',type=int,default=240,help='Segundos por inicialización o fotograma')
     p.add_argument('--allow-software',action='store_true',help='Incluir adaptadores software o indeterminados en diagnóstico separado')
@@ -447,7 +451,7 @@ def visual(a,out,log,rows,summary,errors):
 def main():
     a=parse()
     if not Path('src/webgpu-renderer.js').is_file():sys.exit('Ejecuta desde flametin/cineforge/')
-    out=(a.out or Path.home()/'CineForge-benchmarks'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')).resolve()
+    out=(a.out or default_benchmarks_root()/datetime.now().strftime('%Y%m%d-%H%M%S-%f')).resolve()
     out.mkdir(parents=True,exist_ok=False)
     print(out,flush=True)
     rows,errors=[],[]
