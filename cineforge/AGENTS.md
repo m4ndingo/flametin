@@ -8,7 +8,7 @@ Excepciones explícitas: RectLight R-only se registra **sin `--preview`**, abre 
 
 En escenas de agua, aplica además de forma automática el apartado Fluid and water scenes de la skill y consulta `docs/fluid-api.md`. Usa datos físicos y pruebas P/R a iguales instantes; deja claros los mecanismos aproximados, no implementados o no verificados. No se le exige al usuario enumerar los efectos de agua.
 
-Usa ModelKit desde `src/engine.js` cuando proceda; `docs/modelkit.md` describe su dominio convexo. Devuelve en cada invocación un informe local `feedback/<id>.json` con el modelo confirmado (o null), esfuerzo, tiempos, límites detectados del motor/host/flujo y evidencia revisable, según la skill. No publicar los informes o pruebas automáticamente.
+Usa ModelKit desde `src/engine.js` cuando proceda; `docs/modelkit.md` distingue su bisel/extrusión convexos de `extrudeSimpleProfile` para prismas simples sin bisel ni agujeros. Devuelve en cada invocación un informe local `feedback/<id>.json` con el modelo confirmado (o null), esfuerzo, tiempos, límites detectados del motor/host/flujo y evidencia revisable, según la skill. No publicar los informes o pruebas automáticamente.
 
 ## Diagnóstico local de GPU
 

@@ -326,3 +326,166 @@ export function grillePanelAudit({width=1,height=.55,depth=.04,slats=5,frameWidt
 }
 export function grillePanel(opts={}){return grillePanelAudit(opts).panel;}
 
+
+// Sign-only orientation filter. A zero return means UNCERTAIN, never a
+// certified zero. See the accompanying C61 proof for the roundoff bound.
+// A conservative exponent range excludes subnormal differences/products,
+// overflow, and an underflowing determinant error bound.
+const filterOrientLo=2**-450,filterOrientHi=2**450,filterOrientErr=16*Number.EPSILON;
+function filterOrient(a,b,c){
+ const rx=b[0]-a[0],ry=b[1]-a[1],sx=c[0]-a[0],sy=c[1]-a[1];
+ const ax=Math.abs(rx),ay=Math.abs(ry),bx=Math.abs(sx),by=Math.abs(sy);
+ if(!(ax===0||ax>=filterOrientLo&&ax<=filterOrientHi)||
+    !(ay===0||ay>=filterOrientLo&&ay<=filterOrientHi)||
+    !(bx===0||bx>=filterOrientLo&&bx<=filterOrientHi)||
+    !(by===0||by>=filterOrientLo&&by<=filterOrientHi))return 0;
+ const p=rx*sy,q=ry*sx,d=p-q,E=(Math.abs(p)+Math.abs(q))*filterOrientErr;
+ return d>E?1:d< -E?-1:0;
+}
+
+/** Strict, opt-in extrusion of a single simple CCW XY contour.
+ * No holes, self-touch, collinear adjacent corners, edge rounding or
+ * Boolean operations. Preserve extrudeProfile (convex beveled) separately.
+ * Predicate signs use a certified floating filter with exact integer fallback;
+ * area coverage uses exact integers for represented Float32 coordinates.
+ * the only triangulation is deterministic ear clipping, without epsilon ties.
+ * Very small/ill-conditioned features fail closed before returning a mesh. */
+export function extrudeSimpleProfile(contour,depth,opts={}){
+ const failSimple=msg=>{throw new RangeError('Simple profile: '+msg);};
+ if(!opts||Array.isArray(opts)||(Object.getPrototypeOf(opts)!==Object.prototype&&Object.getPrototypeOf(opts)!==null))failSimple('options must be plain data');
+ const allowed={radius:0,width:0,segments:1,angleThreshold:0};
+ for(const k of Reflect.ownKeys(opts)){
+  const d=Object.getOwnPropertyDescriptor(opts,k);
+  if(!Object.hasOwn(allowed,k)||!d||!Object.hasOwn(d,'value')||d.value!==allowed[k])failSimple('only unbeveled straight prism supported');
+ }
+ if(!Array.isArray(contour)||Object.getPrototypeOf(contour)!==Array.prototype||contour.length<3||contour.length>64||!Number.isFinite(depth)||depth<=0)failSimple('requires 3–64 finite CCW points and positive depth');
+ const points=[];
+ for(let i=0;i<contour.length;i++){
+  const item=Object.getOwnPropertyDescriptor(contour,String(i)),p=item?.value;
+  if(!Array.isArray(p)||Object.getPrototypeOf(p)!==Array.prototype||p.length!==2)failSimple('each point must be a finite XY pair');
+  const x=Object.getOwnPropertyDescriptor(p,'0')?.value,y=Object.getOwnPropertyDescriptor(p,'1')?.value;
+  if(!Number.isFinite(x)||!Number.isFinite(y))failSimple('each point must be a finite XY pair');
+  points.push([x,y]);
+ }
+ const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+ const scale=Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
+ if(!(scale>=1e-4&&scale<=1e4)||points.some(p=>Math.max(...p.map(Math.abs))>1e6)||!(depth/scale>=1e-6&&depth/scale<=1e6)||depth>1e4)failSimple('profile/depth outside conservative representable range');
+ const fp=points.map(p=>p.map(x=>Math.fround(x)===0?0:Math.fround(x))), half=Math.fround(depth/2), n=fp.length;
+ if(!Number.isFinite(half)||!(half>0))failSimple('depth not representable at Float32');
+ for(let i=0;i<n;i++)if(Math.hypot(fp[i][0]-points[i][0],fp[i][1]-points[i][1])>scale*1e-6)failSimple('Float32 position quantization exceeds extent tolerance');
+ if(Math.abs(half*2-depth)>depth*1e-6)failSimple('Float32 depth quantization exceeds tolerance');
+ if(new Set(fp.map(p=>p.join(','))).size!==n)failSimple('duplicate Float32 vertex');
+ // Write each finite coordinate as m*2^e. Choose a common positive
+ // unit for each axis from its nonzero exponents. The two positive axis
+ // scale factors multiply every determinant by the same positive constant.
+ // No sign, zero test or exact area-sum relation can change.
+ const normalize=bits=>{
+  let ex=Infinity,ey=Infinity;
+  for(const [x,y] of bits){
+   if(x.m!==0n&&x.e<ex)ex=x.e;
+   if(y.m!==0n&&y.e<ey)ey=y.e;
+  }
+  return bits.map(([x,y])=>[
+   x.m===0n?0n:x.m<<BigInt(x.e-ex),
+   y.m===0n?0n:y.m<<BigInt(y.e-ey)]);
+ };
+ const view=new DataView(new ArrayBuffer(4)), exact=x=>{
+  view.setFloat32(0,x,true);const u=view.getUint32(0,true),e=(u>>>23)&255,m=u&0x7fffff;
+  const a=BigInt(e?m|0x800000:m);
+  return {m:u>>>31?-a:a,e:e?e-150:-149};
+ };
+ const q=normalize(fp.map(p=>p.map(exact)));
+ const orient=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ const signed=(xy,numeric,a,b,c)=>{
+  const filtered=filterOrient(numeric[a],numeric[b],numeric[c]);
+  if(filtered!==0)return filtered;
+  const exact=orient(xy[a],xy[b],xy[c]);return exact>0n?1:exact<0n?-1:0;
+ };
+ const within=(a,b,c)=>(a[0]>=b[0]&&a[0]<=c[0]||a[0]>=c[0]&&a[0]<=b[0])&&(a[1]>=b[1]&&a[1]<=c[1]||a[1]>=c[1]&&a[1]<=b[1]);
+ const contact=(xy,numeric,a,b,c,d)=>{
+  const u=signed(xy,numeric,a,b,c),v=signed(xy,numeric,a,b,d),w=signed(xy,numeric,c,d,a),x=signed(xy,numeric,c,d,b);
+  if((u===0&&within(numeric[c],numeric[a],numeric[b]))||(v===0&&within(numeric[d],numeric[a],numeric[b]))||(w===0&&within(numeric[a],numeric[c],numeric[d]))||(x===0&&within(numeric[b],numeric[c],numeric[d])))return true;
+  return u!==0&&v!==0&&w!==0&&x!==0&&(u>0)!==(v>0)&&(w>0)!==(x>0);
+ };
+ // Reject invalid authored contours too, even if quantization happens
+ // to repair a crossing; exact f64 integers need only a common exponent.
+ const areaAndValidate=(xy,numeric)=>{
+  // The direct comparisons of the original floating-point inputs are
+  // exact order tests. Strictly disjoint boxes cannot have contact;
+  // touching/overlapping boxes always use the full exact predicate.
+  const boxes=numeric.map((a,i)=>{
+   const b=numeric[(i+1)%n];
+   return [Math.min(a[0],b[0]),Math.max(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[1],b[1])];
+  });
+  let a2=0n;
+  for(let i=0;i<n;i++){
+   const j=(i+1)%n,k=(i+2)%n,a=xy[i],b=xy[j];
+   if(signed(xy,numeric,i,j,k)===0)failSimple('collinear adjacent corners');
+   a2+=a[0]*b[1]-a[1]*b[0];
+   const box=boxes[i];
+   for(let l=i+1;l<n;l++){
+    const m=(l+1)%n;if(l===j||m===i)continue;
+    const other=boxes[l];
+    if(box[1]<other[0]||other[1]<box[0]||box[3]<other[2]||other[3]<box[2])continue;
+    if(contact(xy,numeric,i,j,l,m))failSimple('self-intersection or self-touch');
+   }
+  }
+  if(a2<=0n)failSimple('contour must be CCW with positive area');
+  return a2;
+ };
+ if(points.some((p,i)=>p.some((x,j)=>x!==fp[i][j]))){
+  const dv=new DataView(new ArrayBuffer(8)),asBits=x=>{
+   dv.setFloat64(0,x,true);const u=dv.getBigUint64(0,true),exp=Number((u>>52n)&0x7ffn),m=u&0xfffffffffffffn;
+   const a=exp?m|0x10000000000000n:m;return {m:u>>63n?-a:a,e:exp?exp-1075:-1074};
+  },bits=points.map(p=>p.map(asBits));
+  areaAndValidate(normalize(bits),points);
+ }
+ for(let i=0;i<n;i++){const j=(i+1)%n;if(Math.hypot(fp[i][0]-fp[j][0],fp[i][1]-fp[j][1])<scale*1e-6)failSimple('too short edge');}
+ const area2=areaAndValidate(q,fp);
+ const remaining=Array.from({length:n},(_,i)=>i),cap=[];
+ for(;remaining.length>3;){
+  let found=false;
+  for(let t=0;t<remaining.length;t++){
+   const a=remaining[(t+remaining.length-1)%remaining.length],b=remaining[t],c=remaining[(t+1)%remaining.length];
+   if(signed(q,fp,a,b,c)<=0)continue;
+   // Closed containment keeps diagonals from passing through another vertex.
+   const A=fp[a],B=fp[b],C=fp[c];
+   const loX=Math.min(A[0],B[0],C[0]),hiX=Math.max(A[0],B[0],C[0]);
+   const loY=Math.min(A[1],B[1],C[1]),hiY=Math.max(A[1],B[1],C[1]);
+   let blocked=false;
+   for(const p of remaining){
+    if(p===a||p===b||p===c)continue;
+    const P=fp[p];
+    // Points strictly beyond the closed ear box cannot be contained.
+    // Box-boundary points remain eligible for all exact closed tests.
+    if(P[0]<loX||P[0]>hiX||P[1]<loY||P[1]>hiY)continue;
+    if(signed(q,fp,a,b,p)>=0&&signed(q,fp,b,c,p)>=0&&signed(q,fp,c,a,p)>=0){blocked=true;break;}
+   }
+   if(blocked)continue;
+   cap.push([a,b,c]);remaining.splice(t,1);found=true;break;
+  }
+  if(!found)failSimple('no valid ear (ill-conditioned or unsupported contour)');
+ }
+ cap.push(remaining.slice());
+ let sum=0n;
+ for(const [a,b,c] of cap){
+  const area=orient(q[a],q[b],q[c]);
+  const [A,B,C]=[fp[a],fp[b],fp[c]];
+  const floatArea=(B[0]-A[0])*(C[1]-A[1])-(B[1]-A[1])*(C[0]-A[0]);
+  if(area<=0n||!(floatArea>scale*scale*1e-8))failSimple('ill-conditioned cap triangle');
+  sum+=area;
+ }
+ if(sum!==area2||cap.length!==n-2)failSimple('cap coverage check failed');
+ const positions=[],indices=[],normals=[],push=(p,nn)=>{const i=positions.length/3;positions.push(...p);normals.push(...nn);return i;};
+ for(let side of [1,-1]){
+  const off=positions.length/3;
+  for(const [x,y] of fp)push([x,y,side*half],[0,0,side]);
+  for(const [a,b,c] of cap)indices.push(off+a,off+(side>0?b:c),off+(side>0?c:b));
+ }
+ for(let i=0;i<n;i++){
+  const j=(i+1)%n,[x,y]=fp[i],[X,Y]=fp[j],normal=unit([Y-y,x-X,0]),start=positions.length/3;
+  for(const p of [[x,y,-half],[X,Y,-half],[X,Y,half],[x,y,half]])push(p,normal);
+  indices.push(start,start+1,start+2,start,start+2,start+3);
+ }
+ return mesh(positions,indices,normals);
+}

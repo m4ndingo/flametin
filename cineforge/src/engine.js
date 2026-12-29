@@ -2,7 +2,7 @@ import * as geometry from './geometry.js';
 import {validateRectAreaLights} from './rect-light-route.js';
 export {spotLightAt} from './spot-light-at.js';
 export {geometry};
-export {bevelMesh,bevelMeshAudit,extrudeProfile,grillePanel,grillePanelAudit} from './modeling.js';
+export {bevelMesh,bevelMeshAudit,extrudeProfile,extrudeSimpleProfile,grillePanel,grillePanelAudit} from './modeling.js';
 export {appendLeaf,leafMesh,appendFernFrond} from './organic-geometry.js';
 export {iceCaveShell,iceStalactite} from './ice-geometry.js';
 export {sculptNoise3,createMultiscaleField,scatterSculptFeatures,sculptMesh,implicitSurface} from './multiscale-geometry.js';
