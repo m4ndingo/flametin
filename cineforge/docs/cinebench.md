@@ -101,3 +101,30 @@ python scripts/sequence_review.py --candidate corto.webm --candidate-start 0 --t
 ```
 
 El análisis de vídeo requiere FFmpeg y ffprobe. Verifica reproducción, cortes, grano, detalle y artefactos de compresión sobre el archivo entregado. Esta orden no exporta las rutas experimentales.
+
+
+## Sincronización opt-in con GitHub
+
+La ejecución habitual `npm run bench:gpu` **sigue siendo local**. Si quieres que otro agente pueda revisar las mediciones mediante GitHub, ejecuta desde `cineforge/`:
+
+```bash
+# Ejecutar el mismo banco y crear un PR borrador con el resumen saneado
+npm run bench:gpu:sync
+# Se conservan las opciones de la medición
+npm run bench:gpu:sync -- --suite smoke --size 320x180 --spp 2 --repeat 2 --motion 0
+# Sin volver a medir: carpeta de una ejecución finalizada (también en Windows)
+npm run bench:gpu:sync -- --sync-existing "C:/Users/tu_usuario/CineForge-benchmarks/20261229-100000-000000"
+# Revisar el resumen local sin acceso remoto ni publicar
+npm run bench:gpu:sync -- --sync-existing "RUTA_DE_EJECUCIÓN" --sync-dry-run
+# Diagnóstico CPU del propio contrato de salida, nunca crea PR
+npm run bench:gpu:sync -- --preflight --suite full --sync-dry-run
+npm run test:bench:sync
+```
+
+Necesitas Git y GitHub CLI (`gh`) instalados, con acceso autenticado en `github.com` y permiso para crear ramas/PR en `m4ndingo/flametin`. Si falta autorización, inicia sesión con `gh auth login` en tu equipo (no pegues claves ni tokens al agente). El sincronizador no modifica la configuración global de Git ni ejecuta `gh auth setup-git`. Utiliza una copia temporal separada del checkout y el helper de credenciales de `gh` únicamente para sus operaciones Git. No hay servicio de pago adicional. Puede necesitar red para comprobar el historial y crear el borrador.
+
+**Lo único que se comparte** es un JSON numérico de esquema `cinebench-result` v1 en `cineforge/benchmarks/results/<commit>/<digest>.json`. Se comprueba que el commit medido pertenece a la rama autorizada y que los árboles de motor/ejemplos, el ejecutor y los archivos preflight HTTP son los del commit exacto. No se admiten mediciones de código rastreado modificado ni commits privados/locales. La resolución, muestras, casos fijos, conteos, cuantiles p50/p95/máximo de tiempos y memoria, y deltas visuales numéricos se extraen de las series completas. Los campos de hardware se limitan a una clase heurística y familia de proveedor; un ordinal de grupo vale solo dentro de ese resumen y no identifica una máquina entre ejecuciones. No se comparten capturas, manifest originales, raw, CSV, rutas, URL local, fecha de ejecución, nombre de equipo, versión del navegador/controlador, números de serie, datos de cuenta, texto de error ni otros campos libres. Los resultados parciales con series completas se etiquetan como tales y conservan la salida 2; no se publican preflight, ejecuciones vivas, truncadas, incoherentes ni resúmenes vacíos. Los datos se validan y acotan antes de cualquier operación remota. Una vista previa `--sync-dry-run` solo valida archivos locales: no acredita la ascendencia remota ni la GPU.
+
+La rama de resultado tiene prefijo `cinebench/results/` e identidad calculada exclusivamente a partir del resumen saneado, con título de PR `CineBench result:`. Su destino es siempre `release/cineforge-0.5.82-local`, nunca `main`. La publicación crea solo una rama nueva (sin sobrescribir ni forzar una existente) y un **PR borrador**. Repetir `--sync-existing` sobre la misma ejecución saneada reutiliza el PR/archivo si ya existe y coincide exactamente; si una rama o PR existente contiene otros cambios, se detiene. No reabre PR cerrados ni fusiona automáticamente. Si la conexión se corta entre subir la rama y abrir el PR, reintenta la misma carpeta. El enlace confirmado se muestra al final. No publiques los PNG ni otros archivos del banco manualmente como parte de esta ruta.
+
+El benchmark sigue midiendo tiempos de pared; la identificación de hardware no equivale a certificar GPU física (`gpuCertified:false`). La comparación P/R puede incluir dispositivos diferentes y no demuestra por sí sola un defecto. La etiqueta de referencia histórica de PR 7 conserva su significado; una versión posterior puede medirse normalmente aunque `referenceEngine:false`. No extrapoles el coste al corto ni mezcles mediciones de adaptadores/poses/tamaños distintos. La revisión y la fusión son pasos separados.
