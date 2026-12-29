@@ -6,18 +6,22 @@ Portada: reconstrucción V2 procedural de Flametín, proporciones y silueta ajus
 
 Motor de cine procedural para agentes de código. Convierte una descripción en una escena 3D editable: el agente escribe geometría matemática, materiales, iluminación, cámara y animación sobre una API común. El motor lo renderiza en WebGL2 o WebGPU en tu dispositivo. No requiere modelos 3D descargados, difusión como resultado ni una API de pago para ejecutar los ejemplos.
 
+## Medir mi GPU
+
+Desde esta carpeta ejecuta `npm run bench:gpu` o pídele a Codex que lo ejecute y analice el informe. El [banco local](docs/cinebench.md) prepara sus dependencias, abre el navegador y escribe `diagnostico.md` y los datos en `~/CineForge-benchmarks/`. Requiere Node 24, Python 3.10+ con venv y pip, y una sesión gráfica. La primera ejecución puede descargar dependencias y Chromium. Para validar solo las escenas y el servidor usa `npm run bench:gpu -- --preflight`.
+
 ## Probarlo con un agente
 
-1. Clona la rama explícita y abre **`flametin/cineforge/`** como carpeta de trabajo de tu agente de código. Mientras el PR #7 siga pendiente, usa:
+1. Clona la rama explícita y abre **`flametin/cineforge/`** como carpeta de trabajo de tu agente de código.
 
    ```bash
-   git clone --branch fix/pr5-compatibility --single-branch https://github.com/m4ndingo/flametin.git
+   git clone --branch release/cineforge-0.5.82-local --single-branch https://github.com/m4ndingo/flametin.git
    cd flametin/cineforge
    git branch --show-current
    git rev-parse HEAD
    ```
 
-   Solo después de que el PR #7 se fusione en `release/cineforge-0.5.82-local`, clona esa rama con el mismo comando sustituyendo el nombre de rama. `main` no es el destino de este PR. El identificador de paquete y visor es `0.5.82-core.1`; registra el commit exacto al probar la skill y no lo confundas con la versión privada de laboratorio.
+   Registra el commit exacto. El identificador de paquete y visor sigue siendo `0.5.82-core.1`.
 2. Ten instalados Node.js, Python 3 y un navegador moderno con WebGL2; para el render físico en tu propia GPU se necesita también WebGPU. Las rutas ordinarias no requieren instalar dependencias npm externas. Las pruebas de esta revisión se ejecutan con Node 24; otras versiones no están certificadas aquí.
 3. Describe lo que quieres ver. Por ejemplo:
 
