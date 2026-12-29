@@ -9,3 +9,7 @@ Excepciones explícitas: RectLight R-only se registra **sin `--preview`**, abre 
 En escenas de agua, aplica además de forma automática el apartado Fluid and water scenes de la skill y consulta `docs/fluid-api.md`. Usa datos físicos y pruebas P/R a iguales instantes; deja claros los mecanismos aproximados, no implementados o no verificados. No se le exige al usuario enumerar los efectos de agua.
 
 Usa ModelKit desde `src/engine.js` cuando proceda; `docs/modelkit.md` describe su dominio convexo. Devuelve en cada invocación un informe local `feedback/<id>.json` con el modelo confirmado (o null), esfuerzo, tiempos, límites detectados del motor/host/flujo y evidencia revisable, según la skill. No publicar los informes o pruebas automáticamente.
+
+## Diagnóstico local de GPU
+
+Cuando el usuario pida medir su GPU o analizar los cuellos de botella de CineForge, ejecuta `npm run bench:gpu` desde `cineforge/` en su equipo con sesión gráfica. Consulta `docs/cinebench.md`. Lee el `diagnostico.md`, manifiesto, errores, resumen CSV y controles visuales de la carpeta recién indicada. Presenta hasta cinco prioridades respaldadas por datos del mismo adaptador, ruta, tamaño, pose y spp. Distingue CPU, GPU, esperas, captura y escritura. Contrasta los PNG de los controles relevantes. Separa software y adaptadores desconocidos. Si falta un motor o hay errores, indica qué queda sin verificar. No extrapoles al corto ni publiques los informes. Para comprobaciones sin dispositivo usa `npm run bench:gpu -- --preflight`.

@@ -6,15 +6,15 @@
 
 Un motor 3D diseñado para agentes que crean escenas y cortos por código. La skill se ocupa del proceso técnico: usa el motor existente, inicia automáticamente el servidor local si hace falta, genera geometría procedural, revisa el resultado y conserva el código editable. Tú solo describes lo que quieres ver. Si entregas una referencia para reproducirla, la fidelidad de proporciones, silueta, rasgos, pose y color precede a la estética.
 
-Para probar el motor actualizado y la skill, **elige la rama explícitamente** y abre `cineforge/` con un agente de código. Mientras el PR #7 esté pendiente de fusionar, su rama de prueba es:
+Para probar la versión integrada del motor y la skill, elige la rama de release y abre `cineforge/` con tu agente.
 
 ```bash
-git clone --branch fix/pr5-compatibility --single-branch https://github.com/m4ndingo/flametin.git
+git clone --branch release/cineforge-0.5.82-local --single-branch https://github.com/m4ndingo/flametin.git
 cd flametin/cineforge
 git rev-parse --short HEAD
 ```
 
-Una vez fusionado el PR #7 en la rama de release, usa en su lugar `git clone --branch release/cineforge-0.5.82-local --single-branch https://github.com/m4ndingo/flametin.git`. Comprueba la rama y el commit con `git branch --show-current` y `git rev-parse HEAD`. No asumas que la rama predeterminada `main` contiene esta versión. El identificador de paquete/interfaz sigue siendo `0.5.82-core.1`; el commit identifica la revisión concreta.
+Para [medir la GPU y analizar los cuellos de botella](cineforge/docs/cinebench.md) ejecuta `npm run bench:gpu` desde esa carpeta. Los resultados se guardan en local. El identificador de paquete sigue siendo `0.5.82-core.1`, por lo que conviene registrar el commit.
 
 Dile al agente, por ejemplo:
 
