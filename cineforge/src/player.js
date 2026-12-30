@@ -3,6 +3,7 @@ import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.j
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightPreview,RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
 const ordinaryPreviewFrame=(film,frame)=>denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(frame,'Film preview'))),film);
 import { Renderer } from './renderer.js';
+import {awaitProgramJob} from './webgl-program-async.js';
 import {vec3Add,vec3Sub,vec3Scale,vec3Cross,vec3Normalize} from './math.js';
 import {releasePageUrl} from './release.js';
 import { attachABWipe } from './ab-wipe.js';
@@ -603,9 +604,64 @@ function setTime(t) {
   const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:completedRender(ok);
 }
 let selectionEpoch=0,previewLoad=null,pendingSelection=null;
-// A cancelled or failed startup can leave work/errors in the corresponding
-// graphics context after its JS resources have been released. Never reuse that
-// context for a new startup. Healthy switches keep their existing canvas.
+// UI selection lifetime and native compiler lifetime are deliberately separate.
+// A canceled KHR job can still occupy the driver after deleting its JS objects.
+// Until its already-started links actually settle, do not probe/create another
+// context or submit a second startup. This guard is scoped to this viewer/tab.
+let startupCompiler=null;
+async function waitForStartupCompiler(signal,stage){
+  const previous=startupCompiler;
+  if(!previous)return;
+  stage('Esperando que termine la compilación gráfica anterior. Puedes cancelar esta espera.');
+  await awaitProgramJob(previous.settled,signal);
+  if(previous.blocked)throw Error('No se pudo confirmar el fin de la compilación gráfica anterior. Cierra y vuelve a abrir esta pestaña antes de reintentar.');
+}
+async function compilePreview(load,target,frame,onStatus){
+  const owner=new AbortController(),abandonSignal=owner.signal;
+  const record={owner,blocked:false,settled:null};load.compiler=record;startupCompiler=record;
+  let deadlineReject;
+  const deadline=new Promise((_,reject)=>{deadlineReject=reject;});
+  const options={abandonSignal,maxWaitMs:240000,onStatus:event=>{
+    if(event?.state==='deadline'){
+      owner.abort();deadlineReject(Error(event.message));return;
+    }
+    onStatus(event);
+  }};
+  let candidate=null;
+  const nativeJob=(async()=>{
+    try{
+      candidate=typeof Renderer.createAsync==='function'?await Renderer.createAsync(target,options):new Renderer(target);
+      if(abandonSignal.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+      viewport.classList.toggle('offline-mode',false);const {w,h}=framebufferDimensions();
+      if(typeof candidate.prepareFrameAsync==='function')await candidate.prepareFrameAsync(frame,{aspect:w/h,quality:effectiveQuality,...options});
+      if(abandonSignal.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+      return candidate;
+    }catch(error){
+      if(error?.nativeCompilationUncertain)record.blocked=true;
+      try{candidate?.dispose();}catch{}candidate=null;throw error;
+    }
+  })();
+  // Settlement, including all sibling optional groups and their cleanup, not
+  // merely the cancellation of the UI waiter, releases the startup guard.
+  record.settled=nativeJob.then(()=>{},()=>{}).then(()=>{
+    if(startupCompiler===record&&!record.blocked)startupCompiler=null;
+  });
+  try{
+    const result=await awaitProgramJob(Promise.race([nativeJob,deadline]),load.controller.signal);
+    if(abandonSignal.aborted||load.controller.signal.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+    return result;
+  }catch(error){
+    owner.abort();
+    // If native success raced UI cancellation, the job may already have
+    // returned a renderer; make sure an abandoned request never owns it.
+    nativeJob.then(r=>{try{r?.dispose();}catch{}},()=>{});
+    throw error;
+  }
+}
+
+// A cancelled or failed startup can leave errors in its graphics context.
+// Never reuse that context for a new startup; also wait for native work above.
+// Healthy switches keep their existing canvas.
 const taintedPreviewCanvases=new WeakSet();
 const taintPreviewLoad=load=>{if(load?.canvas)taintedPreviewCanvases.add(load.canvas);};
 function canvasForPreviewLoad(load){
@@ -620,7 +676,7 @@ function canvasForPreviewLoad(load){
 const yieldStartup=()=>new Promise(resolve=>setTimeout(resolve,0));
 function abortPreviewLoad(){
   ++selectionEpoch;
-  if(previewLoad){taintPreviewLoad(previewLoad);previewLoad.controller.abort();previewLoad=null;}
+  if(previewLoad){taintPreviewLoad(previewLoad);previewLoad.compiler?.owner.abort();previewLoad.controller.abort();previewLoad=null;}
   disposeFramePreparation();
 }
 function selectionParams(id,t=0){
@@ -646,8 +702,8 @@ function showPending(query,descriptor,{keepResolution=false}={}){
   $('proof-panel').hidden=true;$('watch-render').hidden=true;$('watch-physical').hidden=true;$('watch-physical-fixed').hidden=true;
   for(const [panel,button,video] of [['recorded-film','watch-render','rendered-video'],['physical-film','watch-physical','physical-video'],['physical-fixed-film','watch-physical-fixed','physical-fixed-video']]){$(panel).hidden=true;$(button).setAttribute('aria-expanded','false');$(video).pause();}
   $('offline-preview').hidden=true;$('offline-label').hidden=true;$('open-still').hidden=true;$('static-title').textContent='Vista 3D sin cargar';
-  $('static-details').textContent='La escena y los programas gráficos se prepararán al pulsar Cargar vista 3D. Puedes elegir otro proyecto, calidad o tiempo antes.';
-  $('engine-status').textContent='VISTA 3D · SIN CARGAR';$('stats').textContent='Sin cálculo de geometría ni WebGL2';
+  $('static-details').textContent=startupCompiler?'La compilación anterior puede seguir activa en el controlador. Si reintentas, esperaremos a que termine antes de crear otra vista.':'La escena y los programas gráficos se prepararán al pulsar Cargar vista 3D. Puedes elegir otro proyecto, calidad o tiempo antes.';
+  $('engine-status').textContent='VISTA 3D · SIN CARGAR';$('stats').textContent=startupCompiler?'Sin nueva vista · compilación anterior pendiente':'Sin cálculo de geometría ni WebGL2';
   if(rectLightAdvertised(film)){showRectUnavailable();refreshStudyStrip();}
   else{syncModeControls();updateLabels();refreshStudyStrip();refreshLocalRender();error(descriptor.warning||'');}
   startupMark('shell-ready');if(!startupInitialShell){startupInitialShell=true;startupMeasure('entry-to-shell','entry','shell-ready');}else startupMeasure('switch-to-shell','shell-start','shell-ready');
@@ -684,6 +740,7 @@ async function loadPreview(){
   let candidate=null,selected=null,raw=null,frame=null;
   try{
     await yieldStartup();if(!active())return false;
+    await waitForStartupCompiler(signal,stage);if(!active())return false;
     // Keep explicit module discovery, runtime JS registrations, and export
     // compatibility on their original route. All ordinary known catalogue
     // scenes, including built-ins, prepare in a dedicated module worker.
@@ -747,19 +804,17 @@ async function loadPreview(){
     stage('Preparando programas gráficos WebGL2…');
     await yieldStartup();if(!active())return false;
     // For this explicitly requested interactive startup, retain the same
-    // pending KHR job through a visible slow warning (60 s) and a bounded
-    // 240 s hard limit. Cancel remains available; no automatic retry.
+    // pending KHR job through a visible slow warning (60 s) and a 240 s
+    // UI deadline. Already submitted native work may still need draining.
     const onStatus=event=>{
       if(event?.parallel&&event.state==='compiling'&&event.completed<event.total&&event.elapsedMs>=60000){
         stage('Compilación gráfica lenta ('+Math.floor(event.elapsedMs/1000)+' s; límite 240 s por grupo). Sigue activa; puedes cancelar.');return;
       }
       stage(event?.message||'Preparando programas gráficos WebGL2…');
     };
-    const target=canvasForPreviewLoad(load),compileOptions={signal,onStatus,maxWaitMs:240000};
-    candidate=typeof Renderer.createAsync==='function'?await Renderer.createAsync(target,compileOptions):new Renderer(target);
-    if(!active()){try{candidate?.dispose();}catch{}return false;}
-    viewport.classList.toggle('offline-mode',false);const {w,h}=framebufferDimensions();
-    if(typeof candidate.prepareFrameAsync==='function')await candidate.prepareFrameAsync(frame,{aspect:w/h,quality:effectiveQuality,...compileOptions});
+    await waitForStartupCompiler(signal,stage);if(!active())return false;
+    const target=canvasForPreviewLoad(load);
+    candidate=await compilePreview(load,target,frame,onStatus);
     if(!active()){try{candidate?.dispose();}catch{}return false;}
     renderer=candidate;candidate=null;state.ready=true;state.mode='live';state.liveFailure=null;$('parameter-panel').hidden=!parameterPanel;
     $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';error('');syncModeControls();
@@ -935,7 +990,11 @@ listen('wheel', e=>{
 listen('contextmenu',e=>{if(!exportMode&&state.ready&&state.mode==='live')e.preventDefault();});
 listen('dblclick', resetCamera);
 listen('webglcontextlost', e=>{
-  e.preventDefault();contextLost=true;pause();
+  e.preventDefault();
+  // Loss of the old, tainted context while a new selection waits on its
+  // compiler is not loss of the new selection (which has no canvas yet).
+  if(!exportMode&&previewLoad&&!previewLoad.canvas&&startupCompiler&&taintedPreviewCanvases.has(target))return;
+  contextLost=true;pause();
   if(!exportMode&&previewLoad)abortPreviewLoad();else disposeFramePreparation({retainTelemetry:true});
   state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill();
 });
@@ -943,7 +1002,7 @@ listen('webglcontextrestored',()=>{
   contextLost=false;++imageRequest;
   if(exportMode){makeRenderer();syncModeControls();render();}
   else if(state.mode==='fallback'){
-    if(taintedPreviewCanvases.has(target)){error('Contexto recuperado. Pulsa Reintentar vista 3D para crear una vista nueva.');return;}
+    if(taintedPreviewCanvases.has(target)){error(startupCompiler?'Contexto recuperado, pero la compilación anterior aún no está confirmada. Si sigue pendiente o no se puede comprobar, cierra y vuelve a abrir esta pestaña.':'Contexto recuperado. Pulsa Reintentar vista 3D para crear una vista nueva.');return;}
     loadPreview();
   }
 });

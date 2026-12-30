@@ -71,3 +71,43 @@ test('completed program group fails closed on a queued GL query error before ins
  assert.equal(m.programs.length,3);assert.equal(m.deleted.filter(e=>e[0]==='program').length,3);assert.equal(m.deleted.filter(e=>e[0]==='shader').length,6);
  assert.ok(!m.events.some(e=>['drawArrays','drawElements','bufferData','texImage2D'].includes(e[0])));assert.equal(checks,3);
 });
+
+test('startup owner abandons halfway through submission, closes just the started link and waits for KHR completion',async()=>{
+ const m=fakeGL({completeAfter:4}),owner=new AbortController();let sawPartial=false;
+ const job=makeProgramsAsync(m.g,specs,{abandonSignal:owner.signal,yieldToMain:async ms=>{
+  await m.yield(ms);if(!sawPartial&&m.shaders.length===1){sawPartial=true;owner.abort();}
+  assert.equal(m.deleted.length,0,'native job must drain before JS cleanup');
+ }});
+ await assert.rejects(job,{name:'AbortError'});
+ assert.ok(sawPartial);assert.equal(m.shaders.length,2);assert.equal(m.programs.length,1);assert.equal(m.programs[0].complete,true);
+ assert.equal(m.deleted.filter(e=>e[0]==='program').length,1);assert.equal(m.deleted.filter(e=>e[0]==='shader').length,2);
+ assert.ok(m.events.some(e=>e[0]==='yield'&&e[1]===50));
+ assert.ok(!m.events.some(e=>e[0]==='programStatus'&&e[2]===m.g.LINK_STATUS));
+});
+test('startup UI deadline is reported once, but native group remains held until every link completes',async()=>{
+ const m=fakeGL({completeAfter:6}),owner=new AbortController();let clock=0;const states=[];
+ const job=makeProgramsAsync(m.g,specs,{abandonSignal:owner.signal,maxWaitMs:200,now:()=>clock,onStatus:e=>{
+  states.push(e.state);if(e.state==='deadline')owner.abort();
+ },yieldToMain:async ms=>{await m.yield(ms);clock+=100;assert.equal(m.deleted.length,0);}});
+ await assert.rejects(job,{name:'AbortError'});assert.equal(states.filter(s=>s==='deadline').length,1);
+ assert.equal(m.programs.length,2);assert.ok(m.programs.every(p=>p.complete));assert.equal(m.deleted.filter(e=>e[0]==='program').length,2);
+ assert.ok(m.events.some(e=>e[0]==='yield'&&e[1]===50));
+});
+test('startup without KHR drains all submitted link statuses rather than relying on deletion',async()=>{
+ const m=fakeGL({parallel:false}),owner=new AbortController();
+ await assert.rejects(makeProgramsAsync(m.g,specs,{abandonSignal:owner.signal,yieldToMain:async ms=>{
+  await m.yield(ms);if(m.shaders.length===1)owner.abort();
+ }}),{name:'AbortError'});
+ assert.equal(m.programs.length,1);assert.equal(m.events.filter(e=>e[0]==='programStatus'&&e[2]===m.g.LINK_STATUS).length,1);
+});
+test('startup loss or unexpected native submission error before completion cannot certify quiescence',async()=>{
+ const m=fakeGL({completeAfter:1000}),owner=new AbortController();
+ await assert.rejects(makeProgramsAsync(m.g,specs,{abandonSignal:owner.signal,yieldToMain:async ms=>{
+  if(ms===8)m.lose(true);
+ }}),e=>e.nativeCompilationUncertain===true&&/contexto perdido/.test(e.message));
+ assert.ok(m.programs.some(p=>!p.complete));
+ const n=fakeGL(),init=new AbortController();n.g.createProgram=()=>{throw Error('native allocation failure');};
+ await assert.rejects(makeProgramsAsync(n.g,specs,{abandonSignal:init.signal,yieldToMain:n.yield}),e=>e.nativeCompilationUncertain===true&&/allocation/.test(e.message));
+ const before=fakeGL();before.lose(true);
+ await assert.rejects(makeProgramsAsync(before.g,specs,{abandonSignal:new AbortController().signal,yieldToMain:before.yield}),e=>!e.nativeCompilationUncertain&&/contexto perdido/.test(e.message));
+});
