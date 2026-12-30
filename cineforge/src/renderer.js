@@ -24,6 +24,7 @@ import {RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
 import {finiteDryPreview} from './finite-dry-route.js';
 import {makeProgramsAsync,awaitProgramJob} from './webgl-program-async.js';
 import {GENERIC_OPAQUE_PROFILE,assertGenericOpaqueFrame,genericOpaqueFragment} from './opaque-raster-profile-v1.js';
+import {rasterBeamUniforms,rasterBeamPreviewFrame,rasterBeamUniformBindings,rasterLightBeamShaderSources} from './raster-light-beams.js';
 const genericOpaqueRenderers=new WeakSet();
 
 function assertOrdinaryRasterRectScope(frame,options){
@@ -1516,6 +1517,9 @@ void main(){
 // uniforms on the default preview path. Keep each transformation anchored
 // once so a future renderer edit cannot silently lose part of the optics.
 // Atmosphere lazily compiles an independent color+sky program pair.
+export function rasterLightBeamProgramSources(){
+ return rasterLightBeamShaderSources({VERTEX,FRAGMENT,SKY_VERT,SKY_FRAG,SHADOW_VERT,SHADOW_FRAG});
+}
 export function rasterAtmosphereShaderSources(active=false){
  return physicalAtmosphereRasterSources({VERTEX,FRAGMENT,SKY_VERT,SKY_FRAG,SHADOW_VERT,SHADOW_FRAG},active);
 }
@@ -1719,7 +1723,7 @@ export class Renderer {
   this._waterPresentProgram=null;this._bloomProgramBundle=null;
   this.program=deferPrograms?null:makeProgram(g,VERTEX,FRAGMENT);
   this.depth=deferPrograms?null:makeProgram(g,SHADOW_VERT,SHADOW_FRAG);
-  this.atmospherePrograms=null;this.snellShaders=null;this.clearcoatProgram=null;this.energySubstrateProgram=null;this.extendedLightingProgram=null;this.inspectionReceiver=null;this.inspectionAbove=null;this.inspectionReceiverEpoch=0;
+  this.rasterBeamPrograms=null;this.atmospherePrograms=null;this.snellShaders=null;this.clearcoatProgram=null;this.energySubstrateProgram=null;this.extendedLightingProgram=null;this.inspectionReceiver=null;this.inspectionAbove=null;this.inspectionReceiverEpoch=0;
   this.sky=deferPrograms?null:makeProgram(g,SKY_VERT,SKY_FRAG);
   this.skyVAO=g.createVertexArray();
   this.cache=new WeakMap();this.resources=new Set();this.vertexColorProgram=null;
@@ -1767,7 +1771,7 @@ export class Renderer {
   * deliberately retains direct rendering. No GL calls or allocations here. */
  needsRestrictedPreviewPreparation(frame){
   if(!this._asyncProgramMode)return false;
-  return (!this.atmospherePrograms&&atmosphereFrameEnabled(frame))||
+  return (!this.rasterBeamPrograms&&!!rasterBeamUniforms(frame))||(!this.atmospherePrograms&&atmosphereFrameEnabled(frame))||
     (!this.energySubstrateProgram&&energySubstrateFrameEnabled(frame))||
     (!this.clearcoatProgram&&clearcoatFrameEnabled(frame));
  }
@@ -1781,6 +1785,8 @@ export class Renderer {
   if(this._disposed)throw Error('Renderer WebGL2 liberado');
   const {signal,onStatus,yieldToMain,maxWaitMs,abandonSignal}=options,prep={signal,onStatus,yieldToMain,maxWaitMs,abandonSignal};
   if(signal?.aborted||abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+  const rasterBeam=rasterBeamUniforms(frame,options);
+  if(rasterBeam&&genericOpaqueRenderers.has(this))throw Error("Raster light beams require ordinary P program");
   vertexColorPreviewRoute(frame,options); // complete validation before allocation/wait
   await this._prepareBaseProgramsAsync(prep);
   if(abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
@@ -1797,6 +1803,7 @@ export class Renderer {
   const ext=finiteView?.lights??extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   const jobs=[],group=(key,specs,install)=>jobs.push(this._prepareProgramGroup(key,specs,install,prep));
   let schedulingFailure;try{
+  if(rasterBeam&&!this.rasterBeamPrograms){const src=rasterLightBeamProgramSources();group('raster-light-beams',[{key:'color',label:'haces de luz materiales',vs:src.VERTEX,fs:src.FRAGMENT},{key:'sky',label:'haces de luz cielo',vs:src.SKY_VERT,fs:src.SKY_FRAG}],x=>{this.rasterBeamPrograms=x;});}
   if(ext&&!this.extendedLightingProgram){group('extended',[{key:'color',label:'luces ampliadas',vs:VERTEX,fs:this._extendedLightingFragment()}],x=>{this.extendedLightingProgram=x.color;});}
   if(atmosphereFrameEnabled(frame)&&!this.atmospherePrograms){const src=rasterAtmosphereShaderSources(true);group('atmosphere',[{key:'color',label:'atmósfera materiales',vs:src.VERTEX,fs:src.FRAGMENT},{key:'sky',label:'atmósfera cielo',vs:src.SKY_VERT,fs:src.SKY_FRAG}],x=>{this.atmospherePrograms=x;});}
   if(energySubstrateFrameEnabled(frame)&&!this.energySubstrateProgram){const src=energySubstrateRasterSources(rasterShaderSources(false),true);group('substrate',[{key:'color',label:'sustrato',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.energySubstrateProgram=x.color;});}
@@ -1821,7 +1828,15 @@ export class Renderer {
    if(failures.length)throw (failures.find(r=>r.reason?.nativeCompilationUncertain)||failures[0]).reason;
    if(schedulingFailure)throw schedulingFailure;
   }else await Promise.all(jobs);
-  if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);if(vertexColorPreviewRoute(frame,options))throw Error('Vertex color P: authored route changed during preparation');return this;
+  if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);if(vertexColorPreviewRoute(frame,options))throw Error('Vertex color P: authored route changed during preparation');if(rasterBeamUniforms(frame,options)&&!this.rasterBeamPrograms)throw Error('Raster light beams: authored route changed during preparation');return this;
+ }
+ _ensureRasterBeamPrograms(){
+  if(!this.rasterBeamPrograms){
+   if(this._asyncProgramMode)throw Error("Raster light beams: prepareFrameAsync required before drawing");
+   const src=rasterLightBeamProgramSources(),g=this.gl;let color=null,sky=null;
+   try{color=makeInspectionProgram(g,src.VERTEX,src.FRAGMENT);sky=makeInspectionProgram(g,src.SKY_VERT,src.SKY_FRAG);this.rasterBeamPrograms={color,sky};}
+   catch(error){if(color)g.deleteProgram(color.p);if(sky)g.deleteProgram(sky.p);throw error;}
+  }return this.rasterBeamPrograms;
  }
  _ensureVertexColorProgram(){
   if(!this.vertexColorProgram){
@@ -2378,6 +2393,9 @@ export class Renderer {
  }
  _renderFrame(frame,{quality='auto',mesh=false,aspect,_reflectionPass=null,_transmissionPass=false}={},inspection=null,finitePreview=null,vertexColor=null){
   const start=performance.now(),g=this.gl;
+  const rasterBeam=rasterBeamUniforms(frame,{mesh,_reflectionPass,_transmissionPass,inspectionReceiver:!!inspection,vertexColorExperiment:!!vertexColor});
+  if(rasterBeam&&genericOpaqueRenderers.has(this))throw Error("Raster light beams require ordinary P program");
+  if(rasterBeam)frame=rasterBeamPreviewFrame(frame,rasterBeam);
   finitePreview=finitePreview??finiteDryPreview(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
   const lightsRoute=finitePreview?.lights??extendedLightingRoute(frame,{inspection:!!inspection,reflection:!!_reflectionPass,transmission:!!_transmissionPass});
   const extLighting=lightsRoute!==null;
@@ -2416,12 +2434,14 @@ export class Renderer {
   const snellActive=!!(snellTransmission||transmission?.projection==='planar-snell'),snellShaders=snellActive?this._ensureSnellShaders():null;
   const atmospherePrograms=atmosphere?this._ensureAtmospherePrograms():null;
   if(extLighting&&(atmosphere||substrate||clearcoat||inspection||snellActive))throw Error("Extended lighting exclusive P route");
-  const colorProgram=vertexColor?this._ensureVertexColorProgram():atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
+  const rasterBeamPrograms=rasterBeam?this._ensureRasterBeamPrograms():null;
+  const colorProgram=rasterBeamPrograms?.color??(vertexColor?this._ensureVertexColorProgram():atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program)))),skyProgram=rasterBeamPrograms?.sky??atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
   const firstFrame=this.diagnosticFrame===0,checkDue=firstFrame||start-this.lastGlCheckTime>=2000||this.diagnosticFrame%120===0;
   quality=String(quality).toLowerCase();
   const draft=['draft','borrador','low'].includes(quality),cine=['cine','cinema','high','export'].includes(quality);
   const shadowSize=draft?512:cine?2048:1024;
   this.stats={drawCalls:0,triangles:0,uploadedMeshes:0,cpuMs:0,shadowMap:shadowSize,...(clearcoat?{experimentalClearcoat:true}:{}),...(substrate?{experimentalSubstrateEnergy:true}:{}),...(atmosphere?{experimentalAtmosphere:true}:{}),...(vertexColor?{experimentalVertexColor:true,vertexColorShadedObjects:vertexColor.size,vertexColorUploads:0}:{})};
+  if(rasterBeam)this.stats.rasterLightBeams={count:rasterBeam.count,model:"finite-cone-single-scattering-preview",sourceSideShadows:false};
   this._shadow(shadowSize);
   const objects=frame.objects||[],camera=frame.camera||{},env=frame.environment||{},sun=frame.sun||{};
   const cameraMedium=(_reflectionPass?.underwater||_reflectionPass?.waterline)?_reflectionPass.medium:clearWaterCamera(frame);
@@ -2523,10 +2543,12 @@ export class Renderer {
   this._u(skyProgram,'uVacuum','v4',vacuum.rgba);this._u(skyProgram,'uVacuumSunCos','f',vacuum.cosRadius);this._u(skyProgram,'uHdrOutput','i',hdrPass);
   const clouds=cloudUniforms(env,frame.time);this._u(skyProgram,'uCloudA','v4',clouds.a);this._u(skyProgram,'uCloudB','v4',clouds.b);const tone=toneMapUniforms(env);this._u(skyProgram,'uToneShadows','f',tone.shadows);this._u(skyProgram,'uToneHighlights','f',tone.highlights);this._u(skyProgram,'uSkyMedium','i',cameraMediumMode);this._u(skyProgram,'uSkyWaterNormal','v',cameraMedium?.normal??[0,1,0]);this._u(skyProgram,'uSkyParity','i',env.rasterSkyMode==='physical-approx'?1:0);this._u(skyProgram,'uAmbient','f',ambient);
   if(atmosphere)for(const [name,kind,value] of rasterAtmosphereUniforms(atmosphere,eye))this._u(skyProgram,name,kind,value);
+  for(const [name,kind,value] of rasterBeamUniformBindings(rasterBeam))this._u(skyProgram,name,kind,value);
   g.bindVertexArray(this.skyVAO);g.drawArrays(g.TRIANGLES,0,3);this.stats.drawCalls++;
   g.depthMask(true);g.enable(g.DEPTH_TEST);g.useProgram(colorProgram.p);
   const p=colorProgram;
   if(atmosphere)for(const [name,kind,value] of rasterAtmosphereUniforms(atmosphere,eye))this._u(p,name,kind,value);
+  for(const [name,kind,value] of rasterBeamUniformBindings(rasterBeam))this._u(p,name,kind,value);
   const inspectionUniform=(...args)=>this._u(...args);
   if(above)this.inspectionAbove.bind(inspection,inspectionUniform,{captureOnly});
   else if(inspection)this.inspectionReceiver.bind(inspection,inspectionUniform);
@@ -2714,6 +2736,7 @@ export class Renderer {
  dispose(){
   if(this._disposed)return;this._disposed=true;this._programAbort?.abort();
   const g=this.gl;this._disposeBloom();this._disposeWaterColor();
+  if(this.rasterBeamPrograms){g.deleteProgram(this.rasterBeamPrograms.color.p);g.deleteProgram(this.rasterBeamPrograms.sky.p);this.rasterBeamPrograms=null;}
   for(const p of [this._waterPresentProgram,...Object.values(this._bloomProgramBundle??{})])if(p)g.deleteProgram(p.p);this._waterPresentProgram=null;this._bloomProgramBundle=null;this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])if(p)g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.vertexColorProgram){g.deleteProgram(this.vertexColorProgram.p);this.vertexColorProgram=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
   g.deleteVertexArray(this.skyVAO);if(this.captureFBO)g.deleteFramebuffer(this.captureFBO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.poolOpaqueTexture)g.deleteTexture(this.poolOpaqueTexture);if(this.planarTexture)g.deleteTexture(this.planarTexture);if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);if(this.transmissionTexture)g.deleteTexture(this.transmissionTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);if(this.submergedShadowFBO)g.deleteFramebuffer(this.submergedShadowFBO);if(this.submergedShadowTexture)g.deleteTexture(this.submergedShadowTexture);
  }

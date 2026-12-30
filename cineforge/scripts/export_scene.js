@@ -1,6 +1,7 @@
 import {denyVertexColorOffline} from '../src/vertex-color-entry.js';
 import {createProjectCatalog} from '../src/project-catalog.js';
-import {rasterPointLights} from '../src/renderer.js';
+import {rasterPointLights,rasterLightBeamProgramSources} from '../src/renderer.js';
+import {rasterBeamUniforms,rasterBeamPreviewFrame} from '../src/raster-light-beams.js';
 import {extendedLightingRoute} from '../src/extended-lighting.js';
 import {denyFiniteDryOffline} from '../src/finite-dry-route.js';
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightOffline,RECT_OFFLINE_UNAVAILABLE} from '../src/rect-light-entry.js';
@@ -38,7 +39,7 @@ if(parameters!==null)film=parameterizedFilm(film,importProjectParameters(paramet
 const sub=(a,b)=>a.map((v,i)=>v-b[i]), add=(a,b)=>a.map((v,i)=>v+b[i]),mul=(a,s)=>a.map(v=>v*s);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const norm=a=>mul(a,1/Math.hypot(...a));
-const meshes=[],ids=new Map(),frames=[];
+const meshes=[],ids=new Map(),frames=[];let beamShaders=null;
 function register(mesh){
  if(ids.has(mesh))return ids.get(mesh);
  const i=meshes.length;ids.set(mesh,i);
@@ -49,7 +50,11 @@ function register(mesh){
  return i;
 }
 for(let n=0;n<+count;n++){
- const f=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(+start+n/+fps),'native raster export'))),film);
+ const authoredFrame=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(+start+n/+fps),'native raster export'))),film);
+ // The native P bridge uses precisely the browser's sanitized beam pack and
+ // P-only fallback filtering. Do not remove any authored fallback from R.
+ const rasterBeam=rasterBeamUniforms(authoredFrame),f=rasterBeamPreviewFrame(authoredFrame,rasterBeam);
+ if(rasterBeam&&!beamShaders){const {FRAGMENT,SKY_FRAG}=rasterLightBeamProgramSources();beamShaders={FRAGMENT,SKY_FRAG};}
  if(extendedLightingRoute(f))throw Error('Extended lighting/shaft approximation: legacy native P exporter cannot render this route; use browser WebGL2 preview');
  if(denseBloomRequested(f.environment))throw Error('Active Gaussian bloom: legacy native P exporter is not this route; use browser WebGPU R or approximate WebGL2 preview');
  denyRestrictedExperimentalNative(f,'P');
@@ -67,6 +72,6 @@ for(let n=0;n<+count;n++){
  const lightVP=mat4Multiply(mat4Ortho(-rad,rad,-rad,rad,.1,rad*5),mat4LookAt(lightEye,center,lightUp));
  const refraction=waterRefractionCamera(f,+aspect);
  if(refraction)refraction.cameraMVP=objects.map(o=>Array.from(mat4Multiply(refraction.vp,o.model)));
- frames.push({objects,camera,refraction,reflection:planarReflectionForFrame(f,+aspect),sun:f.sun,shadowRadius:rad,lights:rasterPointLights(f.lights),environment:f.environment,causticUniforms:causticUniforms(f.environment,f.time),cloudUniforms:cloudUniforms(f.environment,f.time),vacuumUniforms:vacuumUniforms(f.environment,f.sun),toneMapUniforms:toneMapUniforms(f.environment),bloomUniforms:bloomUniforms(f.environment),time:f.time,forward,right,up,light,fov,aspect:+aspect,vp:Array.from(vp),lightVP:Array.from(lightVP),cameraMVP:objects.map(o=>Array.from(mat4Multiply(vp,o.model))),shadowMVP:objects.map(o=>Array.from(mat4Multiply(lightVP,o.model)))});
+ frames.push({objects,camera,refraction,reflection:planarReflectionForFrame(f,+aspect),sun:f.sun,shadowRadius:rad,lights:rasterPointLights(f.lights),environment:f.environment,causticUniforms:causticUniforms(f.environment,f.time),cloudUniforms:cloudUniforms(f.environment,f.time),vacuumUniforms:vacuumUniforms(f.environment,f.sun),toneMapUniforms:toneMapUniforms(f.environment),bloomUniforms:bloomUniforms(f.environment),time:f.time,forward,right,up,light,fov,aspect:+aspect,...(rasterBeam?{rasterBeam}:{}),vp:Array.from(vp),lightVP:Array.from(lightVP),cameraMVP:objects.map(o=>Array.from(mat4Multiply(vp,o.model))),shadowMVP:objects.map(o=>Array.from(mat4Multiply(lightVP,o.model)))});
 }
-process.stdout.write(JSON.stringify({id,meshes,frames}));
+process.stdout.write(JSON.stringify({id,meshes,frames,...(beamShaders?{beamShaders}:{})}));

@@ -47,8 +47,24 @@ def uniform(p,n,value,kind='f'):
  elif kind=='v':G('Uniform3f',None,I,F,F,F)(loc,*value)
  elif kind=='v2':G('Uniform2f',None,I,F,F)(loc,*value)
  elif kind=='v4':G('Uniform4f',None,I,F,F,F,F)(loc,*value)
+ elif kind=='v4a':
+  assert len(value)>0 and len(value)%4==0
+  G('Uniform4fv',None,I,I,C.POINTER(F))(loc,len(value)//4,(F*len(value))(*value))
  elif kind=='i':G('Uniform1i',None,I,I)(loc,value)
  else:G('Uniform1f',None,I,F)(loc,value)
+def beam_uniforms(program,frame,active=True):
+ packed=frame.get('rasterBeam')
+ if not packed:return
+ count=packed['count'] if active else 0
+ assert isinstance(count,int) and 0<=count<=4
+ uniform(program,'uBeamCount',count,'i')
+ if not count:return
+ for key,glsl in [('positionInner','uBeamPositionInner[0]'),('directionOuter','uBeamDirectionOuter[0]'),('colorIntensity','uBeamColorIntensity[0]'),('rangeScatter','uBeamRangeScatter[0]')]:
+  values=packed[key]
+  assert len(values)>=count*4 and len(values)%4==0
+  uniform(program,glsl,values[:count*4],'v4a')
+ uniform(program,'uBeamEye',packed['eye'],'v')
+ uniform(program,'uBeamFar',packed['far'])
 def mesh_upload(m):
  vao=gen('VertexArrays');G('BindVertexArray',None,U)(vao)
  for key,attr,typ in [('positions',0,0x8892),('normals',1,0x8892),('indices',None,0x8893)]+([('surfacePhase',2,0x8892)] if 'surfacePhase' in m else [('growth',2,0x8892)] if 'growth' in m else []):
@@ -158,6 +174,7 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2,clip_level=None,
  G('BindFramebuffer',None,U,U)(0x8d40,targets[0][1] if hdr else 0);G('Viewport',None,I,I,I,I)(0,0,width,height);G('Clear',None,U)(0x4100)
  G('Disable',None,U)(0x0b71);G('DepthMask',None,C.c_ubyte)(0)
  G('UseProgram',None,U)(sky)
+ beam_uniforms(sky,frame,clip_level is None and not transmission_pass)
  uniform(sky,'uHdrOutput',int(hdr),'i');uniform(sky,'uVacuum',vacuum['rgba'],'v4');uniform(sky,'uVacuumSunCos',vacuum['cosRadius'])
  for k,v in dict(uForward=frame['forward'],uRight=frame['right'],uUp=frame['up'],uSun=light,uSunColor=suncolor,uSkyTop=top,uHorizon=horizon).items():uniform(sky,k,v,'v')
  import math
@@ -165,6 +182,7 @@ def render(frame,meshes,programs,target,width,height,size,pcf=2,clip_level=None,
  clouds=frame.get('cloudUniforms',{'a':[0,0,0,0],'b':[0,0,0,0]});uniform(sky,'uCloudA',clouds['a'],'v4');uniform(sky,'uCloudB',clouds['b'],'v4');tone=frame.get('toneMapUniforms',{'shadows':0,'highlights':0});uniform(sky,'uToneShadows',tone['shadows']);uniform(sky,'uToneHighlights',tone['highlights']);uniform(sky,'uSkyParity',int(env.get('rasterSkyMode')=='physical-approx'),'i');uniform(sky,'uAmbient',env.get('ambient',.7))
  G('BindVertexArray',None,U)(skyvao);G('DrawArrays',None,U,I,I)(4,0,3)
  G('DepthMask',None,C.c_ubyte)(1);G('Enable',None,U)(0x0b71);G('UseProgram',None,U)(p)
+ beam_uniforms(p,frame,clip_level is None and not transmission_pass)
  caustics=frame.get('causticUniforms',{'params':[0,0,0,0],'region':[0,0,1,1]});uniform(p,'uCausticParams',caustics['params'],'v4');uniform(p,'uCausticRegion',caustics['region'],'v4');uniform(p,'uHdrOutput',int(hdr),'i');uniform(p,'uVacuum',vacuum['rgba'],'v4');uniform(p,'uVP',frame['vp'],'m');uniform(p,'uLightVP',frame['lightVP'],'m');uniform(p,'uCloudA',clouds['a'],'v4');uniform(p,'uCloudB',clouds['b'],'v4');uniform(p,'uToneShadows',tone['shadows']);uniform(p,'uToneHighlights',tone['highlights'])
  for k,v in dict(uEye=eye,uLight=light,uSunColor=suncolor,uFogColor=color(env.get('fogColor'),horizon),uHorizon=horizon,uSkyTop=top,uResolution=[width,height,0]).items():uniform(p,k,v,'v')
  for k,v in dict(uShadowTexel=1/size,uSunIntensity=intensity,uAmbient=env.get('ambient',.7),uFogDensity=0 if vacuum['rgba'][3] else env.get('fogDensity',.014),uExposure=exposure).items():uniform(p,k,v)
@@ -258,12 +276,18 @@ def main():
  init(args.width,args.height)
  src=(root/'src/renderer.js').read_text();s=dict(re.findall(r'const (\w+) = `(#version 300 es.*?)`;',src,re.S))
  programs=(*[program(s[a],s[b]) for a,b in [('VERTEX','FRAGMENT'),('SHADOW_VERT','SHADOW_FRAG'),('SKY_VERT','SKY_FRAG')]],gen('VertexArrays'),*[program(s['SKY_VERT'],s[b]) for b in ('BLOOM_BRIGHT_FRAG','BLOOM_BLUR_FRAG','BLOOM_COMPOSITE_FRAG')])
+ beam_programs=None
+ if data.get('beamShaders'):
+  # Compile exactly the transformed JS shader pair, never a Python GLSL copy.
+  beam_programs=(program(s['VERTEX'],data['beamShaders']['FRAGMENT']),programs[1],program(s['SKY_VERT'],data['beamShaders']['SKY_FRAG']),*programs[3:])
  target=depth_target(args.shadow);meshes=[mesh_upload(m) for m in data['meshes']]
  G('ClearDepthf',None,F)(1);G('ClearColor',None,F,F,F,F)(0,0,0,1);G('DepthFunc',None,U)(0x0203)
  folder=pathlib.Path(args.output);folder.mkdir(parents=True,exist_ok=True)
  start=time.monotonic()
  for i,frame in enumerate(data['frames']):
-  im=render(frame,meshes,programs,target,args.width,args.height,args.shadow,args.pcf)
+  active_programs=beam_programs if frame.get('rasterBeam') else programs
+  assert active_programs is not None,'Beam frame missing generic shader pair'
+  im=render(frame,meshes,active_programs,target,args.width,args.height,args.shadow,args.pcf)
   path=folder/(f'{args.film}.png' if args.count==1 else f'{args.film}-{i:04d}.png')
   im.save(path)
  print(f'{args.count} offline frames rendered and saved in {time.monotonic()-start:.2f}s',flush=True)

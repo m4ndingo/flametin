@@ -123,7 +123,27 @@ export interface FiniteVolumetricFog {
   min:Vec3; max:Vec3; density:number; heightFalloff:number; baseHeight:number;
   albedo:Vec3; anisotropy:number; steps:number;
 }
+/**
+ * Ordinary raster preview-only finite spot and single scattering.
+ * No source-side shadow map, multiple scattering, or change to WebGPU R.
+ * Explicit optional transparent proxies/legacy points are hidden only in P.
+ */
+export interface RasterLightBeam {
+  position: Vec3;
+  direction: Vec3;
+  color: Vec3;
+  intensity: number;
+  innerAngle: number;
+  outerAngle: number;
+  range: number;
+  density: number;
+  anisotropy?: number;
+  fallbackObjectIds?: readonly string[];
+  fallbackLightIndex?: number;
+}
 export interface Environment {
+  /** P-only generic finite cone illumination and scattering. Disabled/off keeps exact stock shader. At most four beams. */
+  rasterLightBeams?: false | {enabled:false} | {enabled?:true;beams:readonly RasterLightBeam[]};
   atmosphere?: PhysicalAtmosphere | {enabled:false};
   skyTop: Vec3;
   skyHorizon: Vec3;
