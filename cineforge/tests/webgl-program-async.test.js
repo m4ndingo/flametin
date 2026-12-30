@@ -47,3 +47,27 @@ test('public extended artistic shafts retain exact synchronous source when prepa
  await asyncR.prepareFrameAsync(frame,{yieldToMain:m.yield});assert.ok(asyncR.extendedLightingProgram);
  assert.deepEqual(m.shaderHashes(),s.shaderHashes());asyncR.dispose();legacy.dispose();
 });
+
+
+test('KHR elapsed status allows explicit bounded wait while preserving the strict 60s default',async()=>{
+ const run=async(completeAfter,maxWaitMs)=>{
+  const m=fakeGL({completeAfter}),statuses=[];let elapsed=0,error=null,group=null;
+  try{group=await makeProgramsAsync(m.g,specs,{...(maxWaitMs===undefined?{}:{maxWaitMs}),now:()=>elapsed,
+   yieldToMain:async ms=>{await m.yield(ms);if(ms===8)elapsed+=10000;},onStatus:e=>statuses.push(e)});}
+  catch(e){error=e;}
+  return {m,statuses,elapsed,error,group};
+ };
+ const old=await run(8);assert.match(old.error.message,/compilación GLSL sigue pendiente/);assert.equal(old.elapsed,60000);assert.equal(old.m.deleted.filter(e=>e[0]==='program').length,2);
+ const slow=await run(8,240000);assert.equal(slow.error,null);assert.equal(slow.elapsed,70000);assert.ok(slow.statuses.some(e=>e.state==='compiling'&&e.parallel&&e.elapsedMs===60000&&e.completed===0));
+ assert.equal(slow.statuses.at(-1).state,'ready');assert.equal(slow.m.programs.length,2);assert.equal(slow.m.deleted.filter(e=>e[0]==='program').length,0);
+ const hard=await run(999999,240000);assert.match(hard.error.message,/sigue pendiente/);assert.equal(hard.elapsed,240000);assert.equal(hard.m.deleted.filter(e=>e[0]==='program').length,2);assert.ok(!hard.m.events.some(e=>e[0]==='programStatus'&&e[2]===hard.m.g.LINK_STATUS));
+});
+
+test('completed program group fails closed on a queued GL query error before install or scene upload',async()=>{
+ const m=fakeGL(),query=m.g.getProgramParameter;let glError=0,checks=0;
+ m.g.getError=()=>{checks++;const result=glError;glError=0;return result;};
+ m.g.getProgramParameter=(p,k)=>{const v=query(p,k);if(k===m.g.ACTIVE_UNIFORMS)glError=0x0501;return v;};
+ await assert.rejects(Renderer.createAsync(m.canvas,{yieldToMain:m.yield}),/preparación de programas WebGL2: GL_INVALID_VALUE/);
+ assert.equal(m.programs.length,3);assert.equal(m.deleted.filter(e=>e[0]==='program').length,3);assert.equal(m.deleted.filter(e=>e[0]==='shader').length,6);
+ assert.ok(!m.events.some(e=>['drawArrays','drawElements','bufferData','texImage2D'].includes(e[0])));assert.equal(checks,3);
+});

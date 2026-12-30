@@ -15,7 +15,7 @@ import { createParameterPanel } from './parameter-panel.js';
 import { applyProjectParameters, parameterSettingsKey, parameterInteraction, loadParameterDraft, loadProjectParameters, saveParameterDraft, createProjectParameters } from './project-parameters.js';
 
 const $ = id => document.getElementById(id);
-const canvas = $('canvas');
+let canvas = $('canvas');
 const viewport = $('viewport');
 const params = new URLSearchParams(location.search);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -603,10 +603,24 @@ function setTime(t) {
   const ok=render();return framePreparation&&frameRequest?.time===cursor?frameRequest.promise:completedRender(ok);
 }
 let selectionEpoch=0,previewLoad=null,pendingSelection=null;
+// A cancelled or failed startup can leave work/errors in the corresponding
+// graphics context after its JS resources have been released. Never reuse that
+// context for a new startup. Healthy switches keep their existing canvas.
+const taintedPreviewCanvases=new WeakSet();
+const taintPreviewLoad=load=>{if(load?.canvas)taintedPreviewCanvases.add(load.canvas);};
+function canvasForPreviewLoad(load){
+  if(load.canvas)return load.canvas;
+  if(taintedPreviewCanvases.has(canvas)){
+    const old=canvas,next=old.cloneNode(false);
+    canvas=next;try{old.replaceWith(next);}catch(error){canvas=old;throw error;}
+    contextLost=false;pointers.clear();bindCanvasEvents(next);
+  }
+  load.canvas=canvas;return canvas;
+}
 const yieldStartup=()=>new Promise(resolve=>setTimeout(resolve,0));
 function abortPreviewLoad(){
   ++selectionEpoch;
-  if(previewLoad){previewLoad.controller.abort();previewLoad=null;}
+  if(previewLoad){taintPreviewLoad(previewLoad);previewLoad.controller.abort();previewLoad=null;}
   disposeFramePreparation();
 }
 function selectionParams(id,t=0){
@@ -662,7 +676,7 @@ async function loadPreview(){
     if(!implicitLocalDefault&&(!current.descriptor.unresolved||state.projectCursor!==current.descriptor.time))q.set('t',String(state.projectCursor));
     if(state.fixedResolution){q.set('w',String(state.fixedResolution[0]));q.set('h',String(state.fixedResolution[1]));}else{q.delete('w');q.delete('h');}
   }
-  const epoch=++selectionEpoch,controller=new AbortController();previewLoad={epoch,controller};
+  const epoch=++selectionEpoch,controller=new AbortController(),load={epoch,controller,canvas:null};previewLoad=load;
   const signal=controller.signal,active=()=>!signal.aborted&&epoch===selectionEpoch;
   const stage=(message)=>{if(!active())return;$('static-title').textContent='Preparando vista 3D';$('static-details').textContent=message;$('stats').textContent=message;$('engine-status').textContent='VISTA 3D · PREPARANDO';};
   startupMark('load-request');state.ready=false;state.mode='loading';state.stats=null;error('');syncModeControls();updateLabels();
@@ -685,7 +699,8 @@ async function loadPreview(){
     if(draftExploreActive()&&!d.unresolved&&!d.requiresModule&&!d.warning&&!registeredOnly&&typeof canvas.getContext==='function'){
       stage('Comprobando disponibilidad de WebGL2…');
       let gl;try{
-        gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true,powerPreference:'high-performance'})||canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,powerPreference:'default'});
+        const target=canvasForPreviewLoad(load);
+        gl=target.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true,powerPreference:'high-performance'})||target.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,powerPreference:'default'});
       }catch(e){selected=d;throw e;}
       if(!gl){selected=d;throw Error('WebGL2 is required (hardware acceleration may be disabled).');}
       if(!active())return false;
@@ -731,11 +746,20 @@ async function loadPreview(){
     }
     stage('Preparando programas gráficos WebGL2…');
     await yieldStartup();if(!active())return false;
-    const onStatus=event=>stage(event?.message||'Preparando programas gráficos WebGL2…');
-    candidate=typeof Renderer.createAsync==='function'?await Renderer.createAsync(canvas,{signal,onStatus}):new Renderer(canvas);
+    // For this explicitly requested interactive startup, retain the same
+    // pending KHR job through a visible slow warning (60 s) and a bounded
+    // 240 s hard limit. Cancel remains available; no automatic retry.
+    const onStatus=event=>{
+      if(event?.parallel&&event.state==='compiling'&&event.completed<event.total&&event.elapsedMs>=60000){
+        stage('Compilación gráfica lenta ('+Math.floor(event.elapsedMs/1000)+' s; límite 240 s por grupo). Sigue activa; puedes cancelar.');return;
+      }
+      stage(event?.message||'Preparando programas gráficos WebGL2…');
+    };
+    const target=canvasForPreviewLoad(load),compileOptions={signal,onStatus,maxWaitMs:240000};
+    candidate=typeof Renderer.createAsync==='function'?await Renderer.createAsync(target,compileOptions):new Renderer(target);
     if(!active()){try{candidate?.dispose();}catch{}return false;}
     viewport.classList.toggle('offline-mode',false);const {w,h}=framebufferDimensions();
-    if(typeof candidate.prepareFrameAsync==='function')await candidate.prepareFrameAsync(frame,{aspect:w/h,quality:effectiveQuality,signal,onStatus});
+    if(typeof candidate.prepareFrameAsync==='function')await candidate.prepareFrameAsync(frame,{aspect:w/h,quality:effectiveQuality,...compileOptions});
     if(!active()){try{candidate?.dispose();}catch{}return false;}
     renderer=candidate;candidate=null;state.ready=true;state.mode='live';state.liveFailure=null;$('parameter-panel').hidden=!parameterPanel;
     $('engine-status').textContent='WEBGL 2 · RASTER EN DIRECTO';error('');syncModeControls();
@@ -743,9 +767,9 @@ async function loadPreview(){
     let ok=render({raw,frame});
     if(restrictedPrepRequest){ok=await restrictedPrepRequest.promise;if(!active())return false;}
     if(ok){pendingSelection=null;previewLoad=null;applyEntryQuery(selected,handoffQuery);startupMark('first-frame');startupMeasure('request-to-first-frame','load-request','first-frame');if(selected.warning)console.warn(selected.warning);return true;}
-    previewLoad=null;return false;
+    taintPreviewLoad(load);previewLoad=null;return false;
   }catch(e){
-    try{candidate?.dispose();}catch{}if(!active())return false;
+    taintPreviewLoad(load);try{candidate?.dispose();}catch{}if(!active())return false;
     previewLoad=null;disposeFramePreparation({retainTelemetry:true});state.ready=false;state.mode='fallback';state.liveFailure=e?.message||String(e);
     $('engine-status').textContent='VISTA 3D NO DISPONIBLE';syncModeControls();
     error('No se pudo preparar la vista 3D: '+state.liveFailure);
@@ -874,13 +898,15 @@ $('fullscreen').addEventListener('click', async () => {
 });
 
 const pointers = new Map();
-canvas.addEventListener('pointerdown', e => {
+function bindCanvasEvents(target){
+  const listen=(type,handler,options)=>target.addEventListener(type,e=>{if(target===canvas)handler(e);},options);
+listen('pointerdown', e => {
   if(!state.ready || state.mode!=='live') return;
   if(e.pointerType==='mouse'&&![0,1,2].includes(e.button))return;
-  canvas.setPointerCapture?.(e.pointerId);
+  target.setPointerCapture?.(e.pointerId);
   pointers.set(e.pointerId, {x:e.clientX,y:e.clientY,pan:e.button===1||e.button===2||e.shiftKey});
 });
-canvas.addEventListener('pointermove', e => {
+listen('pointermove', e => {
   if (!pointers.has(e.pointerId)||!state.ready||state.mode!=='live') return;
   const prev = pointers.get(e.pointerId),dx=e.clientX-prev.x,dy=e.clientY-prev.y;
   if(!Number.isFinite(dx)||!Number.isFinite(dy))return;
@@ -901,13 +927,28 @@ canvas.addEventListener('pointermove', e => {
   pointers.set(e.pointerId,{...prev,x:e.clientX,y:e.clientY});
   schedulePausedRender();
 });
-for (const event of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(event,e=>pointers.delete(e.pointerId));
-canvas.addEventListener('wheel', e=>{
+for (const event of ['pointerup','pointercancel','lostpointercapture']) listen(event,e=>pointers.delete(e.pointerId));
+listen('wheel', e=>{
   if(!state.ready || state.mode!=='live') return;
   e.preventDefault(); state.orbit.zoom = clamp(state.orbit.zoom*Math.exp(e.deltaY*.0013*parameterInteraction(state.parameters).zoomSensitivity), .2, 4); schedulePausedRender();
 }, {passive:false});
-canvas.addEventListener('contextmenu',e=>{if(!exportMode&&state.ready&&state.mode==='live')e.preventDefault();});
-canvas.addEventListener('dblclick', resetCamera);
+listen('contextmenu',e=>{if(!exportMode&&state.ready&&state.mode==='live')e.preventDefault();});
+listen('dblclick', resetCamera);
+listen('webglcontextlost', e=>{
+  e.preventDefault();contextLost=true;pause();
+  if(!exportMode&&previewLoad)abortPreviewLoad();else disposeFramePreparation({retainTelemetry:true});
+  state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill();
+});
+listen('webglcontextrestored',()=>{
+  contextLost=false;++imageRequest;
+  if(exportMode){makeRenderer();syncModeControls();render();}
+  else if(state.mode==='fallback'){
+    if(taintedPreviewCanvases.has(target)){error('Contexto recuperado. Pulsa Reintentar vista 3D para crear una vista nueva.');return;}
+    loadPreview();
+  }
+});
+}
+bindCanvasEvents(canvas);
 window.addEventListener('keydown', e => {
   if(!state.ready || state.mode!=='live' || ['INPUT','SELECT','BUTTON','TEXTAREA','VIDEO'].includes(e.target?.tagName)) return;
   if (e.key === ' ') { e.preventDefault(); state.playing ? pause() : play(); }
@@ -918,10 +959,6 @@ if(typeof ResizeObserver==='function')new ResizeObserver(viewportChanged).observ
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){cancelAnimationFrame(raf);raf=0;last=0;lastDraw=0;}
   else if(state.playing&&!raf) {last=0;raf=requestAnimationFrame(frameLoop);} else schedulePausedRender();
-});
-canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();contextLost=true;pause();disposeFramePreparation({retainTelemetry:true});state.liveFailure='Contexto WebGL2 perdido';state.ready=false;state.mode='fallback';syncModeControls();error('Se perdió el contexto de gráficos. Esperando recuperación…');if(state.film)showStill();});
-canvas.addEventListener('webglcontextrestored',()=>{
-  contextLost=false; ++imageRequest; if(exportMode){makeRenderer();syncModeControls();render();}else if(state.mode==='fallback')loadPreview();
 });
 window.addEventListener('error', e=>{
   if(!state.ready)error('No se pudo cargar el reproductor: '+e.message);

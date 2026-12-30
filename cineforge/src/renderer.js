@@ -1741,11 +1741,14 @@ export class Renderer {
    const {onStatus,yieldToMain,maxWaitMs}=options;
    job=(async()=>{
     const group=await makeProgramsAsync(this.gl,specs,{signal:this._programAbort.signal,onStatus:e=>{try{onStatus?.({...e,group:key});}catch{}},yieldToMain,maxWaitMs});
-    if(this._disposed||this.gl.isContextLost?.()){
-     for(const p of Object.values(group))this.gl.deleteProgram(p.p);
-     throw Error('WebGL2 renderer/contexto ya no disponible');
-    }
-    install(group);return group;
+    try{
+     if(this._disposed||this.gl.isContextLost?.())throw Error('WebGL2 renderer/contexto ya no disponible');
+     // A driver can report an error during status/uniform queries while the
+     // link itself appears successful. Check once after the whole completed
+     // group, before installing it or uploading any scene geometry.
+     this._checkGl('preparación de programas WebGL2');
+     install(group);return group;
+    }catch(error){for(const p of Object.values(group))try{this.gl.deleteProgram(p.p);}catch{}throw error;}
    })();
    this._programJobs.set(key,job);
    job.then(()=>{if(this._programJobs.get(key)===job)this._programJobs.delete(key);},()=>{if(this._programJobs.get(key)===job)this._programJobs.delete(key);});

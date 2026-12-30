@@ -700,8 +700,13 @@ function clearFrameVerification(){
 }
 function verificationDetails(report){
   let detail=report.status==='ok'?'Geometría detectada':report.status==='sky-only'?'Cielo intencional (la cámara no cruza geometría)':report.status==='empty-geometry'?'La GPU no detectó la geometría esperada':'No se pudo verificar el fotograma';
-  if(Number.isFinite(report.hitPixels)&&Number.isFinite(report.pixelCount))detail+=' · GPU '+report.hitPixels+'/'+report.pixelCount+' rayos comprobados';
+  // Hit count is not mask agreement: unobstructed sky rays can be valid.
+  if(Number.isFinite(report.hitPixels)&&Number.isFinite(report.pixelCount))detail+=' · GPU '+report.hitPixels+'/'+report.pixelCount+' impactos en rayos de prueba';
   if(Number.isFinite(report.expectedHitPixels))detail+=' · CPU esperaba '+report.expectedHitPixels+' impactos';
+  if(Number.isFinite(report.maskMatches)&&Number.isFinite(report.pixelCount)){
+    detail+=' · Máscara CPU/GPU '+report.maskMatches+'/'+report.pixelCount+' concordantes';
+    if(report.maskStatus==='mismatch')detail+=' (no concordante)';
+  }else if(Number.isFinite(report.pixelCount)&&report.pixelCount>0)detail+=' · Máscara CPU/GPU sin comparar';
   if(report.traversal)detail+=' · '+report.traversal;
   return detail;
 }

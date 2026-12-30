@@ -24,7 +24,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
  globalThis.window={addEventListener(){}};globalThis.cancelAnimationFrame=()=>{};globalThis.requestAnimationFrame=()=>0;
  Object.defineProperty(globalThis,'navigator',{value:{gpu:{}},configurable:true});
  const first=gate(),second=gate(),prep=gate(),sample=gate(),presentation=gate();
- let createCalls=0,prepCalled=false,sampleCalled=false,presentCalled=false,latestStatus=null,verification={status:'ok',hitPixels:100,pixelCount:144,expectedHitPixels:102,traversal:'mock'};
+ let createCalls=0,prepCalled=false,sampleCalled=false,presentCalled=false,latestStatus=null,verification={status:'ok',hitPixels:87,pixelCount:144,expectedHitPixels:87,maskStatus:'match',maskMatches:144,missingHitPixels:0,unexpectedHitPixels:0,traversal:'mock'};
  const fake={samples:0,isUsable:true,info:{adapter:{vendor:'mock'},buildMs:1,triangleCount:12345,startupTimings:{adapterMs:5,deviceMs:10,traceInfoMs:4,presentInfoMs:2,tracePipelineMs:17,presentPipelineMs:9}},dispose(){this.isUsable=false},
   async setFrame(_f,{width,height}){prepCalled=true;this.width=width;this.height=height;await prep.promise;this.samples=0;},
   async sample(n,{present=true}={}){if(!sampleCalled){sampleCalled=true;assert.equal(n,1);assert.equal(present,false);await sample.promise;}this.samples+=n;return this;},
@@ -71,7 +71,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
   presentation.resolve();await waitFor(()=>!g.busy,'render completion');
   assert.equal(el('gpu-live-canvas').hidden,true);assert.equal(el('gpu-canvas').hidden,false);
   assert.equal(el('gpu-samples-stat').textContent,'4 / 4');assert.match(el('gpu-badge').textContent,/FINAL 4\/4 spp/);assert.match(el('gpu-status').textContent,/Fotograma terminado/);
-  assert.match(el('gpu-frame-check').textContent,/GPU 100\/144/);assert.equal(el('gpu-readback-view').hidden,false);
+  assert.match(el('gpu-frame-check').textContent,/GPU 87\/144 impactos.*CPU esperaba 87 impactos.*Máscara CPU\/GPU 144\/144 concordantes/);assert.equal(el('gpu-readback-view').hidden,false);
  assert.equal(el('gpu-perf-summary').hidden,false);assert.match(el('gpu-perf-config').textContent,/854×480 · 4\/4 spp · Estándar · 12.345 triáng/);assert.match(el('gpu-perf-times').textContent,/Prep .*1ª visible .*GPU\/filtro .*verif\. .*total/);assert.match(el('gpu-perf-details-text').textContent,/1ª muestra GPU/);
  assert.match(el('gpu-perf-details-text').textContent,/nuevo dispositivo.*adaptador 5 ms.*dispositivo 10 ms.*pipelines trazado\/post 17 ms \/ 9 ms/);
   await el('gpu-readback-view').click();assert.equal(el('gpu-preview-still').hidden,false);assert.equal(el('gpu-canvas').hidden,true);assert.match(el('gpu-live-label').textContent,/FOTOGRAMA GPU LEÍDO/);
@@ -101,8 +101,9 @@ test('mobile host retains preview through failed adapter, preparation, first sam
   assert.equal(el('gpu-frame-detail-text').textContent,verification.reason);assert.doesNotMatch(el('gpu-status').textContent,/mapAsync/);
   assert.match(el('gpu-recovery-retry').textContent,/dispositivo nuevo/);
   assert.equal(el('gpu-resolution').value,'854x480');assert.equal(el('gpu-samples').value,'4');
-  verification={status:'ok',expectedHitPixels:138,pixelCount:144,hitPixels:137,traversal:'threaded-compat'};
+  verification={status:'ok',expectedHitPixels:138,pixelCount:144,hitPixels:137,maskStatus:'mismatch',maskMatches:143,missingHitPixels:1,unexpectedHitPixels:0,traversal:'threaded-compat'};
   await el('gpu-recovery-retry').click();await waitFor(()=>!g.busy,'fresh device retry');
+  assert.match(el('gpu-frame-check').textContent,/GPU 137\/144 impactos.*Máscara CPU\/GPU 143\/144 concordantes \(no concordante\)/);
   assert.equal(createCalls,3);assert.equal(g.state.renderer,replacement);assert.match(el('gpu-perf-details-text').textContent,/nuevo dispositivo/);assert.equal(replacement.width,854);assert.equal(replacement.height,480);assert.equal(replacement.samples,4);
   latestStatus({state:'device-lost',message:'mock delayed device loss'});
   assert.equal(g.state.renderer,null);assert.equal(replacement.isUsable,false);assert.equal(g.state.hasFrame,false);

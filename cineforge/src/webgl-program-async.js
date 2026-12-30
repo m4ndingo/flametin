@@ -20,7 +20,7 @@ export async function makeProgramsAsync(gl,specs,{signal,onStatus,yieldToMain=pa
  const keep=[],allocated=[];let success=false;const ext=gl.getExtension?.('KHR_parallel_shader_compile');const token=ext?.COMPLETION_STATUS_KHR;const parallel=Number.isInteger(token);
  const start=now(),check=()=>{if(signal?.aborted)throw abortError();if(gl.isContextLost?.())throw Error('WebGL2: contexto perdido durante compilación GLSL');};
  const wait=async ms=>{await yieldToMain(ms);check();};
- const status=(state,extra={})=>report(onStatus,{state,total:specs.length,parallel,...extra});
+ const status=(state,extra={})=>report(onStatus,{state,total:specs.length,parallel,elapsedMs:Math.max(0,now()-start),...extra});
  try{
   check();status('compiling',{completed:0,message:'Preparando shaders WebGL2…'});await wait(0);
   for(const spec of specs){
