@@ -1,3 +1,4 @@
+import {preC116PointShadowSource} from './c116-point-shadow-frozen-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -29,10 +30,10 @@ test('explicit true zero/quantized zero P selects stock program and original VAO
  assert.deepEqual(runSequence(Renderer,frameOpts(stock,{mesh:true})),runSequence(Renderer,frameOpts(zero,{...opt,mesh:true})));const rec=oneRecorder();rec.begin();rec.r.render(zero,opt);const counts=rec.finish(),base=rec.r.cache.get(m);assert.equal(rec.r.vertexColorProgram,null);assert.equal(rec.programs.length,0);assert.equal(base.vertexColorViews?.size??0,0);assert.equal(counts.uploadBytes,m.positions.byteLength+m.normals.byteLength+m.indices.byteLength);assert.equal(rec.draws.filter(x=>x.program===rec.r.program.p&&x.vao===base.vao).length,2);assert.equal(rec.draws.some(x=>x.vao.attributes.has(3)),false);rec.r.dispose();
 });
 test('explicit quantized zero R packs ordinary complete metadata/bytes and stock trace+present source, no fake bypass flag',()=>{
- const m=box(1,1,1),a=solid(m,-1),b=solid(m,1),stock=makeFrame([a,b]),zero=makeFrame([color(a),color(b,1.001)]);const s=buildGpuScene(stock),n=buildGpuScene(zero,opt);packedEqual(s,n);assert.equal(n.vertexColorMultiplier,undefined);assert.equal(n.vertexColorEncoding,undefined);assert.equal(shaderFor(n),traceWGSL);assert.equal(sha(traceWGSL),'7d8e3a112f7c2e4884b3e6156a4dc9aad0c22feb9003df6c9db14ee377bd94f1');assert.equal(sha(presentWGSL),'9dc279998434ef28c11c86212b8b19d0365a45246831aca7a40355ea45c1d778');paramsEqual(stock,zero,s,n,128,64);
+ const m=box(1,1,1),a=solid(m,-1),b=solid(m,1),stock=makeFrame([a,b]),zero=makeFrame([color(a),color(b,1.001)]);const s=buildGpuScene(stock),n=buildGpuScene(zero,opt);packedEqual(s,n);assert.equal(n.vertexColorMultiplier,undefined);assert.equal(n.vertexColorEncoding,undefined);assert.equal(shaderFor(n),traceWGSL);assert.equal(sha(preC116PointShadowSource(traceWGSL)),'7d8e3a112f7c2e4884b3e6156a4dc9aad0c22feb9003df6c9db14ee377bd94f1');assert.equal(sha(presentWGSL),'9dc279998434ef28c11c86212b8b19d0365a45246831aca7a40355ea45c1d778');paramsEqual(stock,zero,s,n,128,64);
 });
 test('mixed zero+nonzero tags select pinned active shader and per-vertex stream',()=>{
- const m=box(1,1,1),a=color(solid(m,-1)),b=color(solid(m,1));b.vertexColorMultiplier[0]=.5;b.vertexColorMultiplier[4]=1.7;const f=makeFrame([a,b]);assert(vertexColorNeedsShader(vertexColorMultiplierRoute(f,{enabled:true})));const p=buildGpuScene(f,opt);assert.equal(p.vertexColorMultiplier,true);assert.equal(sha(shaderFor(p)),'cbd4fbcdc0c19f1a1c18fb714d894685f84196aa899ca2a46449141eac3ba397');assert.notEqual(shaderFor(p),traceWGSL);let nonzero=0;for(let i=0;i<p.triangles.length;i+=24)for(const w of [15,19,23])if(p.triangles[i+w]!==0)nonzero++;assert(nonzero>0);const rec=oneRecorder();rec.r.render(f,opt);assert(rec.r.vertexColorProgram);assert.equal(rec.r.cache.get(m).vertexColorViews.size,2);rec.r.dispose();
+ const m=box(1,1,1),a=color(solid(m,-1)),b=color(solid(m,1));b.vertexColorMultiplier[0]=.5;b.vertexColorMultiplier[4]=1.7;const f=makeFrame([a,b]);assert(vertexColorNeedsShader(vertexColorMultiplierRoute(f,{enabled:true})));const p=buildGpuScene(f,opt);assert.equal(p.vertexColorMultiplier,true);assert.equal(sha(preC116PointShadowSource(shaderFor(p))),'cbd4fbcdc0c19f1a1c18fb714d894685f84196aa899ca2a46449141eac3ba397');assert.notEqual(shaderFor(p),traceWGSL);let nonzero=0;for(let i=0;i<p.triangles.length;i+=24)for(const w of [15,19,23])if(p.triangles[i+w]!==0)nonzero++;assert(nonzero>0);const rec=oneRecorder();rec.r.render(f,opt);assert(rec.r.vertexColorProgram);assert.equal(rec.r.cache.get(m).vertexColorViews.size,2);rec.r.dispose();
 });
 test('zero bypass does not hide invalid getters, mismatched arrays, NaN, hidden/phase/optical routes, geometry and index errors in P/R',async()=>{
  let getterCalls=0;const m=box(1,1,1),hero=color(solid(m)),normal=solid(m),F=makeFrame([hero,normal]),get=x=>()=>{getterCalls++;return x;};
@@ -52,7 +53,7 @@ test('public example is directly usable, not a Film viewer promise',async()=>{
  const {vertexRgbFrame}=await import('../examples/vertex-rgb-direct.js');
  const stock=vertexRgbFrame('stock'),neutral=vertexRgbFrame('neutral'),active=vertexRgbFrame('active');
  packedEqual(buildGpuScene(stock),buildGpuScene(neutral,opt));
- assert.equal(sha(shaderFor(buildGpuScene(active,opt))),'cbd4fbcdc0c19f1a1c18fb714d894685f84196aa899ca2a46449141eac3ba397');
+ assert.equal(sha(preC116PointShadowSource(shaderFor(buildGpuScene(active,opt)))),'cbd4fbcdc0c19f1a1c18fb714d894685f84196aa899ca2a46449141eac3ba397');
  assert.deepEqual(runSequence(Renderer,frameOpts(stock)),runSequence(Renderer,frameOpts(neutral,opt)));
  assert.notEqual(runSequence(Renderer,frameOpts(stock)).records[0].hash,runSequence(Renderer,frameOpts(active,opt)).records[0].hash);
 });

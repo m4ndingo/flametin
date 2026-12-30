@@ -37,6 +37,52 @@ function mockGpu(traversal='auto',mobileMode='auto',format='rgba8unorm',diagnost
   r.tracePipeline=r.presentPipeline={getBindGroupLayout(){return {};}};
   return {r,created,writes,submitted,statuses,setWaitHook(fn){waitHook=fn;},get completion(){return completion;},get render(){return render;},get peakPending(){return peakPending;},get copies(){return copies;},get dispatches(){return dispatches;},get readbackCopies(){return readbackCopies;},tileDispatches,scissors,textureReadbacks,get swapchainReads(){return swapchainReads;},get scopeDepth(){return scopes.length;},failScope(filter,message){failureScope={filter,error:{message}};},failValidation(){validation={message:'mock validation error'};}};
 }
+// Controlled host clock: assert phase boundaries, exact call counts and cleanup.
+// This is not a GPU performance benchmark.
+async function withStartupMock(run,{missingInfo=false,failPipeline=false}={}){
+  const originals=new Map(['navigator','performance'].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]));
+  let elapsed=0,modules=0;const calls=[],statuses=[],comp=(label,ms)=>{calls.push(label);elapsed+=ms;};
+  const device={
+    limits:{maxStorageBufferBindingSize:2**27,maxTextureDimension2D:8192},lost:new Promise(()=>{}),
+    createShaderModule(){const index=modules++;comp('module'+index,6+index);
+      return missingInfo&&index===0?{}:{async getCompilationInfo(){comp('info'+index,8+index);return{messages:[]};}};},
+    async createComputePipelineAsync(){comp('trace',10);if(failPipeline)throw Error('test pipeline failure');return{};},
+    async createRenderPipelineAsync(){comp('present',11);return{};},
+    destroy(){calls.push('destroy');}
+  };
+  const ctx={unconfigure(){calls.push('unconfigure');}},canvas={getContext(kind){assert.equal(kind,'webgpu');comp('context',4);return ctx;}};
+  const adapter={info:{vendor:'mock'},async requestDevice(){comp('device',3);return device;}};
+  const gpu={async requestAdapter(){comp('adapter',2);return adapter;},getPreferredCanvasFormat(){comp('format',1);return'rgba8unorm';}};
+  Object.defineProperty(globalThis,'navigator',{value:{gpu},configurable:true});
+  Object.defineProperty(globalThis,'performance',{value:{now:()=>elapsed},configurable:true});
+  try{await run(()=>WebGpuRenderer.create(canvas,{mobileMode:'balanced',traversal:'compat',onStatus:e=>statuses.push(e.state)}),calls,statuses);}
+  finally{for(const [k,d] of originals){if(d)Object.defineProperty(globalThis,k,d);else delete globalThis[k];}}
+}
+test('WebGPU create measures one host startup receipt without re-request, recompile or hidden draw',async()=>{
+  await withStartupMock(async(create,calls,statuses)=>{
+    const r=await create();
+    assert.deepEqual(calls,['adapter','device','context','format','module0','module1','info0','info1','trace','present']);
+    assert.deepEqual(statuses,['requesting-adapter','requesting-device','compiling','ready']);
+    assert.equal(r.info.traversalDetail,'directional-xz-ropes');
+    assert.deepEqual(r.info.startupTimings,{adapterMs:2,deviceMs:3,contextMs:5,shaderSourceMs:0,shaderModuleMs:13,traceInfoMs:8,presentInfoMs:9,tracePipelineMs:10,presentPipelineMs:11,totalMs:61});
+    assert(Object.isFrozen(r.info.startupTimings));assert.equal(r.samples,0);
+    r.dispose();r.dispose();assert.deepEqual(calls.slice(-2),['unconfigure','destroy']);
+  });
+});
+test('WebGPU startup optional WGSL info stays unavailable rather than a fictitious zero',async()=>{
+  await withStartupMock(async(create,calls)=>{
+    const r=await create();assert.equal(r.info.startupTimings.traceInfoMs,null);assert.equal(r.info.startupTimings.totalMs,53);
+    assert.ok(!calls.includes('info0'));r.dispose();
+  },{missingInfo:true});
+});
+test('WebGPU compilation failure disposes the fresh device and does not declare ready',async()=>{
+  await withStartupMock(async(create,calls,statuses)=>{
+    await assert.rejects(create(),/test pipeline failure/);
+    assert.deepEqual(calls.slice(-3),['trace','unconfigure','destroy']);assert.ok(!calls.includes('present'));
+    assert.deepEqual(statuses,['requesting-adapter','requesting-device','compiling']);
+  },{failPipeline:true});
+});
+
 const mesh=box();
 function pose(x){return {objects:[{mesh,position:[0,0,0]},{mesh,position:[x,1,0]}],camera:{eye:[0,1,3],target:[0,0,0]}};}
 

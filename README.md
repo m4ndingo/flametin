@@ -14,7 +14,7 @@ cd flametin/cineforge
 git rev-parse --short HEAD
 ```
 
-Para [medir la GPU y analizar los cuellos de botella](cineforge/docs/cinebench.md) ejecuta `npm run bench:gpu` desde esa carpeta. Los resultados se guardan en local. El identificador de paquete sigue siendo `0.5.82-core.1`, por lo que conviene registrar el commit.
+Para [medir la GPU y analizar los cuellos de botella](cineforge/docs/cinebench.md) ejecuta `npm run bench:gpu` desde esa carpeta. Los resultados se guardan en local. La versión del núcleo local es `0.5.82-core.2`; registra también el commit exacto. El alcance estable es el flujo local ordinario de edición, registro y render, no la aprobación general de los perfiles experimentales ni la calidad cinematográfica de todas las escenas.
 
 Dile al agente, por ejemplo:
 

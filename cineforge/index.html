@@ -11,7 +11,7 @@
 <body>
   <main class="app">
     <header class="masthead">
-      <a class="brand" href="./" aria-label="Cineforge"><span class="logo">◈</span><span>CINEFORGE<small>PROCEDURAL CINEMA · 0.5.82-core.1</small></span></a>
+      <a class="brand" href="./" aria-label="Cineforge"><span class="logo">◈</span><span>CINEFORGE<small>PROCEDURAL CINEMA · 0.5.82-core.2</small></span></a>
       <div class="header-actions"><a class="gpu-link" href="./modelkit.html">ModelKit interactivo ↗</a><a class="gpu-link" href="./research.html">Estudios · 100 escenas</a><a class="gpu-link" id="gpu-nav" href="./gpu.html">◈ Mi GPU · WebGPU</a><span class="chip" id="engine-status"><i></i> COMPROBANDO GRÁFICOS</span></div>
     </header>
     <section class="intro">
@@ -66,7 +66,7 @@
         <div class="options">
           <div class="option-group">
             <label class="small-select">Calidad raster<select id="quality" aria-label="Calidad de la vista rasterizada"><option value="draft">Borrador</option><option value="auto">Auto</option><option value="cine" selected>Alta</option></select></label>
-            <button id="reset-camera" title="Restaurar cámara original">↺ Cámara</button><button id="mode-live" class="mode-button" aria-pressed="true" hidden>3D · WebGL2</button><button id="mode-physical" class="mode-button" aria-pressed="false" hidden>Cine físico offline</button><button id="watch-render" class="render-button" aria-expanded="false" aria-controls="recorded-film" hidden>▶ Película WebGL2 exportada</button><button id="watch-physical-fixed" class="render-button" aria-controls="physical-fixed-film" aria-expanded="false" hidden>▶ Clip físico revisado</button><button id="watch-physical" class="render-button" aria-controls="physical-film" aria-expanded="false" hidden>▶ Diagnóstico anterior · baja resolución</button>
+            <button id="reset-camera" title="Restaurar cámara original">↺ Cámara</button><button id="camera-pan" aria-pressed="false" title="Alternar órbita y desplazamiento de cámara">Pan</button><button id="mode-live" class="mode-button" aria-pressed="true" hidden>3D · WebGL2</button><button id="mode-physical" class="mode-button" aria-pressed="false" hidden>Cine físico offline</button><button id="watch-render" class="render-button" aria-expanded="false" aria-controls="recorded-film" hidden>▶ Película WebGL2 exportada</button><button id="watch-physical-fixed" class="render-button" aria-controls="physical-fixed-film" aria-expanded="false" hidden>▶ Clip físico revisado</button><button id="watch-physical" class="render-button" aria-controls="physical-film" aria-expanded="false" hidden>▶ Diagnóstico anterior · baja resolución</button>
           </div>
           <div class="option-group">
             <button id="caption-toggle" aria-pressed="true" title="Subtítulos técnicos">CC</button>

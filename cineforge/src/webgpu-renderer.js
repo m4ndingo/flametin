@@ -177,16 +177,25 @@ export class WebGpuRenderer {
     if(guidedEntrancePort&&previewOptics==='straight-water')throw Error('Guided optics and the straight-water diagnostic require separate renderers');
     if(previewOptics!==null&&diagnostics)throw Error('Physical inspection and diagnostics require separate renderer');
     if (!globalThis.navigator?.gpu) throw new Error('WebGPU unavailable. Requires a secure context and a browser with WebGPU enabled.');
+    // Measure sequential host waits, not GPU timestamps. A fresh device may
+    // still benefit from browser/driver caches. This is diagnostic only.
+    const started=now(),startup={};
     try{onStatus({state:'requesting-adapter',message:'Solicitando adaptador WebGPU…'});}catch{}
+    let phase=now();
     const adapter=await requestWebGpuAdapter(navigator.gpu);
+    startup.adapterMs=now()-phase;
     if(!adapter)throw new Error('No WebGPU adapter available on this device.');
     try{onStatus({state:'requesting-device',message:'Solicitando dispositivo WebGPU…'});}catch{}
+    phase=now();
     const device=await adapter.requestDevice();
+    startup.deviceMs=now()-phase;
+    phase=now();
     const context=canvas.getContext('webgpu');
     if(!context){device.destroy();throw new Error('WebGPU canvas unavailable. Use a new canvas without a WebGL context.');}
     const format=navigator.gpu.getPreferredCanvasFormat();
     const renderer=new WebGpuRenderer(canvas,adapter,device,context,format,onStatus,traversal,mobileMode,{diagnostics,previewOptics,guidedEntrancePort});
-    try{await renderer.#initialize();return renderer;}
+    startup.contextMs=now()-phase;
+    try{await renderer.#initialize(startup,started);return renderer;}
     catch(error){renderer.dispose();throw error;}
   }
   constructor(canvas,adapter,device,context,format,onStatus,traversal='auto',mobileMode='auto',{diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
@@ -245,8 +254,9 @@ export class WebGpuRenderer {
     this._queue=promise.catch(()=>{this._reuseKey=null;});
     return promise;
   }
-  async #initialize(){
+  async #initialize(startup,started){
     this.#status('compiling',{message:'Compilando los shaders WebGPU. En móviles esta etapa puede tardar.'});
+    let phase=now();
     let trace=this.traversalDetail==='directional-xz-ropes'?traceDirectionalCompatibilityWGSL:this.traversal==='threaded-compat'?traceCompatibilityWGSL:traceWGSL;
     if(this.diagnostics){
       const {diagnosticTraceWGSL,diagnosticCompatibilityWGSL,diagnosticDirectionalWGSL}=await import('./webgpu-diagnostics.js');
@@ -256,23 +266,34 @@ export class WebGpuRenderer {
     if(this.previewOptics==='split2'){const {physicalInspectionPreviewWGSL}=await import('./preview-physical-split.js');trace=physicalInspectionPreviewWGSL(trace,{splitLimit:2,namedSlots:this.traversal==='threaded-compat'});}
     if(this.previewOptics==='straight-water'){const {straightWaterInspectionWGSL}=await import('./preview-water-transmission.js');trace=straightWaterInspectionWGSL(trace);this.info.cameraTransmissionDiagnostic=true;}
     if(this._guided){trace=guidedTraceWGSL(trace);this._guidedPipes=await makeGuidedPipelines(this.device);}
+    startup.shaderSourceMs=now()-phase;
+    phase=now();
     const mod=this.device.createShaderModule({label:this.diagnostics?'CineForge diagnostic trace WGSL':'CineForge path trace WGSL',code:trace});
     const post=this.device.createShaderModule({label:'CineForge spatial filter and tone mapping WGSL',code:presentWGSL});
-    for(const shader of [mod,post]){
-      if(!shader.getCompilationInfo)continue;
+    startup.shaderModuleMs=now()-phase;
+    for(const [shader,key] of [[mod,'traceInfoMs'],[post,'presentInfoMs']]){
+      if(!shader.getCompilationInfo){startup[key]=null;continue;}
+      phase=now();
       const result=await shader.getCompilationInfo();
+      startup[key]=now()-phase;
       const errors=result.messages.filter(m=>m.type==='error');
       if(errors.length)throw new ShaderCompilationError(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join('\n'),this.traversalDetail);
     }
+    phase=now();
     this.tracePipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    startup.tracePipelineMs=now()-phase;
     this._legacyTracePipeline=this.tracePipeline;
     this._baseClearcoatTrace=(!this.diagnostics&&!this.previewOptics&&!this._guided)?trace:null;
+    phase=now();
     this.presentPipeline=await this.device.createRenderPipelineAsync({
       layout:'auto',vertex:{module:post,entryPoint:'vertex'},fragment:{module:post,entryPoint:'fragment',targets:[{format:this.format}]},
       primitive:{topology:'triangle-list'}
     });
+    startup.presentPipelineMs=now()-phase;
     this.#check();
     if(this._guided){this.guidedEntrancePortCapability=CAPABILITY;this.info.guidedEntrancePort=CAPABILITY;}
+    startup.totalMs=now()-started;
+    this.info.startupTimings=Object.freeze({...startup});
     this.#status('ready',{message:'Motor WebGPU inicializado.'});
   }
   async #materialPipeline(scene){

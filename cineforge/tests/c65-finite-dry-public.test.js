@@ -1,3 +1,4 @@
+import {preC116PointShadowSource} from './c116-point-shadow-frozen-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -26,7 +27,7 @@ const bytes=v=>v instanceof ArrayBuffer?new Uint8Array(v):new Uint8Array(v.buffe
 const eq=(a,b)=>assert.deepEqual(bytes(a),bytes(b));
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 test('exact extracted real C64 shader, actual 21 chart variants and 512+816/272 ABI; disabled exact OFF',()=>{
- assert.equal(sha(finiteVolumeTraceWGSL()),'14c0bb9713ddf0286751a0f43567aba109ff6ea3f4d97016c7932249271fa826');
+ assert.equal(sha(preC116PointShadowSource(finiteVolumeTraceWGSL())),'14c0bb9713ddf0286751a0f43567aba109ff6ea3f4d97016c7932249271fa826');
  assert.equal(films.length,21);
  for(const v of finiteDryChartVariants){
   const f=finiteDryChartFrame(v),base=finiteDryChartFrame({mode:v.mode,volume:'off',bloom:'off'}),s=buildGpuScene(base),p=packGpuParams(base,96,54,s.nodeCount);
@@ -133,7 +134,7 @@ const oldShaft=()=>{const f=C64.find(f=>f.id==='c64-lb-legacy8-off').frame(2);re
 test('public old standalone shaft remains exact old route, tagged active separate, getter/unknown profile denied',async()=>{
  const old=oldShaft(),p=packGpuParams(old,96,54,1);assert.equal(p.f32.byteLength,448);assert.deepEqual(Array.from(new Uint32Array(p.lightingF32.buffer).subarray(0,4)),[8,12,3,0]);assert.equal(volumetricFogUniforms(old.environment).enabled,true);assert.equal(extendedLightingRoute(old).length,8);
  assert.equal(finiteDryRequest(old),null);assert.equal(finiteDryPreview(old),null);
- const source=extendedLightingTraceWGSL(traceDirectionalCompatibilityWGSL);assert.equal(sha(source),'12cbef22d99a75552f6167479694a3232699f11734e66a04a7f00fd67e585c37');assert.match(source,/extVolumetricSegment/);assert.doesNotMatch(finiteVolumeTraceWGSL(),/extVolumetricSegment/);
+ const source=extendedLightingTraceWGSL(traceDirectionalCompatibilityWGSL);assert.equal(sha(preC116PointShadowSource(source)),'12cbef22d99a75552f6167479694a3232699f11734e66a04a7f00fd67e585c37');assert.match(source,/extVolumetricSegment/);assert.doesNotMatch(finiteVolumeTraceWGSL(),/extVolumetricSegment/);
  const active=get('combined-on');assert.throws(()=>extendedLightingRoute(active),/finite profile requires/);
  for(const legacy of [true,{density:.03,steps:12}]){const f={...old,environment:{...old.environment,volumetricFog:legacy}};assert.equal(finiteDryRequest(f),null);assert.equal(volumetricFogUniforms(f.environment).enabled,true);assert.ok(packGpuParams(f,96,54,1).lightingF32);}
  let getterCalls=0;const bad=Object.defineProperty({...active.environment.volumetricFog},'profile',{get(){getterCalls++;return 'finite-aabb-single-scatter-v1'},enumerable:true});for(const v of [bad,Object.create(active.environment.volumetricFog),{...active.environment.volumetricFog,maxDistance:35},{profile:'wrong',enabled:false}])assert.throws(()=>finiteDryRequest({...active,environment:{...active.environment,volumetricFog:v}}),/finite dry volume/);assert.equal(getterCalls,0);

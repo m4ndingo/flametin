@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from cinebench import BASE_TREES, CORE, SMOKE, detect, stats
+from cinebench import BASE_TREES, CORE, SMOKE, default_benchmarks_root, validated_benchmarks_path, detect, stats, require_benchmarks_checkout
 
 REPO = 'm4ndingo/flametin'
 REMOTE = 'https://github.com/m4ndingo/flametin.git'
@@ -254,7 +254,8 @@ def visual_metrics(v):
 
 def build_summary(run_dir, allow_preflight=False):
     """Return (safe summary, private in-memory public-code checks). No network."""
-    directory=Path(run_dir)
+    try:directory=validated_benchmarks_path(run_dir)
+    except ValueError as e:raise SyncError(str(e)) from None
     need(is_plain_dir(directory),'La carpeta debe ser un resultado local regular, no un enlace.')
     m=parse_json(read_regular(directory/'manifest.json',2*1024*1024));source,cfg,pre,cases,files=validate_manifest(m)
     errors=seq(parse_json(read_regular(directory/'errors.json',8*1024*1024)),2000)
@@ -390,6 +391,18 @@ def git_text(cmd,cwd,*args):
     try:return cmd.git(cwd,*args).stdout.decode('ascii').strip()
     except UnicodeError:raise SyncError('Git devolvió una identidad inesperada.') from None
 
+def blob_matches(blob,expected_sha,expected_bytes=None):
+    """Match exact Git bytes or complete CRLF conversion of allowlisted UTF-8 LF text."""
+    if (expected_bytes is None or expected_bytes==len(blob)) and hashlib.sha256(blob).hexdigest()==expected_sha:
+        return True
+    if b'\n' not in blob or b'\r' in blob or blob.startswith(b'\xef\xbb\xbf'):
+        return False
+    try:text=blob.decode('utf-8',errors='strict')
+    except UnicodeDecodeError:return False
+    if any((ord(c)<32 or 127<=ord(c)<=159 or c=='\ufeff') and c not in '\n\t' for c in text):return False
+    if expected_bytes is not None and expected_bytes!=len(blob)+blob.count(b'\n'):return False
+    return hashlib.sha256(blob.replace(b'\n',b'\r\n')).hexdigest()==expected_sha
+
 def verify_provenance(cmd,repo,summary,files):
     src=summary['source'];commit=hex_value(src['commit'],HEX40)
     need(cmd.git(repo,'merge-base','--is-ancestor',commit,'HEAD',ok=False).returncode==0,
@@ -397,11 +410,11 @@ def verify_provenance(cmd,repo,summary,files):
     for key,sub in (('srcTree','src'),('examplesTree','examples')):
         need(git_text(cmd,repo,'rev-parse',commit+':cineforge/'+sub)==src[key],'Árbol medido distinto del commit oficial.')
     runner=cmd.git(repo,'show',commit+':cineforge/scripts/cinebench.py').stdout
-    need(hashlib.sha256(runner).hexdigest()==src['benchmarkScriptSha256'],'El ejecutor medido no coincide con el commit oficial.')
+    need(blob_matches(runner,src['benchmarkScriptSha256']),'El ejecutor medido no coincide con el commit oficial.')
     for name,p in files.items():
         need(name in HTTP_FILES|{'examples/films.js'})
         b=cmd.git(repo,'show',commit+':cineforge/'+name).stdout
-        need(len(b)==p['bytes'] and hashlib.sha256(b).hexdigest()==p['sha256'],'Un archivo HTTP medido difiere del commit oficial.')
+        need(blob_matches(b,p['sha256'],p['bytes']),'Un archivo HTTP medido difiere del commit oficial.')
 
 def verify_existing_branch(cmd,repo,head,path,data):
     hex_value(head,HEX40)
@@ -506,13 +519,18 @@ def main(argv=None):
     p.add_argument('--sync-gh',action='store_true');p.add_argument('--sync-existing',type=Path);p.add_argument('--sync-dry-run',action='store_true');p.add_argument('--out',type=Path)
     a,rest=p.parse_known_args(argv)
     need(a.sync_gh,'Usa npm run bench:gpu:sync para autorizar este PR de resumen.')
+    try:require_benchmarks_checkout()
+    except ValueError as e:raise SyncError(str(e)) from None
     need(not any(x in rest for x in ('--test','--sync-gh','--sync-existing','--sync-dry-run')))
     if a.sync_existing is not None:
         need(not rest and a.out is None,'--sync-existing no se combina con opciones de render.')
-        folder=a.sync_existing;bench_exit=None
+        try:folder=validated_benchmarks_path(a.sync_existing)
+        except ValueError as e:raise SyncError(str(e)) from None
+        bench_exit=None
     else:
         need(a.sync_dry_run or '--preflight' not in rest,'Un preflight CPU solo admite --sync-dry-run.')
-        folder=a.out or Path.home()/'CineForge-benchmarks'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        try:folder=validated_benchmarks_path(a.out or default_benchmarks_root()/datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+        except ValueError as e:raise SyncError(str(e)) from None
         bench=subprocess.run([sys.executable,'scripts/cinebench.py',*rest,'--out',str(folder)])
         bench_exit=bench.returncode
         need(bench_exit in (0,2),'El banco no terminó; no se sincroniza.')

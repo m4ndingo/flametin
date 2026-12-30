@@ -1,3 +1,4 @@
+import {preC116PointShadowSource} from './c116-point-shadow-frozen-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -58,7 +59,7 @@ function assertRectPack(r,f,groupSize){
 for(const [traversal,mobile,_base,groupSize,expectedSHA] of routes)test(`Rect actual host ${traversal}/${mobile}: lazy exact WGSL, ABI/bindings, ON/move/OFF fresh`,async()=>{
  const m=mock({traversal,mobile}),r=m.r;try{
   const old=await prior(m);assert.equal(m.modules.length,0);assert.equal(old.uniform.size,448);
-  const f=fixture();await r.setFrame(f,opts);assert.equal(old.uniform.destroyCount,1);assert.equal(m.modules.length,1);assert.equal(sha(m.modules[0].code),expectedSHA);assertRectPack(r,f,groupSize);
+  const f=fixture();await r.setFrame(f,opts);assert.equal(old.uniform.destroyCount,1);assert.equal(m.modules.length,1);assert.equal(sha(preC116PointShadowSource(m.modules[0].code)),expectedSHA);assertRectPack(r,f,groupSize);
   const p1=r.tracePipeline,rect=r.uniform;await r.sample(2,{present:false});assert.equal(r.samples,2);assert.equal(new Uint32Array(rect.bytes.buffer)[38],1);
   const moved=fixture('on',.4);await r.setFrame(moved,opts);assertRectPack(r,moved,groupSize);assert.equal(rect.destroyCount,1);assert.equal(r.tracePipeline,p1);assert.equal(m.modules.length,1);
   await assert.rejects(r.sample(1,{present:false,shouldCancel:()=>true}),/Preview cancellation/);
@@ -193,7 +194,7 @@ test('Rect public static create compiles only stock modules; rectangle compile o
   r=await WebGpuRenderer.create(canvas,{traversal:'compat',mobileMode:'balanced'});
   assert.equal(m.modules.length,2);assert(!m.modules.some(m=>m.label.includes('RectLight')));
   await r.setFrame(fixture('off'),opts);assert.equal(m.modules.length,2);
-  await r.setFrame(fixture(),opts);assert.equal(m.modules.length,3);assert.equal(sha(m.modules[2].code),routes[2][4]);assertRectPack(r,fixture(),8);
+  await r.setFrame(fixture(),opts);assert.equal(m.modules.length,3);assert.equal(sha(preC116PointShadowSource(m.modules[2].code)),routes[2][4]);assertRectPack(r,fixture(),8);
  }finally{r?.dispose();if(navigatorDescriptor)Object.defineProperty(globalThis,'navigator',navigatorDescriptor);else delete globalThis.navigator;}
 });
 test('Rect low-level active animation captures original packed pose before queue, rejects synchronous mutation',async()=>{

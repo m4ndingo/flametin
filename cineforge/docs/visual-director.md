@@ -47,7 +47,7 @@ La ruta es opcional; usa la versión de los scripts realmente disponible en el c
 
 ## Puerta de calidad: película física en movimiento
 
-La calidad de un solo cuadro de Cycles a muchos samples no se transfiere automáticamente a una secuencia calculada con resolución y samples inferiores. El clip inicial de ALTA `proof/alta-cycles-motion.mp4` se registró como 384×216, 12 FPS, 5 muestras por píxel y 1 s a partir del instante 2,8 s; es una prueba de movimiento, no una prueba de acabado cinematográfico. El informe de exportación confirma 12 fotogramas decodificados, no la ausencia de ruido o desenfoque. El usuario detectó puntos y emborronamiento al reproducir: por tanto, el siguiente control debe ser la secuencia misma, no otro cuadro aislado de alta calidad.
+La calidad de un solo cuadro de Cycles a muchos samples no se transfiere automáticamente a una secuencia calculada con resolución y samples inferiores. El clip inicial de ALTA (archivo histórico privado `proof/alta-cycles-motion.mp4`, no distribuido en esta edición local) se registró como 384×216, 12 FPS, 5 muestras por píxel y 1 s a partir del instante 2,8 s; es una prueba de movimiento, no una prueba de acabado cinematográfico. El informe de exportación confirma 12 fotogramas decodificados, no la ausencia de ruido o desenfoque. El usuario detectó puntos y emborronamiento al reproducir: por tanto, el siguiente control debe ser la secuencia misma, no otro cuadro aislado de alta calidad.
 
 ### Protocolo
 

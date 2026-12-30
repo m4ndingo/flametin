@@ -29,7 +29,7 @@ const films=catalog.films;
 const apiPresent=!!globalThis.navigator?.gpu;
 const state={
   renderer:null,film:null,rectInspectionBlocked:false,time:2.8,width:1280,height:720,resolutionMode:null,target:32,
-  samples:0,outputSamples:0,lastOutputAt:0,prepared:false,prepMs:0,computeMs:0,initMs:0,sampleMs:0,verificationMs:0,presentationMs:0,firstSampleMs:null,firstVisibleMs:null,actualWidth:null,actualHeight:null,frameTriangleCount:null,metricTask:null,taskStartMs:null,taskElapsedMs:0,mobileModeRequested:'auto',mobileModeActual:null,retryCount:0,retryMs:0,presentations:0,batchSize:0,sampleEstimateMs:0,
+  samples:0,outputSamples:0,lastOutputAt:0,prepared:false,prepMs:0,computeMs:0,initMs:0,initKind:null,sampleMs:0,verificationMs:0,presentationMs:0,firstSampleMs:null,firstVisibleMs:null,actualWidth:null,actualHeight:null,frameTriangleCount:null,metricTask:null,taskStartMs:null,taskElapsedMs:0,mobileModeRequested:'auto',mobileModeActual:null,retryCount:0,retryMs:0,presentations:0,batchSize:0,sampleEstimateMs:0,
   info:null,adapterInfo:null,software:false,mode:'idle',ready:false,
   frameKey:null,frameTime:null,frameParameterMode:'A',hasFrame:false,autoScrub:false,error:null,parameters:null,previewMode:explicitPreview?'raster':'off',previewVisible:null,previewFailed:false,heldVisible:false,awaitingFirst:false,frameVerification:null,framePreparation:null,readbackVisible:false,compareActive:false,physicalCompareActive:false,diagnosticVisible:false,diagnosticStale:false
 };
@@ -122,11 +122,11 @@ async function workerRawFrame(preparation,time,signal){
   return {raw:result.raw,preparation:{source:'worker',cached:false,wallMs:localTime()-start,timings:result.timings}};
  }catch(error){perfMark(error?.name==='AbortError'?'worker-frame-cancelled':'worker-frame-error');throw error;}
 }
-function invalidatePreviewBuild({forgetIntent=true}={}){
+function invalidatePreviewBuild({forgetIntent=true,preserveRasterInitialization=false}={}){
  ++previewBuildEpoch;
  previewBuildController?.abort();previewBuildController=null;
  if(previewBuildRAF!==null){cancelAnimationFrame(previewBuildRAF);previewBuildRAF=null;}
- if(forgetIntent)livePreview?.invalidateIntent?.();
+ if(forgetIntent)livePreview?.invalidateIntent?.(preserveRasterInitialization?{preserveRasterInitialization:true,projectKey:state.film?.id}:undefined);
 }
 const syncSelection=()=>typeof state.film?.frame==='function'&&!queryPending;
 const loadedSelection=()=>workerEligible()?!!currentFramePreparation():syncSelection();
@@ -600,18 +600,21 @@ function requestLivePreview({invalidateFinal=false}={}){
     });
     return true;
   }
-  invalidatePreviewBuild();
+  // Retire the old frame before a deferred/Worker rebuild, without throwing
+  // away submitted base programs for this exact raster project. Mode,
+  // project, cancel, suspend and dispose paths retain hard invalidation.
+  invalidatePreviewBuild({preserveRasterInitialization:state.previewMode==='raster'});
   const ticket=previewBuildEpoch, expected=key(), mode=state.previewMode;
   $('gpu-live-status').textContent=currentFramePreparation()?'Preparando vista solicitada en un Worker…':!explicitPreview?'Preparando vista local de compatibilidad; la carga puede bloquear momentáneamente…':'Preparando vista solicitada…';
   // Defer CPU procedural construction as well as GPU submission. Only the
   // latest slider edit in a paint interval may construct a frame.
   const build=()=>{
    previewBuildRAF=null;refreshControls();
-   if(ticket!==previewBuildEpoch||key()!==expected||operation||loadingProject||mode!==state.previewMode)return;
+   if(ticket!==previewBuildEpoch||key()!==expected||operation||loadingProject||mode!==state.previewMode||state.previewFailed)return;
    const preparation=currentFramePreparation();
    if(!preparation){buildLivePreview();return;}
    const controller=new AbortController();previewBuildController=controller;
-   const current=()=>ticket===previewBuildEpoch&&key()===expected&&!operation&&!loadingProject&&mode===state.previewMode&&!controller.signal.aborted;
+   const current=()=>ticket===previewBuildEpoch&&key()===expected&&!operation&&!loadingProject&&mode===state.previewMode&&!state.previewFailed&&!controller.signal.aborted;
    perfMark('preview-frame-start');
    workerRawFrame(preparation,state.time,controller.signal).then(result=>{
     if(!current())return;
@@ -697,8 +700,13 @@ function clearFrameVerification(){
 }
 function verificationDetails(report){
   let detail=report.status==='ok'?'Geometría detectada':report.status==='sky-only'?'Cielo intencional (la cámara no cruza geometría)':report.status==='empty-geometry'?'La GPU no detectó la geometría esperada':'No se pudo verificar el fotograma';
-  if(Number.isFinite(report.hitPixels)&&Number.isFinite(report.pixelCount))detail+=' · GPU '+report.hitPixels+'/'+report.pixelCount+' rayos comprobados';
+  // Hit count is not mask agreement: unobstructed sky rays can be valid.
+  if(Number.isFinite(report.hitPixels)&&Number.isFinite(report.pixelCount))detail+=' · GPU '+report.hitPixels+'/'+report.pixelCount+' impactos en rayos de prueba';
   if(Number.isFinite(report.expectedHitPixels))detail+=' · CPU esperaba '+report.expectedHitPixels+' impactos';
+  if(Number.isFinite(report.maskMatches)&&Number.isFinite(report.pixelCount)){
+    detail+=' · Máscara CPU/GPU '+report.maskMatches+'/'+report.pixelCount+' concordantes';
+    if(report.maskStatus==='mismatch')detail+=' (no concordante)';
+  }else if(Number.isFinite(report.pixelCount)&&report.pixelCount>0)detail+=' · Máscara CPU/GPU sin comparar';
   if(report.traversal)detail+=' · '+report.traversal;
   return detail;
 }
@@ -754,6 +762,15 @@ function startStageClock(){clearInterval(stageTimer);stageTimer=setInterval(()=>
 function stopStageClock(){clearInterval(stageTimer);stageTimer=null;$('gpu-status').textContent=stageMessage;}
 function refreshProjectBackLinks() {
   const href=catalog.link('./index.html',state.film,state.time,state.resolutionMode?[state.width,state.height]:null);
+  // Only a known ordinary selection can advertise the independent P viewer.
+  // P remains demand-only; the current R framing and original back link stay
+  // intact. Never turn a protected, unresolved or warned selection into P.
+  const explore=$('gpu-explore-link');
+  const exploreHref=!queryPending&&!selectionWarning&&!protectedPackFilm(state.film)&&!hasInspectionQuery(params)&&params.get('ui')!=='0'
+    ?catalog.link('./index.html',state.film,state.time,[state.width,state.height]):null;
+  explore.hidden=!exploreHref;
+  if(exploreHref)explore.setAttribute('href',exploreHref+'&view=free&quality=draft');
+  else explore.removeAttribute('href');
   const {study,experiment}=researchProjectContext(catalog.studies,state.film?.id);
   $('gpu-study-link').setAttribute('href',releasePageUrl('./research.html',state.film?{film:study?.id??state.film.id}:null));
   $('gpu-study-link').textContent=catalog.isLocal(state.film?.id)?'Ver borrador local en el catálogo ↗':experiment?'Experimento · volver a la comparación del estudio '+study.title+' ↗':'Ver estudio comparativo de este proyecto ↗';
@@ -831,7 +848,10 @@ function renderPerformanceSummary(shown){
  const times='Prep '+perfTime(actual?state.prepMs:null)+' · 1ª visible '+perfTime(state.firstVisibleMs)+' · '+(split?'GPU '+perfTime(trace)+' · filtro '+perfTime(filter):'GPU/filtro '+perfTime(measured?state.sampleMs:null))+' · verif. '+perfTime(measured?state.verificationMs:null)+' · total '+perfTime(elapsed);
  const prep=state.framePreparation;
  const worker=prep?.source==='worker-pack'?' · Escena/BVH Worker '+perfTime(prep.wallMs)+' (carga '+perfTime(prep.loadWallMs)+'; cálculo escena '+perfTime(prep.timings?.frameMs)+'; ajustes '+perfTime(prep.timings?.adjustMs)+'; BVH '+perfTime(prep.timings?.buildMs)+'; parámetros/ropes/sondas '+perfTime(prep.timings?.paramsMs+prep.timings?.escapesMs+prep.timings?.probeMs)+'; pack/subida/esperas '+perfTime(prep.packUploadWallMs)+')':prep?.source==='worker'?' · Escena Worker '+(prep.cached?'en caché':perfTime(prep.wallMs))+(prep.timings?.frameMs!==undefined?' ('+(prep.cached?'cálculo CPU previo ':'cálculo CPU ')+perfTime(prep.timings.frameMs)+')':''):'';
- const details='Inicialización '+perfTime(state.initMs||null)+worker+' · BVH CPU '+perfTime(actual?info.buildMs:null)+' · 1ª muestra GPU '+perfTime(state.firstSampleMs)+' · presentación extra '+perfTime(state.presentationMs||null)+' · '+state.presentations+' presentaciones'+(Number.isFinite(info.tileSize)?' · bloques '+info.tileSize+' px'+(info.tileBatch?' × '+info.tileBatch+' por espera':''):'')+(state.retryMs?' · intento equilibrado fallido '+perfTime(state.retryMs):'')+(info.traversalDetail?' · '+info.traversalDetail:'')+'. Los tiempos de traza y filtro incluyen esperas de la GPU; 1ª visible y total son tiempo transcurrido.';
+ const startup=state.initKind==='new'?info.startupTimings:null;
+ const init=state.initKind==='reused'?'dispositivo reutilizado':state.initKind==='new'?'nuevo dispositivo '+perfTime(state.initMs):perfTime(null);
+ const stages=startup?' (adaptador '+perfTime(startup.adapterMs)+'; dispositivo '+perfTime(startup.deviceMs)+'; info WGSL trazado/post '+perfTime(startup.traceInfoMs)+' / '+perfTime(startup.presentInfoMs)+'; pipelines trazado/post '+perfTime(startup.tracePipelineMs)+' / '+perfTime(startup.presentPipelineMs)+')':'';
+ const details='Inicialización: '+init+stages+worker+' · BVH CPU '+perfTime(actual?info.buildMs:null)+' · 1ª muestra GPU '+perfTime(state.firstSampleMs)+' · presentación extra '+perfTime(state.presentationMs||null)+' · '+state.presentations+' presentaciones'+(Number.isFinite(info.tileSize)?' · bloques '+info.tileSize+' px'+(info.tileBatch?' × '+info.tileBatch+' por espera':''):'')+(state.retryMs?' · intento equilibrado fallido '+perfTime(state.retryMs):'')+(info.traversalDetail?' · '+info.traversalDetail:'')+'. Los tiempos de traza y filtro incluyen esperas de la GPU; 1ª visible y total son tiempo transcurrido.';
  $('gpu-perf-config').textContent=config;$('gpu-perf-times').textContent=times;$('gpu-perf-details-text').textContent=details;
 }
 function refreshMetrics() {
@@ -846,7 +866,7 @@ function refreshMetrics() {
   $('gpu-timing').textContent='Preparación escena/BVH y subida: '+(state.prepared?formatMs(state.prepMs):'—')+
     (state.prepared&&Number.isFinite(report.buildMs)?(report.geometryReused?' · BVH reutilizada':' · BVH CPU: '+formatMs(report.buildMs)):'')+
     ' · Traza/filtro GPU: '+(state.sampleMs>0?formatMs(state.sampleMs):'—')+' · Verificación: '+(state.verificationMs>0?formatMs(state.verificationMs):'—')+' · Presentación: '+(state.presentationMs>0?formatMs(state.presentationMs):'—')+
-    (state.initMs?' · Inicialización: '+formatMs(state.initMs):'')+
+    (state.initKind==='new'?' · Inicialización: '+formatMs(state.initMs):state.initKind==='reused'?' · Dispositivo reutilizado':'')+
     (state.presentations?' · '+state.presentations+' presentaciones · último lote '+state.batchSize+' spp':'')+
     (state.retryMs?' · intento equilibrado fallido: '+formatMs(state.retryMs):'');
   const remaining=Math.max(0,state.target-shown);
@@ -913,7 +933,10 @@ async function ensureRenderer(signal) {
   const finiteVolume=finiteDryAdvertised(state.film);
   if(finiteVolume&&state.mobileModeRequested==='safe')throw Error('Niebla finita requiere modo Equilibrada (o Auto); Segura no está verificada.');
   const requested=finiteVolume?'balanced':state.mobileModeRequested;
-  if(state.renderer?.isUsable!==false&&state.renderer&&rendererModeRequested===requested)return state.renderer;
+  if(state.renderer?.isUsable!==false&&state.renderer&&rendererModeRequested===requested){
+    if(state.initKind===null)state.initKind='reused';
+    return state.renderer;
+  }
   if(state.renderer)forgetDevice({preserveCount:false});
   announce('Solicitando el adaptador y compilando el motor WebGPU…');
   const begin=localTime();
@@ -934,7 +957,7 @@ async function ensureRenderer(signal) {
     }
     if(text&&operation&&!operation.signal.aborted)announce(text);
   }});
-  created=r;state.renderer=r;rendererModeRequested=requested;state.ready=true;state.initMs=localTime()-begin;
+  created=r;state.renderer=r;rendererModeRequested=requested;state.ready=true;state.initMs=localTime()-begin;state.initKind='new';
   state.mobileModeActual=r.info?.mobileMode||null;
   $('gpu-mobile-mode-status').textContent=state.mobileModeActual?(finiteVolume?'Niebla finita requiere compat-direccional · ':'')+(state.mobileModeActual==='safe'?'Segura':'Equilibrada')+' activa · '+(r.info?.tileSize||'—')+' px por bloque'+(r.info?.tileBatch?' · '+r.info.tileBatch+' bloques por espera':'')+'. Misma resolución y muestras.':'Ruta de dispositivo estándar; no se cambia la calidad.';
   if(creationLoss||r.lost){const reason=creationLoss||r.lost;lostNotices.set(r,reason);throw Error('WebGPU device lost: '+reason);}
@@ -1085,7 +1108,7 @@ function runTask(mode,fn,{resume=false}={}) {
   const frozenFrame=exactRaster?frameRequestSnapshot():null;
   invalidatePB({keepPreview:preserved});
   if(state.compareActive)stopCompare();if(arWasActive)stopPhysicalCompare();
-  const controller=new AbortController();operation=controller;desiredPause=false;state.mode=mode;state.metricTask=mode;state.error=null;state.taskStartMs=(moduleLoadedAt||localTime())-(resume?state.taskElapsedMs:0);moduleLoadedAt=0;modulePrepMs=0;if(!resume){state.taskElapsedMs=0;state.retryCount=0;state.retryMs=0;state.initMs=0;state.actualWidth=null;state.actualHeight=null;state.frameTriangleCount=null;state.firstVisibleMs=null;state.firstSampleMs=null;state.framePreparation=null;}
+  const controller=new AbortController();operation=controller;desiredPause=false;state.mode=mode;state.metricTask=mode;state.error=null;state.taskStartMs=(moduleLoadedAt||localTime())-(resume?state.taskElapsedMs:0);moduleLoadedAt=0;modulePrepMs=0;if(!resume){state.taskElapsedMs=0;state.retryCount=0;state.retryMs=0;state.initMs=0;state.initKind=null;state.actualWidth=null;state.actualHeight=null;state.frameTriangleCount=null;state.firstVisibleMs=null;state.firstSampleMs=null;state.framePreparation=null;}
   setOutputView(false);
   const restorePreview=mode==='checking'&&hasPreview();
   state.awaitingFirst=mode!=='checking'&&!resume;
@@ -1273,7 +1296,7 @@ function startStill(resume=false,{continuation=false}={}) {
           if(opts.pack?.attempted){if(packSelected(opts.pack))markPackRetry();const verification=error?.name==='FrameVerificationError'?state.frameVerification:null;clearCurrentFrame();if(!loss)forgetDevice({preserveCount:false});if(verification)recordVerification(verification);}
           throw error;
         }
-        state.retryCount=1;state.retryMs=localTime()-state.taskStartMs;restoreRetainedPreview();forgetDevice();clearCurrentFrame();state.awaitingFirst=true;state.initMs=0;
+        state.retryCount=1;state.retryMs=localTime()-state.taskStartMs;restoreRetainedPreview();forgetDevice();clearCurrentFrame();state.awaitingFirst=true;state.initMs=0;state.initKind=null;
         state.mobileModeRequested='safe';$('gpu-mobile-mode').value='safe';state.mobileModeActual=null;
         $('gpu-mobile-mode-status').textContent='La carga equilibrada perdió el dispositivo. Reintento único seguro con la misma calidad.';
         announce('La GPU perdió el dispositivo en equilibrada. Reintentando una vez en modo seguro · '+opts.width+' × '+opts.height+' · '+opts.target+' spp.');
@@ -1559,7 +1582,8 @@ async function initialize() {
   if(selectionWarning)console.warn(selectionWarning);
   refreshControls();refreshMetrics();perfMark('shell-ready');
 }
-for(const id of ['gpu-back-link','gpu-brand-link','gpu-research-nav','gpu-study-link'])$(id).addEventListener('click',e=>{
+for(const id of ['gpu-back-link','gpu-brand-link','gpu-research-nav','gpu-study-link','gpu-explore-link'])$(id).addEventListener('click',e=>{
+  if(id==='gpu-explore-link'&&$('gpu-explore-link').hidden){e.preventDefault();return;}
   if(operation){e.preventDefault();announce('Cancela o termina el trabajo activo antes de volver al proyecto.');}
 });
 window.cineforgeGpu={state,projects:catalog.projects,loadedFilms:films,startStill,pause:()=>$('gpu-pause').click(),cancel:()=>$('gpu-cancel').click(),runBenchmark,runExport,checkAdapterOnly,get renderer(){return state.renderer;},get busy(){return !!operation||loadingProject;},get parameterPanel(){return parameterPanel;},setPreviewMode,setCompareMode,setPhysicalCompareMode,startDiagnostic,closeDiagnostic,openTripleAnalysis,requestLivePreview,exportPlan,changeScene,registerProjectModule,chooseSampleBatch};

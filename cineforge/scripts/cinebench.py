@@ -1,15 +1,89 @@
 #!/usr/bin/env python3
 """CineForge 0.5.82. Ejecutar desde cineforge/. El código fuente del motor no se modifica."""
-import os, shutil
+import os, shutil, stat
 from cinebench_report import write_report
 import argparse, asyncio, base64, csv, hashlib, json, math, platform, re
 import statistics, subprocess, sys, time, traceback, threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 SHA = '8cf0f57c921bd17804f2a8b4b8b4e9c007756a22'
 NODE=os.environ.get('CINEBENCH_NODE','node')
+CINEFORGE_ROOT=Path(__file__).resolve().parents[1]
+def default_benchmarks_root():
+    override=os.environ.get('CINEBENCH_OUT_DIR','').strip()
+    return Path(override).expanduser() if override else Path.home()/'CineForge-benchmarks'
+
+def benchmark_checkout_roots():
+    # Protect the served directory AND the containing Git checkout. Ancestor
+    # marker fallback also works if Git is missing (a local run is allowed).
+    root=CINEFORGE_ROOT.resolve()
+    roots={root}
+    for parent in (root,*root.parents):
+        marker=parent/'.git'
+        if marker.is_file() or (marker.is_dir() and (marker/'HEAD').is_file()):
+            roots.add(parent.resolve())
+    try:
+        g=subprocess.run(['git','-C',str(root),'rev-parse','--show-toplevel'],
+                         capture_output=True,text=True,encoding='utf8',errors='strict',timeout=5)
+        if g.returncode==0 and g.stdout.strip():roots.add(Path(g.stdout.strip()).resolve())
+    except (OSError,UnicodeError,subprocess.TimeoutExpired):
+        pass
+    return roots
+
+def require_benchmarks_checkout():
+    # The JS preflight resolves modules and local_server from cwd. Do not
+    # permit an absolute runner path from checkout A to serve checkout B
+    # while applying A's output protection or provenance.
+    if Path.cwd().resolve()!=CINEFORGE_ROOT or not (CINEFORGE_ROOT/'src/webgpu-renderer.js').is_file():
+        raise ValueError('Ejecuta CineBench desde la misma carpeta flametin/cineforge/ del ejecutor.')
+
+def ambiguous_windows_path(path):
+    # Refuse device namespace spellings, drive-relative inputs and alternate
+    # data streams. A normal UNC path or absolute drive path is still subject
+    # to resolved ancestry and no-reparse checks.
+    value=str(path)
+    p=PureWindowsPath(value)
+    slash=chr(92); namespace=value.replace('/',slash)
+    return (namespace.startswith((slash*2+'?'+slash,slash*2+'.'+slash)) or bool(p.drive and not p.is_absolute()) or
+            any(':' in part for part in p.parts[1 if p.anchor else 0:]))
+
+def linked_or_reparse(info):
+    return (stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400)
+            or bool(getattr(info,'st_reparse_tag',0)))
+
+def validated_benchmarks_path(path):
+    # .gitignore does not block our loopback Python HTTP server. Validate
+    # both the requested path and the resolved destination, before any write.
+    # Reject symlinks/junctions along the requested route; never create an
+    # alias in the served tree. This is not a security sandbox for arbitrary
+    # aliases created independently elsewhere or concurrent path mutation.
+    error='Usa una carpeta CineBench fuera del repositorio y servidor, sin enlaces ni junctions.'
+    try:
+        requested=Path(path).expanduser()
+        if '..' in requested.parts or (os.name=='nt' and ambiguous_windows_path(requested)):
+            raise ValueError(error)
+        absolute=requested.absolute()
+        lexical=Path(os.path.abspath(absolute))
+        resolved=absolute.resolve()
+        roots=benchmark_checkout_roots()
+        if any(v.is_relative_to(root) for v in (lexical,resolved) for root in roots):raise ValueError(error)
+        # Compare existing ancestor identities as well as strings. This is
+        # important for a platform alias (e.g. DOS short name) spelling the
+        # same physical checkout differently. Unknown/concurrent path changes
+        # remain outside this non-adversarial local path preflight.
+        identities={(info.st_dev,info.st_ino) for info in (root.stat() for root in roots)}
+        for part in (absolute,*absolute.parents):
+            try: info=part.lstat()
+            except FileNotFoundError:continue
+            if linked_or_reparse(info) or not stat.S_ISDIR(info.st_mode):
+                raise ValueError(error)
+            if info.st_ino and (info.st_dev,info.st_ino) in identities:
+                raise ValueError(error)
+        return resolved
+    except (OSError,RuntimeError,ValueError):
+        raise ValueError(error) from None
 # Git trees of the PR #7 merge. Remain comparable across documentation and runner commits.
 BASE_TREES={'src':'ddba97def774d4db4748459a29bd0fdee0e6bae9','examples':'cff76c963dbf00403a63336feb67e45fa94590d1'}
 MODULES = ['extended-lighting-regression.js','c64-light-bloom-combined.js','c65-finite-dry-chart.js']
@@ -71,8 +145,10 @@ console.log(JSON.stringify({server,files,cases}));
 """
 
 # One renderer and one canvas per backend and case. A fresh setFrame for every R draw.
-INIT = r"""async ({c,b,width,height})=>{
+INIT = r"""async ({c,b,width,height,timeoutMs})=>{
  const start=performance.now(), now=()=>performance.now();
+ const mark=stage=>{window.cinebenchStage=stage;};
+ mark('import');
  const [{films},{assertFiniteDryFilmFrame},mod]=await Promise.all([
   import(location.origin+'/examples/'+c.mod),import(location.origin+'/src/finite-dry-route.js'),
   import(location.origin+(b==='P'?'/src/renderer.js':'/src/webgpu-renderer.js'))]);
@@ -85,9 +161,17 @@ INIT = r"""async ({c,b,width,height})=>{
  canvas.width=width;canvas.height=height;canvas.style.maxWidth='100%';
  document.body.replaceChildren(canvas);
  const tick=now();
- const r=b==='P'?await mod.Renderer.createAsync(canvas):
+ mark('renderer-init');
+ // Keep the benchmark's requested deadline, rather than silently using
+ // the shorter interactive-viewer 60s WebGL polling default. The outer
+ // Playwright deadline still bounds the complete initialization/draw.
+ const compile={maxWaitMs:timeoutMs,onStatus:e=>{
+  mark(e.group==='base'?'webgl-base-shaders':e.group?'webgl-optional-shaders':'renderer-init');
+ }};
+ const r=b==='P'?await mod.Renderer.createAsync(canvas,compile):
   await mod.WebGpuRenderer.create(canvas,{mobileMode:'balanced',traversal:'compat'});
  const initMs=now()-tick;
+ mark('adapter');
  const g=r.gl, adapter=b==='P'?{}:{...r.info.adapter};
  if(b==='P'){
   const ext=g.getExtension('WEBGL_debug_renderer_info');
@@ -101,38 +185,39 @@ INIT = r"""async ({c,b,width,height})=>{
  }
  window.cleanup=()=>{r.dispose();if(g)g.getExtension('WEBGL_lose_context')?.loseContext()};
  window.draw=async spp=>{
+  mark('frame');
   if(document.hidden)throw Error('Pestaña oculta');
   const t0=now(), frame=f.frame(c.t), frameMs=now()-t0;
   if(frame.time!==c.t||!equalPose(frame.camera,c.camera))throw Error('Pose distinta');
   assertFiniteDryFilmFrame(f,frame);
   let t=now(),detail,verification,verifyMs,presentMs,prepMs,renderMs;
   if(b==='P'){
-   await r.prepareFrameAsync(frame); g.finish();prepMs=now()-t;t=now();
-   detail=r.render(frame,{quality:'auto'});g.finish();
+   mark('prepare');await r.prepareFrameAsync(frame,compile);mark('prepare');g.finish();prepMs=now()-t;t=now();
+   mark('render');detail=r.render(frame,{quality:'auto'});g.finish();
    const pixel=new Uint8Array(4);g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,pixel);renderMs=now()-t;
    if(g.isContextLost()||g.getError()!==g.NO_ERROR||g.drawingBufferWidth!==width||g.drawingBufferHeight!==height)
     throw Error('WebGL2: error, pérdida o tamaño distinto');
    if(!!detail.extendedLighting!==c.ext||detail.extendedLightingLocalShadows||
       (c.finite&&detail.finiteVolumePreview!=='unavailable'))throw Error('Ruta P inesperada');
   }else{
-   await r.setFrame(frame,{width,height,reuseKey:null});
+   mark('prepare');await r.setFrame(frame,{width,height,reuseKey:null});
    await r.device.queue.onSubmittedWorkDone();prepMs=now()-t;
    if(r.samples||r.outputSamples||r.width!==width||r.height!==height||r.info.geometryReused||
      !!r.info.finiteVolume!==c.finite||!!r.info.gaussianBloom!==c.gaussian||
      !!r.info.extendedLighting!==c.ext||r.info.pointLightCount!==c.lights||
      r.info.triangleCount!==c.triangles||c.ext&&(!r.info.extendedLightingLocalShadows||r.info.lightingUniformBytes!==816))
      throw Error('Dimensiones, pack o ruta R distintos');
-   t=now();await r.sample(spp,{filter:true,present:false});
+   t=now();mark('render');await r.sample(spp,{filter:true,present:false});
    await r.device.queue.onSubmittedWorkDone();renderMs=now()-t;
    if(r.samples!==spp||r.outputSamples!==spp||!r.isUsable)throw Error('Acumulación o filtro incompletos');
-   t=now();verification=await r.verifyFrame();verifyMs=now()-t;
+   t=now();mark('verify');verification=await r.verifyFrame();verifyMs=now()-t;
    if(verification.status!=='ok'||verification.maskStatus!=='match')throw Error('Máscara sin acreditar '+JSON.stringify(verification));
-   t=now();await r.present();await r.device.queue.onSubmittedWorkDone();presentMs=now()-t;
+   t=now();mark('present');await r.present();await r.device.queue.onSubmittedWorkDone();presentMs=now()-t;
    detail={...r.info};
   }
   const frameWallMs=now()-t0;
   if(document.hidden||canvas.width!==width||canvas.height!==height)throw Error('Visibilidad o resolución inválida');
-  t=now();
+  t=now();mark('capture');
   const blob=b==='P'?await new Promise(ok=>canvas.toBlob(ok,'image/png')):await r.capture();
   if(!blob||(g?g.isContextLost():!r.isUsable))throw Error('Captura inválida');
   const captureMs=now()-t;
@@ -144,7 +229,11 @@ INIT = r"""async ({c,b,width,height})=>{
    cpuSubmitMs:detail.cpuMs,meshUploadBytes:detail.meshCache?.uploadedBytes,meshBytes:detail.meshCache?.bytes,jsHeapBytes:performance.memory?.usedJSHeapSize??null,
    tracePerSppMs:b==='R'?detail.totalTraceMs/spp:null,verification,detail};
  };
- return {adapter,importMs,initMs,backend:b==='P'?'WebGL2':r.info.backend,userAgent:navigator.userAgent};
+ mark('ready');
+ // Device/pipeline startup is once per case. Keep the optional timings local;
+ // the existing public CineBench schema only projects its allowlisted fields.
+ return {adapter,importMs,initMs,backend:b==='P'?'WebGL2':r.info.backend,userAgent:navigator.userAgent,
+  startupTimings:b==='R'?r.info.startupTimings??null:null};
 }"""
 
 def dump(path, value):
@@ -167,7 +256,7 @@ def parse():
     p.add_argument('--warmup',type=int,default=1)
     p.add_argument('--motion',type=int,default=5,help='Poses TRANSFER desde 0.30 s a 25 fps, 0 desactiva')
     p.add_argument('--only',nargs='+',help='IDs exactos de las cartas, opcionalmente transfer')
-    p.add_argument('--out',type=Path,help='Carpeta nueva, por defecto en ~/CineForge-benchmarks')
+    p.add_argument('--out',type=Path,help='Carpeta nueva fuera del repo; por defecto ~/CineForge-benchmarks (o CINEBENCH_OUT_DIR)')
     p.add_argument('--channel',default='auto',choices=['auto','chrome','msedge','chromium'])
     p.add_argument('--timeout',type=int,default=240,help='Segundos por inicialización o fotograma')
     p.add_argument('--allow-software',action='store_true',help='Incluir adaptadores software o indeterminados en diagnóstico separado')
@@ -255,6 +344,27 @@ def telemetry(a,out,errors):
         stop.set()
         thread.join()
 
+# Local-only diagnostics. The public sanitizer counts errors and never copies
+# phase, category, stage or raw reason text into the result schema.
+BENCHMARK_BROWSER_STAGES = {'import','renderer-init','webgl-base-shaders',
+    'webgl-optional-shaders','adapter','ready','frame','prepare','render','verify','present','capture'}
+
+def local_case_error(e,phase,iteration=None,browser_stage=None):
+    reason=str(e) or type(e).__name__
+    if isinstance(e,(TimeoutError,asyncio.TimeoutError)):category='deadline'
+    elif 'La compilación GLSL sigue pendiente' in reason:category='shader_compile_timeout'
+    elif 'contexto perdido' in reason.lower() or 'context_lost_webgl' in reason.lower():category='context_lost'
+    elif any(m in reason for m in ['No WebGPU adapter','WebGPU unavailable','WebGL2 is required','Adaptador ']):category='adapter_unavailable'
+    elif 'Pestaña oculta' in reason or 'Visibilidad o resolución inválida' in reason:category='visibility_or_size'
+    elif 'Ruta P inesperada' in reason or 'Dimensiones, pack o ruta R distintos' in reason:category='route_mismatch'
+    elif 'PNG inválido' in reason or 'Captura inválida' in reason:category='capture_invalid'
+    elif 'CineForge link (' in reason:category='shader_link'
+    else:category='other'
+    record=dict(reason=reason,phase=phase,category=category)
+    if iteration is not None:record['iteration']=iteration
+    if isinstance(browser_stage,str) and browser_stage in BENCHMARK_BROWSER_STAGES:record['browserStage']=browser_stage
+    return record
+
 async def measure(a,out,log,rows,errors):
     from playwright.async_api import async_playwright
     from PIL import Image
@@ -294,11 +404,13 @@ async def measure(a,out,log,rows,errors):
                     continue
                 page=await ctx.new_page()
                 info={}
+                phase='navigation';i=None
                 print(key,b,flush=True)
                 try:
                     await page.goto(url+'cinebench-local.html')
                     await page.bring_to_front()
-                    info=await asyncio.wait_for(page.evaluate(INIT,dict(c=c,b=b,width=a.width,height=a.height)),a.timeout)
+                    phase='initialization'
+                    info=await asyncio.wait_for(page.evaluate(INIT,dict(c=c,b=b,width=a.width,height=a.height,timeoutMs=a.timeout*1000)),a.timeout)
                     kind=detect(info['adapter'],b)
                     info['kind']=kind
                     if kind!='hardware_probable' and not a.allow_software:
@@ -330,7 +442,10 @@ async def measure(a,out,log,rows,errors):
                     reason=str(e) or type(e).__name__
                     if any(m in reason for m in ['No WebGPU adapter','WebGPU unavailable','WebGL2 is required']):
                         disabled[b]=reason
-                    errors.append(dict(key=key,b=b,reason=reason,**info))
+                    try:
+                        stage=await asyncio.wait_for(page.evaluate('()=>window.cinebenchStage??null'),min(2,a.timeout))
+                    except Exception:stage=None
+                    errors.append(dict(key=key,b=b,**local_case_error(e,phase,i,stage),**info))
                     dump(out/'errors.json',errors)
                     print('INCOMPLETO',reason[:300],flush=True)
                 finally:
@@ -343,6 +458,8 @@ def stats(values):
     seq=sorted(values)
     return {'p50':statistics.median(seq),'p95':seq[math.ceil(.95*len(seq))-1],'max':seq[-1]}
 
+STARTUP_FIELDS=('adapterMs','deviceMs','contextMs','shaderSourceMs','shaderModuleMs','traceInfoMs','presentInfoMs','tracePipelineMs','presentPipelineMs','totalMs')
+
 def summarize(a,out,rows):
     groups={}
     for r in rows:
@@ -353,6 +470,13 @@ def summarize(a,out,rows):
         first=group[0]
         record=dict(key=key,b=b,t=first['t'],size=a.size,adapter=json.dumps(first['adapter'],sort_keys=True),kind=first['kind'],spp=first['spp'],n=len(group),
                     complete=len(group)==a.repeat,initMs=first['initMs'],importMs=first['importMs'])
+        # One cold receipt per series, not one observation per warmed frame.
+        startup=first.get('startupTimings')
+        if b=='R' and isinstance(startup,dict):
+            for field in STARTUP_FIELDS:
+                ms=startup.get(field)
+                if type(ms) in (float,int) and math.isfinite(ms) and ms>=0:
+                    record['startup_'+field]=ms
         for field in fields:
             values=[r[field] for r in group if isinstance(r.get(field),(int,float))]
             if len(values)==len(group):
@@ -446,8 +570,10 @@ def visual(a,out,log,rows,summary,errors):
 
 def main():
     a=parse()
-    if not Path('src/webgpu-renderer.js').is_file():sys.exit('Ejecuta desde flametin/cineforge/')
-    out=(a.out or Path.home()/'CineForge-benchmarks'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')).resolve()
+    try:require_benchmarks_checkout()
+    except ValueError as e:sys.exit(str(e))
+    try:out=validated_benchmarks_path(a.out or default_benchmarks_root()/datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+    except ValueError as e:sys.exit(str(e))
     out.mkdir(parents=True,exist_ok=False)
     print(out,flush=True)
     rows,errors=[],[]

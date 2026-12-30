@@ -62,11 +62,69 @@ class SummaryTests(unittest.TestCase):
     def setUp(self):
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name);self.run=self.root/'run';self.m,self.rows=fixture(self.run)
     def summary(self):return sync.build_summary(self.run)
+    def test_direct_build_summary_refuses_run_under_checkout_or_symlink(self):
+        # Only synthetic fixtures; no real user raw data. Rejection must occur
+        # before any attempt to parse/read internal files.
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            inside=Path(temp)/'synthetic_run';fixture(inside)
+            with self.assertRaisesRegex(sync.SyncError,'fuera del repositorio'):
+                sync.build_summary(inside)
+        alias=self.root/'external_alias'
+        try:alias.symlink_to(self.run,target_is_directory=True)
+        except OSError:self.skipTest('Host cannot create test symlink')
+        with self.assertRaisesRegex(sync.SyncError,'fuera del repositorio'):
+            sync.build_summary(alias)
+
+    def test_direct_sync_wrong_checkout_cwd_fails_before_read_or_write(self):
+        other=self.root/'another-checkout'/'cineforge';(other/'src').mkdir(parents=True)
+        (other/'src'/'webgpu-renderer.js').write_text('// synthetic',encoding='utf8')
+        for flags in (['--sync-existing',str(self.run)],['--preflight','--out',str(other/'raw-result')]):
+            p=subprocess.run([sys.executable,str(ROOT/'scripts/cinebench_sync.py'),'--sync-gh','--sync-dry-run',*flags],
+                             cwd=other,capture_output=True,text=True,timeout=30)
+            self.assertEqual(p.returncode,2)
+            self.assertIn('misma carpeta',p.stderr)
+            self.assertFalse((other/'raw-result').exists())
+
     def test_numeric_only_and_deterministic(self):
         s,f=self.summary();b=sync.validate_public_summary(s,f)
         self.assertEqual(s['status'],'complete');self.assertEqual(s['coverage'],dict(expectedSeries=2,observedSeries=2,completeSeries=2,errors=0,visualSeries=2))
         self.assertEqual(len(s['comparisons']),2);self.assertEqual(s['series'][1]['metrics']['renderMs'],{'p50':10,'p95':10,'max':10});self.assertFalse(s['gpuCertified'])
         self.assertNotIn(CANARY.encode(),b);self.assertNotIn(str(self.root).encode(),b);self.assertNotIn(b'pngBytes',b);self.assertEqual(b,sync.canonical(self.summary()[0]))
+    def test_local_startup_diagnostics_do_not_change_public_projection(self):
+        # New local-only startup/timeout diagnostics must not leak category
+        # strings, detailed timings or paths into the exact v1 projection.
+        original=self.summary()[0]
+        rows=copy.deepcopy(self.rows)
+        for row in rows:
+            row.update(startupTimings={'adapterMs':123.4,'tracePipelineMs':17.2,CANARY:987.6},
+                       browserStage=CANARY,benchmarkPhase=CANARY)
+            row['detail']['startupTimings']={'traceInfoMs':321.0,CANARY:1.0}
+        raw(self.run,rows)
+        self.m['startupDiagnostics']={'phase':CANARY,'path':str(self.root)}
+        dump(self.run/'manifest.json',self.m)
+        current,files=self.summary()
+        self.assertEqual(sync.validate_public_summary(current,files),sync.canonical(original))
+        self.assertNotIn(CANARY.encode(),sync.canonical(current))
+        errors=[dict(key=CASE,b='R',reason=CANARY,phase=CANARY,category=CANARY,browserStage=CANARY,elapsedMs=1234)]
+        dump(self.run/'errors.json',errors)
+        partial,files=self.summary()
+        self.assertEqual(partial['coverage']['errors'],1)
+        self.assertNotIn(CANARY.encode(),sync.validate_public_summary(partial,files))
+
+    def test_optional_local_startup_receipts_never_projected(self):
+        expected,_=self.summary()
+        rows=copy.deepcopy(self.rows)
+        for row in rows:
+            if row['b']=='R':
+                row['startupTimings']={'adapterMs':2,'tracePipelineMs':17,'private':CANARY}
+                row['detail']['startupTimings']={'adapterMs':2,'tracePipelineMs':17,'private':CANARY}
+        raw(self.run,rows)
+        actual,for_validation=self.summary()
+        self.assertEqual(actual,expected)
+        projected=sync.validate_public_summary(actual,for_validation)
+        self.assertNotIn(b'startupTimings',projected)
+        self.assertNotIn(CANARY.encode(),projected)
+
     def test_actual_r_mask_counts(self):
         for bad in (dict(maskMatches=0),dict(hitPixels=150),dict(expectedHitPixels=0),dict(missingHitPixels=1),dict(readback='sparse')):
             with self.subTest(bad=bad):
@@ -178,5 +236,36 @@ class TransportTests(unittest.TestCase):
         s=copy.deepcopy(self.summary);s['source']['commit']='f'*40
         with self.assertRaises(sync.SyncError):sync.publish(s,self.files,self.cmd)
         self.assertEqual(len(self.cmd.prs),0);self.assertEqual(git(self.bare,'for-each-ref','--format=%(refname)','refs/heads/cinebench/results/'),'')
+
+    def test_crlf_noncanonical_blobs_exact_only(self):
+        fixtures=(b'First\r\nSecond\n',b'Fi\r st\nSecond\n',b'\xef\xbb\xbfFirst\nSecond\n',
+                  b'First\xff\nSecond\n',b'First\x01\nSecond\n',b'First\0\nSecond\n',b'First\x7f\nSecond\n',b'First\xc2\x85\nSecond\n',b'First\xef\xbb\xbf\nSecond\n')
+        for blob in fixtures:
+            alt=blob.replace(b'\r\n',b'\n').replace(b'\n',b'\r\n')
+            self.assertNotEqual(blob,alt)
+            self.assertTrue(sync.blob_matches(blob,sha(blob),len(blob)))
+            self.assertFalse(sync.blob_matches(blob,sha(alt),len(alt)))
+            self.assertFalse(sync.blob_matches(blob,sha(alt)))
+        ordinary='Texto: película\n'.encode('utf-8')
+        alt=ordinary.replace(b'\n',b'\r\n')
+        self.assertTrue(sync.blob_matches(ordinary,sha(alt),len(alt)))
+        self.assertFalse(sync.blob_matches(ordinary,sha(alt),len(alt)+1))
+
+    def test_windows_crlf_checkout_provenance_accepted_and_tamper_rejected(self):
+        crlf_files={}
+        for name in sync.HTTP_FILES:
+            lf=('public fixture '+name+'\n').encode()
+            crlf=lf.replace(b'\n',b'\r\n')
+            crlf_files[name]={'sha256':sha(crlf),'bytes':len(crlf)}
+        runner_crlf=('public fixture scripts/cinebench.py\n').encode().replace(b'\n',b'\r\n')
+        source=dict(self.summary['source'],benchmarkScriptSha256=sha(runner_crlf))
+        crlf_run=self.root/'run_crlf';fixture(crlf_run,source,crlf_files)
+        s,f=sync.build_summary(crlf_run)
+        url=sync.publish(s,f,self.cmd)
+        self.assertTrue(url.startswith(f'https://github.com/{sync.REPO}/pull/'))
+        # Even a single extra byte on top of CRLF must still fail provenance verification.
+        tampered=copy.deepcopy(f);first=next(iter(tampered))
+        tampered[first]['bytes']+=1
+        with self.assertRaises(sync.SyncError):sync.publish(s,tampered,self.cmd)
 
 if __name__=='__main__':unittest.main()

@@ -1,6 +1,6 @@
 {
   "name": "cineforge-procedural",
-  "version": "0.5.82-core.1",
+  "version": "0.5.82-core.2",
   "private": true,
   "type": "module",
   "description": "Original asset-free procedural 3D cinema engine for code agents",
@@ -20,6 +20,7 @@
     "test:bench:sync": "node scripts/benchmark.mjs --test-sync",
     "serve": "node scripts/local_server.mjs",
     "test:modelkit": "node --test tests/modelkit.test.js tests/modelkit-startup.test.js tests/modelkit-generic-profile-v1.test.js tests/modelkit-simple-profile.test.js",
-    "test:core": "node --test tests/modelkit.test.js tests/modelkit-simple-profile.test.js tests/gpu-compat.test.js tests/gpu-renderer.test.js tests/parameter-panel.test.js tests/project-parameters.test.js tests/water-optics.test.js tests/fluid-splash.test.js tests/planar-reflection.test.js tests/local-project-registration.test.js tests/orbital-engine-enhancements.test.js tests/public-no-reference.test.js tests/project-catalog.test.js tests/player-entry.test.js"
+    "test:core": "node --test tests/modelkit.test.js tests/modelkit-simple-profile.test.js tests/gpu-compat.test.js tests/gpu-renderer.test.js tests/parameter-panel.test.js tests/project-parameters.test.js tests/water-optics.test.js tests/fluid-splash.test.js tests/planar-reflection.test.js tests/local-project-registration.test.js tests/orbital-engine-enhancements.test.js tests/public-no-reference.test.js tests/project-catalog.test.js tests/player-entry.test.js",
+    "validate:feedback": "node scripts/validate_ai_feedback.mjs"
   }
 }

@@ -27,7 +27,7 @@ export function createLivePreview({
 }={}){
   if(!rasterCanvas||!physicalCanvas||rasterCanvas===physicalCanvas)throw Error('Live preview requires two separate canvases');
   let mode='off',suspended=false,disposed=false,failed=false,epoch=0,seq=0;
-  let latest=null,scheduled=null,running=null,raster=null,physical=null,rasterController=null;
+  let latest=null,scheduled=null,running=null,raster=null,physical=null,rasterController=null,rasterInitialization=null;
   let rasterLost=false,rasterProjectKey=null,lastDisplayed=null,rasterValid=false;
   let physicalPairCache={a:null,b:null};
   function status(state,details={}){
@@ -38,7 +38,16 @@ export function createLivePreview({
     if(scheduled!==null){cancel(scheduled);scheduled=null;}
   }
   function valid(token,expected){return !disposed&&!suspended&&epoch===token&&mode===expected&&!failed;}
-  function abortRaster(){rasterController?.abort();}
+  // Base programs belong to one known-project raster lifecycle, not its
+  // slider sequence. Per-frame prewarm waiters still cancel immediately.
+  function abortRaster({preserveInitialization=false}={}){
+    rasterController?.abort();
+    if(!preserveInitialization)rasterInitialization?.controller.abort();
+  }
+  function sameInitializingProject(projectKey){
+    return typeof projectKey==='string'&&projectKey.length>0&&rasterInitialization?.projectKey===projectKey&&
+      !rasterInitialization.controller.signal.aborted&&mode==='raster'&&!rasterLost&&!disposed&&!suspended&&!failed;
+  }
   function releaseRaster(){
     const old=raster;raster=null;rasterProjectKey=null;rasterValid=false;
     if(lastDisplayed==='raster')lastDisplayed=null;
@@ -78,7 +87,7 @@ export function createLivePreview({
           running=task;
           task.finally(()=>{
             if(running===task)running=null;
-            if(valid(token,selected)&&latest?.sequence!==lastRaster||!disposed&&!suspended&&!failed&&mode!=='off'&&epoch!==token&&latest)schedule();
+            if(!disposed&&!suspended&&!failed&&mode!=='off'&&latest&&(mode!==selected||epoch!==token||latest.sequence!==lastRaster))schedule();
           });
           return;
         }
@@ -122,21 +131,38 @@ export function createLivePreview({
   }
   let lastRaster=-1;
   async function runRasterAsync(token){
-    const selected='raster',edit=latest,start=now(),size=dimensions(edit.aspect,768,432);
-    const controller=new AbortController();rasterController=controller;
-    const current=()=>valid(token,selected)&&!controller.signal.aborted&&latest?.sequence===edit.sequence;
+    const selected='raster',start=now();
+    let edit=latest,controller=null,initialization=null,candidate=null;
+    const current=()=>valid(token,selected)&&!!controller&&!controller.signal.aborted&&latest?.sequence===edit?.sequence;
+    const creating=()=>!!initialization&&rasterInitialization===initialization&&!initialization.controller.signal.aborted&&
+      mode===selected&&!disposed&&!suspended&&!failed&&!rasterLost;
     const onStatus=event=>{if(current())status('initializing',{message:event?.message||'Preparando programas WebGL2…',...metadata(edit)});};
-    let candidate=null;
     try{
       assertPreviewEdit(edit);
       if(rasterLost)throw Error('El contexto WebGL2 sigue perdido.');
       if(!raster){
-        status('initializing',{message:'Preparando programas WebGL2 bajo demanda…',...metadata(edit)});
-        candidate=await createRaster(rasterCanvas,{signal:controller.signal,onStatus});
-        if(!current())return;
-        assertPreviewEdit(edit);
-        raster=candidate;candidate=null;rasterProjectKey=edit.projectKey;
+        initialization={controller:new AbortController(),projectKey:edit.projectKey};rasterInitialization=initialization;
+        const onInitializationStatus=event=>{
+          // Deferred CPU/Worker construction deliberately clears latest.
+          // Keep the independent base job, but publish no stale metadata.
+          if(creating()&&latest&&latest.projectKey===initialization.projectKey)
+            status('initializing',{message:event?.message||'Preparando programas WebGL2 bajo demanda…',...metadata(latest)});
+        };
+        onInitializationStatus({message:'Preparando programas WebGL2 bajo demanda…'});
+        if(!creating())return;
+        candidate=await createRaster(rasterCanvas,{signal:initialization.controller.signal,onStatus:onInitializationStatus});
+        if(!creating()||latest&&latest.projectKey!==initialization.projectKey)return;
+        if(!candidate)throw Error('Renderer WebGL2 no disponible');
+        raster=candidate;candidate=null;rasterProjectKey=initialization.projectKey;
+        rasterInitialization=null;
+        // A newer deferred request retires this frame epoch even if the
+        // same-project base programs remain valid. Schedule that epoch afresh.
+        if(!valid(token,selected)||!latest)return;
+        edit=latest;
       }else if(rasterProjectKey!==edit.projectKey){raster.clearMeshes?.();rasterProjectKey=edit.projectKey;}
+      controller=new AbortController();rasterController=controller;
+      if(!current())return;assertPreviewEdit(edit);
+      const size=dimensions(edit.aspect,768,432);
       if(rasterCanvas.width!==size.width)rasterCanvas.width=size.width;
       if(rasterCanvas.height!==size.height)rasterCanvas.height=size.height;
       const opts={quality:'draft',aspect:Number.isFinite(edit.aspect)&&edit.aspect>0?edit.aspect:size.width/size.height};
@@ -155,9 +181,14 @@ export function createLivePreview({
         status('frame',{...size,elapsedMs:now()-start,samples:null,quality:'draft',comparison:!!edit.comparison,rasterLightingMode:edit.frame?.environment?.rasterLightingMode??'legacy',...(raster.stats?.extendedLighting?{extendedLighting:true,experimentalShaftApproximation:!!raster.stats.experimentalShaftApproximation,localLights:raster.stats.localLights,bloomKernel:raster.stats.bloomKernel,...(raster.stats.finiteVolumePreview?{finiteVolumePreview:raster.stats.finiteVolumePreview}:{})}:{}),...metadata(edit)});
       }
     }catch(error){
-      if(current()){failed=true;releaseRaster();status('error',{message:errorMessage(error)});}
+      // A genuine failure of the retained base job applies to the active
+      // raster lifecycle; hard-cancelled candidates may not poison it.
+      if(creating()||current()||!controller&&!initialization&&valid(token,selected)&&latest?.sequence===edit?.sequence){
+        failed=true;releaseRaster();status('error',{message:errorMessage(error),...(latest?metadata(latest):{})});
+      }
     }finally{
       if(candidate)try{candidate.dispose();}catch{}
+      if(rasterInitialization===initialization)rasterInitialization=null;
       if(rasterController===controller)rasterController=null;
     }
   }
@@ -266,15 +297,15 @@ export function createLivePreview({
       status(next==='off'?'off':failed?'error':'ready',failed?{message:'El contexto WebGL2 sigue perdido.'}:{});
       schedule();
     },
-    invalidateIntent(){
-      epoch++;abortRaster();stopScheduled();latest=null;
+    invalidateIntent({preserveRasterInitialization=false,projectKey=null}={}){
+      epoch++;abortRaster({preserveInitialization:preserveRasterInitialization&&sameInitializingProject(projectKey)});stopScheduled();latest=null;
     },
     request(frame,{reuseKey=null,aspect=16/9,projectKey=null,parameterMode=null,frameFingerprint=null,time=frame?.time??null,comparison=null,physicalComparison=null,preparation=null}={}){
       if(disposed)return;
       if(!frame||!Array.isArray(frame.objects))throw Error('Live preview requires a parameterized frame');
       try{assertPreviewEdit({frame,comparison,physicalComparison});}
       catch(error){epoch++;abortRaster();stopScheduled();latest=null;status('error',{message:errorMessage(error)});return false;}
-      if(rasterController)abortRaster();
+      abortRaster({preserveInitialization:sameInitializingProject(projectKey)});
       latest={frame,reuseKey,aspect,projectKey,parameterMode,frameFingerprint,time,comparison,physicalComparison,preparation,sequence:++seq};
       schedule();
     },

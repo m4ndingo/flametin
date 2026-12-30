@@ -1693,19 +1693,19 @@ const GL_ERROR_NAMES={0x0500:'GL_INVALID_ENUM',0x0501:'GL_INVALID_VALUE',0x0502:
 export class Renderer {
  /** Viewer-facing asynchronous startup. The old synchronous constructor is
   * still supported by direct callers, tests and native source consumers. */
- static async createAsync(canvas,{signal,onStatus,yieldToMain,maxWaitMs,shaderProfile=null,initialFrame}={}){
+ static async createAsync(canvas,{signal,onStatus,yieldToMain,maxWaitMs,shaderProfile=null,initialFrame,abandonSignal}={}){
   let r;try{
    if(shaderProfile!==null&&shaderProfile!==GENERIC_OPAQUE_PROFILE)throw Error('Unknown experimental raster shader profile');
    const generic=shaderProfile===GENERIC_OPAQUE_PROFILE;
    if(generic)assertGenericOpaqueFrame(initialFrame);
-   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+   if(signal?.aborted||abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
    try{onStatus?.({state:'initializing',message:'Inicializando WebGL2…'});}catch{}
    await (yieldToMain??(ms=>new Promise(resolve=>setTimeout(resolve,ms))))(0);
-   if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+   if(signal?.aborted||abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
    if(generic)assertGenericOpaqueFrame(initialFrame);
    r=new Renderer(canvas,{deferPrograms:true});
    if(generic)genericOpaqueRenderers.add(r);
-   await r._prepareBaseProgramsAsync({signal,onStatus,yieldToMain,maxWaitMs});
+   await r._prepareBaseProgramsAsync({signal,onStatus,yieldToMain,maxWaitMs,abandonSignal});
    if(generic)assertGenericOpaqueFrame(initialFrame);
    return r;
   }catch(error){r?.dispose();throw error;}
@@ -1738,14 +1738,17 @@ export class Renderer {
   if(this._disposed)return Promise.reject(Error('Renderer WebGL2 liberado'));
   let job=this._programJobs.get(key);
   if(!job){
-   const {onStatus,yieldToMain,maxWaitMs}=options;
+   const {onStatus,yieldToMain,maxWaitMs,abandonSignal}=options;
    job=(async()=>{
-    const group=await makeProgramsAsync(this.gl,specs,{signal:this._programAbort.signal,onStatus:e=>{try{onStatus?.({...e,group:key});}catch{}},yieldToMain,maxWaitMs});
-    if(this._disposed||this.gl.isContextLost?.()){
-     for(const p of Object.values(group))this.gl.deleteProgram(p.p);
-     throw Error('WebGL2 renderer/contexto ya no disponible');
-    }
-    install(group);return group;
+    const group=await makeProgramsAsync(this.gl,specs,{signal:this._programAbort.signal,onStatus:e=>{try{onStatus?.({...e,group:key});}catch{}},yieldToMain,maxWaitMs,abandonSignal});
+    try{
+     if(this._disposed||this.gl.isContextLost?.())throw Error('WebGL2 renderer/contexto ya no disponible');
+     // A driver can report an error during status/uniform queries while the
+     // link itself appears successful. Check once after the whole completed
+     // group, before installing it or uploading any scene geometry.
+     this._checkGl('preparación de programas WebGL2');
+     install(group);return group;
+    }catch(error){for(const p of Object.values(group))try{this.gl.deleteProgram(p.p);}catch{}throw error;}
    })();
    this._programJobs.set(key,job);
    job.then(()=>{if(this._programJobs.get(key)===job)this._programJobs.delete(key);},()=>{if(this._programJobs.get(key)===job)this._programJobs.delete(key);});
@@ -1760,6 +1763,14 @@ export class Renderer {
    {key:'sky',label:'cielo',vs:SKY_VERT,fs:SKY_FRAG}
   ],group=>{this.program=group.program;this.depth=group.depth;this.sky=group.sky;},options);
  }
+ /** Viewer-only cold route query. A legacy synchronous constructor/export
+  * deliberately retains direct rendering. No GL calls or allocations here. */
+ needsRestrictedPreviewPreparation(frame){
+  if(!this._asyncProgramMode)return false;
+  return (!this.atmospherePrograms&&atmosphereFrameEnabled(frame))||
+    (!this.energySubstrateProgram&&energySubstrateFrameEnabled(frame))||
+    (!this.clearcoatProgram&&clearcoatFrameEnabled(frame));
+ }
  /** Prewarm only optional shader families actually requested by this frame.
   * No geometry upload/draw, resolution changes, FBO allocation or quality
   * downgrade. Call with the selected camera/parameters before render().
@@ -1768,10 +1779,11 @@ export class Renderer {
   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
   assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);
   if(this._disposed)throw Error('Renderer WebGL2 liberado');
-  const {signal,onStatus,yieldToMain,maxWaitMs}=options,prep={signal,onStatus,yieldToMain,maxWaitMs};
-  if(signal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
+  const {signal,onStatus,yieldToMain,maxWaitMs,abandonSignal}=options,prep={signal,onStatus,yieldToMain,maxWaitMs,abandonSignal};
+  if(signal?.aborted||abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
   vertexColorPreviewRoute(frame,options); // complete validation before allocation/wait
   await this._prepareBaseProgramsAsync(prep);
+  if(abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
   assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);
   const vertexColor=vertexColorPreviewRoute(frame,options); // fresh after await; never use stale zero-ness
@@ -1784,6 +1796,7 @@ export class Renderer {
   const finiteView=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   const ext=finiteView?.lights??extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   const jobs=[],group=(key,specs,install)=>jobs.push(this._prepareProgramGroup(key,specs,install,prep));
+  let schedulingFailure;try{
   if(ext&&!this.extendedLightingProgram){group('extended',[{key:'color',label:'luces ampliadas',vs:VERTEX,fs:this._extendedLightingFragment()}],x=>{this.extendedLightingProgram=x.color;});}
   if(atmosphereFrameEnabled(frame)&&!this.atmospherePrograms){const src=rasterAtmosphereShaderSources(true);group('atmosphere',[{key:'color',label:'atmósfera materiales',vs:src.VERTEX,fs:src.FRAGMENT},{key:'sky',label:'atmósfera cielo',vs:src.SKY_VERT,fs:src.SKY_FRAG}],x=>{this.atmospherePrograms=x;});}
   if(energySubstrateFrameEnabled(frame)&&!this.energySubstrateProgram){const src=energySubstrateRasterSources(rasterShaderSources(false),true);group('substrate',[{key:'color',label:'sustrato',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.energySubstrateProgram=x.color;});}
@@ -1799,7 +1812,16 @@ export class Renderer {
    const transparent=objects.some(o=>o?.mesh&&o.visible!==false&&(Math.max(0,Math.min(1,finite(o.material?.opacity,1)))<0.999||[48,49].includes(rasterMaterialKind(o.material?.kind))));
    if(b.intensity>0||transparent)group('bloom',[{key:'bright',label:'bloom brillante',vs:SKY_VERT,fs:BLOOM_BRIGHT_FRAG},{key:'blur',label:'bloom filtro',vs:SKY_VERT,fs:BLOOM_BLUR_FRAG},{key:'composite',label:'bloom compuesto',vs:SKY_VERT,fs:BLOOM_COMPOSITE_FRAG}],x=>{this._bloomProgramBundle=x;});
   }
-  await Promise.all(jobs);if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);if(vertexColorPreviewRoute(frame,options))throw Error('Vertex color P: authored route changed during preparation');return this;
+  }catch(error){if(!abandonSignal)throw error;schedulingFailure=error;}
+  // The startup owner must not dispose a context while sibling native
+  // groups from the same frame are still compiling. Default callers retain
+  // their previous Promise.all behavior.
+  if(abandonSignal){
+   const results=await Promise.allSettled(jobs),failures=results.filter(r=>r.status==='rejected');
+   if(failures.length)throw (failures.find(r=>r.reason?.nativeCompilationUncertain)||failures[0]).reason;
+   if(schedulingFailure)throw schedulingFailure;
+  }else await Promise.all(jobs);
+  if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);if(vertexColorPreviewRoute(frame,options))throw Error('Vertex color P: authored route changed during preparation');return this;
  }
  _ensureVertexColorProgram(){
   if(!this.vertexColorProgram){

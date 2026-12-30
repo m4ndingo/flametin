@@ -7,6 +7,7 @@ import {extendedLightingRoute} from '../src/extended-lighting.js';
 import {denyFiniteDryOffline} from '../src/finite-dry-route.js';
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightOffline,RECT_OFFLINE_UNAVAILABLE} from '../src/rect-light-entry.js';
 import {denseBloomRequested} from '../src/bloom-gaussian.js';
+import {denyRestrictedExperimentalNative} from '../src/restricted-native-offline.js';
 const [id='alta',start='0',count='1',fps='24',modulePath]=process.argv.slice(2);
 // An optional local module may export films[] or a default Film/descriptor.
 const mod=modulePath?await import(pathToFileURL(resolve(modulePath)).href):await import('../examples/films.js');
@@ -26,6 +27,7 @@ function register(mesh){
 for(let n=0;n<+count;n++){
  const f=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(+start+n/+fps),'Cycles scene export'))),film);
  if(extendedLightingRoute(f)||denseBloomRequested(f.environment))throw Error('Extended lighting/shaft approximation or active Gaussian bloom is unsupported by this legacy offline exporter; use the browser WebGPU R route');
+ denyRestrictedExperimentalNative(f,'Cycles');
  const objects=f.objects.filter(o=>o.visible!==false).map(o=>({
    idx:register(o.mesh),model:Array.from(mat4TRS(o.position??[0,0,0],o.rotation??[0,0,0],o.scale??[1,1,1])),
    material:o.material,castShadow:o.castShadow!==false

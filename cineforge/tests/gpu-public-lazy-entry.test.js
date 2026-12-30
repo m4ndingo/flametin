@@ -22,6 +22,23 @@ async function launch({query='?film=kinema&t=2&w=426&h=240',gpu=true,holdR=false
 }
 async function close(c){c.g?.cancel();c.ui.events.pagehide?.();c.r.resolve();c.p.resolve();await sleep(10);if(active===c)active=null;}
 const noGraphics=c=>{assert.equal(c.creates,0);assert.equal(c.adapters,0);assert.equal(c.controllers,0);assert.equal(c.previews.length,0);};
+test('visible Explore link is exact demand-only ordinary selection; change/cancel and protected/mismatched intents',async()=>{try{
+ const expect=(c,id,t,module,w,h)=>{
+  const el=c.ui.el('gpu-explore-link');assert.equal(el.hidden,false);
+  const u=new URL(el.attrs.href,'https://example.test/gpu.html');
+  assert.equal(u.pathname,'/index.html');assert.equal(u.searchParams.get('film'),id);assert.equal(u.searchParams.get('t'),String(t));assert.equal(u.searchParams.get('module'),module);assert.equal(u.searchParams.get('w'),String(w));assert.equal(u.searchParams.get('h'),String(h));assert.equal(u.searchParams.get('view'),'free');assert.equal(u.searchParams.get('quality'),'draft');
+  assert.equal(new URL(c.ui.el('gpu-back-link').attrs.href,'https://example.test/gpu.html').searchParams.get('view'),null);
+ };
+ let c=await launch({query:'?film=kinema&t=2.345&w=1920&h=1080'});expect(c,'kinema',2.345,null,1920,1080);noGraphics(c);assert.deepEqual(c.resolutions,[]);
+ c.ui.el('gpu-time').value='2.7';c.ui.el('gpu-time').events.input();expect(c,'kinema',2.7,null,1920,1080);noGraphics(c);
+ c=await launch({query:'?film=arcus&module=research-arcus-active.js&t=1.48&w=426&h=240'});expect(c,'arcus',1.48,'research-arcus-active.js',426,240);noGraphics(c);
+ for(const q of ['?film=missing&t=2','?film=arcus&module=missing.js&t=2','?film=arcus&module=research-arcus-active.js&t=2&view=free']){
+  c=await launch({query:q});assert.equal(c.ui.el('gpu-explore-link').hidden,true,q);assert.equal(c.ui.el('gpu-explore-link').attrs.href,undefined,q);noGraphics(c);
+ }
+ c=await launch({query:'?film=kinema&t=2&w=426&h=240',holdR:true});assert(c.g.startStill(false));await wait(c,()=>c.resolutions.includes('r'),'R import held');
+ let prevented=false;c.ui.el('gpu-explore-link').events.click({preventDefault(){prevented=true;}});assert.equal(prevented,true);c.g.cancel();c.r.resolve();await wait(c,()=>!c.g.busy,'cancel R before device');noGraphics(c);
+ }finally{if(active)await close(active);}
+});
 test('public R lazy entry: real entry, explicit ESM boundaries, cancellation and legacy retention',async()=>{try{
  let c=await launch({holdR:true});assert.deepEqual(c.resolutions,[]);noGraphics(c);assert.equal(c.g.state.previewMode,'off');assert.throws(()=>c.g.setPreviewMode('unknown'),/Invalid live preview mode: unknown/);assert.equal(c.g.state.previewMode,'off');assert.deepEqual(c.resolutions,[]);await c.g.checkAdapterOnly();await wait(c,()=>c.resolutions.includes('r'),'adapter import');assert(c.g.busy);c.g.cancel();c.r.resolve();await wait(c,()=>!c.g.busy,'adapter cancelled');noGraphics(c);await c.g.checkAdapterOnly();await wait(c,()=>!c.g.busy,'adapter retry');assert.equal(c.adapters,1);assert.equal(c.creates,0);console.log('PASS cold R / adapter pending cancel + retry');
  c=await launch({holdP:true});assert.deepEqual(c.resolutions,[]);assert(c.g.setPreviewMode('raster'));await wait(c,()=>c.resolutions.includes('p'),'preview import');assert.equal(c.ui.el('gpu-cancel').disabled,false);noGraphics(c);c.g.cancel();c.p.resolve();await sleep(20);c.ui.paint();noGraphics(c);assert.equal(c.g.state.previewMode,'off');assert(c.g.setPreviewMode('raster'));await wait(c,()=>c.previews.length===1,'preview retry');assert.equal(c.controllers,1);assert.equal(c.previews[0].meta.projectKey,'kinema');assert.equal(c.resolutions.includes('r'),false);console.log('PASS P pending cancel + retry');
