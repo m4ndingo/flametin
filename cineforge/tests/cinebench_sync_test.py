@@ -90,6 +90,41 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(s['status'],'complete');self.assertEqual(s['coverage'],dict(expectedSeries=2,observedSeries=2,completeSeries=2,errors=0,visualSeries=2))
         self.assertEqual(len(s['comparisons']),2);self.assertEqual(s['series'][1]['metrics']['renderMs'],{'p50':10,'p95':10,'max':10});self.assertFalse(s['gpuCertified'])
         self.assertNotIn(CANARY.encode(),b);self.assertNotIn(str(self.root).encode(),b);self.assertNotIn(b'pngBytes',b);self.assertEqual(b,sync.canonical(self.summary()[0]))
+    def test_local_startup_diagnostics_do_not_change_public_projection(self):
+        # New local-only startup/timeout diagnostics must not leak category
+        # strings, detailed timings or paths into the exact v1 projection.
+        original=self.summary()[0]
+        rows=copy.deepcopy(self.rows)
+        for row in rows:
+            row.update(startupTimings={'adapterMs':123.4,'tracePipelineMs':17.2,CANARY:987.6},
+                       browserStage=CANARY,benchmarkPhase=CANARY)
+            row['detail']['startupTimings']={'traceInfoMs':321.0,CANARY:1.0}
+        raw(self.run,rows)
+        self.m['startupDiagnostics']={'phase':CANARY,'path':str(self.root)}
+        dump(self.run/'manifest.json',self.m)
+        current,files=self.summary()
+        self.assertEqual(sync.validate_public_summary(current,files),sync.canonical(original))
+        self.assertNotIn(CANARY.encode(),sync.canonical(current))
+        errors=[dict(key=CASE,b='R',reason=CANARY,phase=CANARY,category=CANARY,browserStage=CANARY,elapsedMs=1234)]
+        dump(self.run/'errors.json',errors)
+        partial,files=self.summary()
+        self.assertEqual(partial['coverage']['errors'],1)
+        self.assertNotIn(CANARY.encode(),sync.validate_public_summary(partial,files))
+
+    def test_optional_local_startup_receipts_never_projected(self):
+        expected,_=self.summary()
+        rows=copy.deepcopy(self.rows)
+        for row in rows:
+            if row['b']=='R':
+                row['startupTimings']={'adapterMs':2,'tracePipelineMs':17,'private':CANARY}
+                row['detail']['startupTimings']={'adapterMs':2,'tracePipelineMs':17,'private':CANARY}
+        raw(self.run,rows)
+        actual,for_validation=self.summary()
+        self.assertEqual(actual,expected)
+        projected=sync.validate_public_summary(actual,for_validation)
+        self.assertNotIn(b'startupTimings',projected)
+        self.assertNotIn(CANARY.encode(),projected)
+
     def test_actual_r_mask_counts(self):
         for bad in (dict(maskMatches=0),dict(hitPixels=150),dict(expectedHitPixels=0),dict(missingHitPixels=1),dict(readback='sparse')):
             with self.subTest(bad=bad):

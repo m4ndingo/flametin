@@ -29,7 +29,7 @@ const films=catalog.films;
 const apiPresent=!!globalThis.navigator?.gpu;
 const state={
   renderer:null,film:null,rectInspectionBlocked:false,time:2.8,width:1280,height:720,resolutionMode:null,target:32,
-  samples:0,outputSamples:0,lastOutputAt:0,prepared:false,prepMs:0,computeMs:0,initMs:0,sampleMs:0,verificationMs:0,presentationMs:0,firstSampleMs:null,firstVisibleMs:null,actualWidth:null,actualHeight:null,frameTriangleCount:null,metricTask:null,taskStartMs:null,taskElapsedMs:0,mobileModeRequested:'auto',mobileModeActual:null,retryCount:0,retryMs:0,presentations:0,batchSize:0,sampleEstimateMs:0,
+  samples:0,outputSamples:0,lastOutputAt:0,prepared:false,prepMs:0,computeMs:0,initMs:0,initKind:null,sampleMs:0,verificationMs:0,presentationMs:0,firstSampleMs:null,firstVisibleMs:null,actualWidth:null,actualHeight:null,frameTriangleCount:null,metricTask:null,taskStartMs:null,taskElapsedMs:0,mobileModeRequested:'auto',mobileModeActual:null,retryCount:0,retryMs:0,presentations:0,batchSize:0,sampleEstimateMs:0,
   info:null,adapterInfo:null,software:false,mode:'idle',ready:false,
   frameKey:null,frameTime:null,frameParameterMode:'A',hasFrame:false,autoScrub:false,error:null,parameters:null,previewMode:explicitPreview?'raster':'off',previewVisible:null,previewFailed:false,heldVisible:false,awaitingFirst:false,frameVerification:null,framePreparation:null,readbackVisible:false,compareActive:false,physicalCompareActive:false,diagnosticVisible:false,diagnosticStale:false
 };
@@ -843,7 +843,10 @@ function renderPerformanceSummary(shown){
  const times='Prep '+perfTime(actual?state.prepMs:null)+' · 1ª visible '+perfTime(state.firstVisibleMs)+' · '+(split?'GPU '+perfTime(trace)+' · filtro '+perfTime(filter):'GPU/filtro '+perfTime(measured?state.sampleMs:null))+' · verif. '+perfTime(measured?state.verificationMs:null)+' · total '+perfTime(elapsed);
  const prep=state.framePreparation;
  const worker=prep?.source==='worker-pack'?' · Escena/BVH Worker '+perfTime(prep.wallMs)+' (carga '+perfTime(prep.loadWallMs)+'; cálculo escena '+perfTime(prep.timings?.frameMs)+'; ajustes '+perfTime(prep.timings?.adjustMs)+'; BVH '+perfTime(prep.timings?.buildMs)+'; parámetros/ropes/sondas '+perfTime(prep.timings?.paramsMs+prep.timings?.escapesMs+prep.timings?.probeMs)+'; pack/subida/esperas '+perfTime(prep.packUploadWallMs)+')':prep?.source==='worker'?' · Escena Worker '+(prep.cached?'en caché':perfTime(prep.wallMs))+(prep.timings?.frameMs!==undefined?' ('+(prep.cached?'cálculo CPU previo ':'cálculo CPU ')+perfTime(prep.timings.frameMs)+')':''):'';
- const details='Inicialización '+perfTime(state.initMs||null)+worker+' · BVH CPU '+perfTime(actual?info.buildMs:null)+' · 1ª muestra GPU '+perfTime(state.firstSampleMs)+' · presentación extra '+perfTime(state.presentationMs||null)+' · '+state.presentations+' presentaciones'+(Number.isFinite(info.tileSize)?' · bloques '+info.tileSize+' px'+(info.tileBatch?' × '+info.tileBatch+' por espera':''):'')+(state.retryMs?' · intento equilibrado fallido '+perfTime(state.retryMs):'')+(info.traversalDetail?' · '+info.traversalDetail:'')+'. Los tiempos de traza y filtro incluyen esperas de la GPU; 1ª visible y total son tiempo transcurrido.';
+ const startup=state.initKind==='new'?info.startupTimings:null;
+ const init=state.initKind==='reused'?'dispositivo reutilizado':state.initKind==='new'?'nuevo dispositivo '+perfTime(state.initMs):perfTime(null);
+ const stages=startup?' (adaptador '+perfTime(startup.adapterMs)+'; dispositivo '+perfTime(startup.deviceMs)+'; info WGSL trazado/post '+perfTime(startup.traceInfoMs)+' / '+perfTime(startup.presentInfoMs)+'; pipelines trazado/post '+perfTime(startup.tracePipelineMs)+' / '+perfTime(startup.presentPipelineMs)+')':'';
+ const details='Inicialización: '+init+stages+worker+' · BVH CPU '+perfTime(actual?info.buildMs:null)+' · 1ª muestra GPU '+perfTime(state.firstSampleMs)+' · presentación extra '+perfTime(state.presentationMs||null)+' · '+state.presentations+' presentaciones'+(Number.isFinite(info.tileSize)?' · bloques '+info.tileSize+' px'+(info.tileBatch?' × '+info.tileBatch+' por espera':''):'')+(state.retryMs?' · intento equilibrado fallido '+perfTime(state.retryMs):'')+(info.traversalDetail?' · '+info.traversalDetail:'')+'. Los tiempos de traza y filtro incluyen esperas de la GPU; 1ª visible y total son tiempo transcurrido.';
  $('gpu-perf-config').textContent=config;$('gpu-perf-times').textContent=times;$('gpu-perf-details-text').textContent=details;
 }
 function refreshMetrics() {
@@ -858,7 +861,7 @@ function refreshMetrics() {
   $('gpu-timing').textContent='Preparación escena/BVH y subida: '+(state.prepared?formatMs(state.prepMs):'—')+
     (state.prepared&&Number.isFinite(report.buildMs)?(report.geometryReused?' · BVH reutilizada':' · BVH CPU: '+formatMs(report.buildMs)):'')+
     ' · Traza/filtro GPU: '+(state.sampleMs>0?formatMs(state.sampleMs):'—')+' · Verificación: '+(state.verificationMs>0?formatMs(state.verificationMs):'—')+' · Presentación: '+(state.presentationMs>0?formatMs(state.presentationMs):'—')+
-    (state.initMs?' · Inicialización: '+formatMs(state.initMs):'')+
+    (state.initKind==='new'?' · Inicialización: '+formatMs(state.initMs):state.initKind==='reused'?' · Dispositivo reutilizado':'')+
     (state.presentations?' · '+state.presentations+' presentaciones · último lote '+state.batchSize+' spp':'')+
     (state.retryMs?' · intento equilibrado fallido: '+formatMs(state.retryMs):'');
   const remaining=Math.max(0,state.target-shown);
@@ -925,7 +928,10 @@ async function ensureRenderer(signal) {
   const finiteVolume=finiteDryAdvertised(state.film);
   if(finiteVolume&&state.mobileModeRequested==='safe')throw Error('Niebla finita requiere modo Equilibrada (o Auto); Segura no está verificada.');
   const requested=finiteVolume?'balanced':state.mobileModeRequested;
-  if(state.renderer?.isUsable!==false&&state.renderer&&rendererModeRequested===requested)return state.renderer;
+  if(state.renderer?.isUsable!==false&&state.renderer&&rendererModeRequested===requested){
+    if(state.initKind===null)state.initKind='reused';
+    return state.renderer;
+  }
   if(state.renderer)forgetDevice({preserveCount:false});
   announce('Solicitando el adaptador y compilando el motor WebGPU…');
   const begin=localTime();
@@ -946,7 +952,7 @@ async function ensureRenderer(signal) {
     }
     if(text&&operation&&!operation.signal.aborted)announce(text);
   }});
-  created=r;state.renderer=r;rendererModeRequested=requested;state.ready=true;state.initMs=localTime()-begin;
+  created=r;state.renderer=r;rendererModeRequested=requested;state.ready=true;state.initMs=localTime()-begin;state.initKind='new';
   state.mobileModeActual=r.info?.mobileMode||null;
   $('gpu-mobile-mode-status').textContent=state.mobileModeActual?(finiteVolume?'Niebla finita requiere compat-direccional · ':'')+(state.mobileModeActual==='safe'?'Segura':'Equilibrada')+' activa · '+(r.info?.tileSize||'—')+' px por bloque'+(r.info?.tileBatch?' · '+r.info.tileBatch+' bloques por espera':'')+'. Misma resolución y muestras.':'Ruta de dispositivo estándar; no se cambia la calidad.';
   if(creationLoss||r.lost){const reason=creationLoss||r.lost;lostNotices.set(r,reason);throw Error('WebGPU device lost: '+reason);}
@@ -1097,7 +1103,7 @@ function runTask(mode,fn,{resume=false}={}) {
   const frozenFrame=exactRaster?frameRequestSnapshot():null;
   invalidatePB({keepPreview:preserved});
   if(state.compareActive)stopCompare();if(arWasActive)stopPhysicalCompare();
-  const controller=new AbortController();operation=controller;desiredPause=false;state.mode=mode;state.metricTask=mode;state.error=null;state.taskStartMs=(moduleLoadedAt||localTime())-(resume?state.taskElapsedMs:0);moduleLoadedAt=0;modulePrepMs=0;if(!resume){state.taskElapsedMs=0;state.retryCount=0;state.retryMs=0;state.initMs=0;state.actualWidth=null;state.actualHeight=null;state.frameTriangleCount=null;state.firstVisibleMs=null;state.firstSampleMs=null;state.framePreparation=null;}
+  const controller=new AbortController();operation=controller;desiredPause=false;state.mode=mode;state.metricTask=mode;state.error=null;state.taskStartMs=(moduleLoadedAt||localTime())-(resume?state.taskElapsedMs:0);moduleLoadedAt=0;modulePrepMs=0;if(!resume){state.taskElapsedMs=0;state.retryCount=0;state.retryMs=0;state.initMs=0;state.initKind=null;state.actualWidth=null;state.actualHeight=null;state.frameTriangleCount=null;state.firstVisibleMs=null;state.firstSampleMs=null;state.framePreparation=null;}
   setOutputView(false);
   const restorePreview=mode==='checking'&&hasPreview();
   state.awaitingFirst=mode!=='checking'&&!resume;
@@ -1285,7 +1291,7 @@ function startStill(resume=false,{continuation=false}={}) {
           if(opts.pack?.attempted){if(packSelected(opts.pack))markPackRetry();const verification=error?.name==='FrameVerificationError'?state.frameVerification:null;clearCurrentFrame();if(!loss)forgetDevice({preserveCount:false});if(verification)recordVerification(verification);}
           throw error;
         }
-        state.retryCount=1;state.retryMs=localTime()-state.taskStartMs;restoreRetainedPreview();forgetDevice();clearCurrentFrame();state.awaitingFirst=true;state.initMs=0;
+        state.retryCount=1;state.retryMs=localTime()-state.taskStartMs;restoreRetainedPreview();forgetDevice();clearCurrentFrame();state.awaitingFirst=true;state.initMs=0;state.initKind=null;
         state.mobileModeRequested='safe';$('gpu-mobile-mode').value='safe';state.mobileModeActual=null;
         $('gpu-mobile-mode-status').textContent='La carga equilibrada perdió el dispositivo. Reintento único seguro con la misma calidad.';
         announce('La GPU perdió el dispositivo en equilibrada. Reintentando una vez en modo seguro · '+opts.width+' × '+opts.height+' · '+opts.target+' spp.');

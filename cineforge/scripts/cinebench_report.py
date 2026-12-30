@@ -85,6 +85,21 @@ def write_report(out,log,summary,review,errors):
         slow=max(group,key=lambda r:r['frameWallMs_p95'])
         lines+=['',f"Mayor p95 de fotograma hasta presentación en `{slow['key']}`, {slow['frameWallMs_p95']:.3f} ms, con mediana {slow['frameWallMs_p50']:.3f} ms y n={slow['n']}.",
                 'Con menos de 20 repeticiones el p95 coincide con el máximo. Confirma los indicios invirtiendo el orden.']
+        if all('initMs' in r for r in group):
+            starts=[r['initMs'] for r in group]
+            lines+=['','### Arranque por caso (separado de la tabla anterior)','',
+                    f'Un renderer nuevo por caso; mediana {statistics.median(starts):.3f} ms, rango {min(starts):.3f}–{max(starts):.3f} ms (n={len(starts)}).',
+                    'No es coste por fotograma. El navegador/controlador puede reutilizar cachés aun con dispositivo nuevo.']
+            if b=='R':
+                phases=[('adapterMs','Adaptador'),('deviceMs','Dispositivo'),('contextMs','Contexto/constructor'),
+                        ('shaderSourceMs','Fuente/ruta WGSL'),('shaderModuleMs','Módulos WGSL'),('traceInfoMs','Info WGSL de trazado'),
+                        ('presentInfoMs','Info WGSL de presentación'),('tracePipelineMs','Pipeline de trazado'),('presentPipelineMs','Pipeline de presentación')]
+                complete=[(f,label) for f,label in phases if all('startup_'+f in r for r in group)]
+                if complete:
+                    lines+=['','| Espera secuencial de host | Mediana entre arranques (ms) |','|---|---:|']
+                    for f,label in complete:
+                        lines.append(f"| {label} | {statistics.median(r['startup_'+f] for r in group):.3f} |")
+                    lines+=['','No sumar las medianas ni agregarlas a initMs: ya están incluidas. La compilación diferida de rutas especiales puede aparecer en el primer calentamiento.']
         for field,name in [('frameStorageBytes','Buffers de fotograma R'),('sceneBytes','Escena R'),('meshBytes','Caché de mallas P')]:
             candidates=[r for r in group if field+'_max' in r]
             if candidates:

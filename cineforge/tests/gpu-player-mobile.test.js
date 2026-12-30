@@ -25,7 +25,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
  Object.defineProperty(globalThis,'navigator',{value:{gpu:{}},configurable:true});
  const first=gate(),second=gate(),prep=gate(),sample=gate(),presentation=gate();
  let createCalls=0,prepCalled=false,sampleCalled=false,presentCalled=false,latestStatus=null,verification={status:'ok',hitPixels:100,pixelCount:144,expectedHitPixels:102,traversal:'mock'};
- const fake={samples:0,isUsable:true,info:{adapter:{vendor:'mock'},buildMs:1,triangleCount:12345},dispose(){this.isUsable=false},
+ const fake={samples:0,isUsable:true,info:{adapter:{vendor:'mock'},buildMs:1,triangleCount:12345,startupTimings:{adapterMs:5,deviceMs:10,traceInfoMs:4,presentInfoMs:2,tracePipelineMs:17,presentPipelineMs:9}},dispose(){this.isUsable=false},
   async setFrame(_f,{width,height}){prepCalled=true;this.width=width;this.height=height;await prep.promise;this.samples=0;},
   async sample(n,{present=true}={}){if(!sampleCalled){sampleCalled=true;assert.equal(n,1);assert.equal(present,false);await sample.promise;}this.samples+=n;return this;},
   async present(){assert.equal(el('gpu-canvas').hidden,false);if(!presentCalled)assert.equal(el('gpu-live-canvas').hidden,false,'old image remains above first reveal');presentCalled=true;await presentation.promise;},
@@ -73,6 +73,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
   assert.equal(el('gpu-samples-stat').textContent,'4 / 4');assert.match(el('gpu-badge').textContent,/FINAL 4\/4 spp/);assert.match(el('gpu-status').textContent,/Fotograma terminado/);
   assert.match(el('gpu-frame-check').textContent,/GPU 100\/144/);assert.equal(el('gpu-readback-view').hidden,false);
  assert.equal(el('gpu-perf-summary').hidden,false);assert.match(el('gpu-perf-config').textContent,/854×480 · 4\/4 spp · Estándar · 12.345 triáng/);assert.match(el('gpu-perf-times').textContent,/Prep .*1ª visible .*GPU\/filtro .*verif\. .*total/);assert.match(el('gpu-perf-details-text').textContent,/1ª muestra GPU/);
+ assert.match(el('gpu-perf-details-text').textContent,/nuevo dispositivo.*adaptador 5 ms.*dispositivo 10 ms.*pipelines trazado\/post 17 ms \/ 9 ms/);
   await el('gpu-readback-view').click();assert.equal(el('gpu-preview-still').hidden,false);assert.equal(el('gpu-canvas').hidden,true);assert.match(el('gpu-live-label').textContent,/FOTOGRAMA GPU LEÍDO/);
   // A new task has zero actual hits although the CPU expects geometry. It must
   // keep the previous image and never label the invalid result FINAL.
@@ -87,6 +88,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
   verification={status:'sky-only',hitPixels:0,pixelCount:144,expectedHitPixels:0};
   assert.equal(g.startStill(false),true);await waitFor(()=>!g.busy,'intentional sky');
   assert.equal(g.state.hasFrame,true);assert.match(el('gpu-badge').textContent,/FINAL 4\/4 spp/);assert.match(el('gpu-frame-check').textContent,/Cielo intencional/);
+  assert.equal(createCalls,2,'Healthy matching-mode device is reused on repeated fresh stills');assert.equal(g.state.initMs,0);assert.match(el('gpu-perf-details-text').textContent,/Inicialización: dispositivo reutilizado/);assert.doesNotMatch(el('gpu-perf-details-text').textContent,/pipelines trazado/);
   await el('gpu-readback-view').click();assert.equal(el('gpu-preview-still').hidden,false);
   // mapAsync can reject before the device.lost Promise updates isUsable.
   verification={status:'unavailable',expectedHitPixels:138,pixelCount:144,traversal:'threaded-compat',reason:'GPU depth readback failed: mapAsync [Device] is lost'};
@@ -101,7 +103,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
   assert.equal(el('gpu-resolution').value,'854x480');assert.equal(el('gpu-samples').value,'4');
   verification={status:'ok',expectedHitPixels:138,pixelCount:144,hitPixels:137,traversal:'threaded-compat'};
   await el('gpu-recovery-retry').click();await waitFor(()=>!g.busy,'fresh device retry');
-  assert.equal(createCalls,3);assert.equal(g.state.renderer,replacement);assert.equal(replacement.width,854);assert.equal(replacement.height,480);assert.equal(replacement.samples,4);
+  assert.equal(createCalls,3);assert.equal(g.state.renderer,replacement);assert.match(el('gpu-perf-details-text').textContent,/nuevo dispositivo/);assert.equal(replacement.width,854);assert.equal(replacement.height,480);assert.equal(replacement.samples,4);
   latestStatus({state:'device-lost',message:'mock delayed device loss'});
   assert.equal(g.state.renderer,null);assert.equal(replacement.isUsable,false);assert.equal(g.state.hasFrame,false);
   // Mobile balanced loses its device after a verified first sample. One
@@ -110,7 +112,7 @@ test('mobile host retains preview through failed adapter, preparation, first sam
   el('gpu-mobile-mode').value='auto';verification={status:'ok',expectedHitPixels:138,pixelCount:144,hitPixels:137};
   assert.equal(g.startStill(false),true);await waitFor(()=>!g.busy,'automatic safe retry');
   assert.equal(createCalls,5);assert.equal(balanced.isUsable,false);assert.equal(g.state.renderer,safeDevice);
-  assert.equal(requests[3].mobileMode,'auto');assert.equal(requests[4].mobileMode,'safe');assert.equal(requests[4].traversal,'compat');
+  assert.match(el('gpu-perf-details-text').textContent,/nuevo dispositivo/);assert.equal(requests[3].mobileMode,'auto');assert.equal(requests[4].mobileMode,'safe');assert.equal(requests[4].traversal,'compat');
   assert.equal(safeSawRetained,true);assert.equal(safeDevice.width,854);assert.equal(safeDevice.height,480);assert.equal(safeDevice.samples,4);
   assert.equal(g.state.retryCount,1);assert.equal(el('gpu-mobile-mode').value,'safe');assert.match(el('gpu-mobile-mode-status').textContent,/Segura activa/);
   assert.match(el('gpu-status').textContent,/modo seguro tras recuperar dispositivo/);

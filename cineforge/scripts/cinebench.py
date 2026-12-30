@@ -145,8 +145,10 @@ console.log(JSON.stringify({server,files,cases}));
 """
 
 # One renderer and one canvas per backend and case. A fresh setFrame for every R draw.
-INIT = r"""async ({c,b,width,height})=>{
+INIT = r"""async ({c,b,width,height,timeoutMs})=>{
  const start=performance.now(), now=()=>performance.now();
+ const mark=stage=>{window.cinebenchStage=stage;};
+ mark('import');
  const [{films},{assertFiniteDryFilmFrame},mod]=await Promise.all([
   import(location.origin+'/examples/'+c.mod),import(location.origin+'/src/finite-dry-route.js'),
   import(location.origin+(b==='P'?'/src/renderer.js':'/src/webgpu-renderer.js'))]);
@@ -159,9 +161,17 @@ INIT = r"""async ({c,b,width,height})=>{
  canvas.width=width;canvas.height=height;canvas.style.maxWidth='100%';
  document.body.replaceChildren(canvas);
  const tick=now();
- const r=b==='P'?await mod.Renderer.createAsync(canvas):
+ mark('renderer-init');
+ // Keep the benchmark's requested deadline, rather than silently using
+ // the shorter interactive-viewer 60s WebGL polling default. The outer
+ // Playwright deadline still bounds the complete initialization/draw.
+ const compile={maxWaitMs:timeoutMs,onStatus:e=>{
+  mark(e.group==='base'?'webgl-base-shaders':e.group?'webgl-optional-shaders':'renderer-init');
+ }};
+ const r=b==='P'?await mod.Renderer.createAsync(canvas,compile):
   await mod.WebGpuRenderer.create(canvas,{mobileMode:'balanced',traversal:'compat'});
  const initMs=now()-tick;
+ mark('adapter');
  const g=r.gl, adapter=b==='P'?{}:{...r.info.adapter};
  if(b==='P'){
   const ext=g.getExtension('WEBGL_debug_renderer_info');
@@ -175,38 +185,39 @@ INIT = r"""async ({c,b,width,height})=>{
  }
  window.cleanup=()=>{r.dispose();if(g)g.getExtension('WEBGL_lose_context')?.loseContext()};
  window.draw=async spp=>{
+  mark('frame');
   if(document.hidden)throw Error('Pestaña oculta');
   const t0=now(), frame=f.frame(c.t), frameMs=now()-t0;
   if(frame.time!==c.t||!equalPose(frame.camera,c.camera))throw Error('Pose distinta');
   assertFiniteDryFilmFrame(f,frame);
   let t=now(),detail,verification,verifyMs,presentMs,prepMs,renderMs;
   if(b==='P'){
-   await r.prepareFrameAsync(frame); g.finish();prepMs=now()-t;t=now();
-   detail=r.render(frame,{quality:'auto'});g.finish();
+   mark('prepare');await r.prepareFrameAsync(frame,compile);mark('prepare');g.finish();prepMs=now()-t;t=now();
+   mark('render');detail=r.render(frame,{quality:'auto'});g.finish();
    const pixel=new Uint8Array(4);g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,pixel);renderMs=now()-t;
    if(g.isContextLost()||g.getError()!==g.NO_ERROR||g.drawingBufferWidth!==width||g.drawingBufferHeight!==height)
     throw Error('WebGL2: error, pérdida o tamaño distinto');
    if(!!detail.extendedLighting!==c.ext||detail.extendedLightingLocalShadows||
       (c.finite&&detail.finiteVolumePreview!=='unavailable'))throw Error('Ruta P inesperada');
   }else{
-   await r.setFrame(frame,{width,height,reuseKey:null});
+   mark('prepare');await r.setFrame(frame,{width,height,reuseKey:null});
    await r.device.queue.onSubmittedWorkDone();prepMs=now()-t;
    if(r.samples||r.outputSamples||r.width!==width||r.height!==height||r.info.geometryReused||
      !!r.info.finiteVolume!==c.finite||!!r.info.gaussianBloom!==c.gaussian||
      !!r.info.extendedLighting!==c.ext||r.info.pointLightCount!==c.lights||
      r.info.triangleCount!==c.triangles||c.ext&&(!r.info.extendedLightingLocalShadows||r.info.lightingUniformBytes!==816))
      throw Error('Dimensiones, pack o ruta R distintos');
-   t=now();await r.sample(spp,{filter:true,present:false});
+   t=now();mark('render');await r.sample(spp,{filter:true,present:false});
    await r.device.queue.onSubmittedWorkDone();renderMs=now()-t;
    if(r.samples!==spp||r.outputSamples!==spp||!r.isUsable)throw Error('Acumulación o filtro incompletos');
-   t=now();verification=await r.verifyFrame();verifyMs=now()-t;
+   t=now();mark('verify');verification=await r.verifyFrame();verifyMs=now()-t;
    if(verification.status!=='ok'||verification.maskStatus!=='match')throw Error('Máscara sin acreditar '+JSON.stringify(verification));
-   t=now();await r.present();await r.device.queue.onSubmittedWorkDone();presentMs=now()-t;
+   t=now();mark('present');await r.present();await r.device.queue.onSubmittedWorkDone();presentMs=now()-t;
    detail={...r.info};
   }
   const frameWallMs=now()-t0;
   if(document.hidden||canvas.width!==width||canvas.height!==height)throw Error('Visibilidad o resolución inválida');
-  t=now();
+  t=now();mark('capture');
   const blob=b==='P'?await new Promise(ok=>canvas.toBlob(ok,'image/png')):await r.capture();
   if(!blob||(g?g.isContextLost():!r.isUsable))throw Error('Captura inválida');
   const captureMs=now()-t;
@@ -218,7 +229,11 @@ INIT = r"""async ({c,b,width,height})=>{
    cpuSubmitMs:detail.cpuMs,meshUploadBytes:detail.meshCache?.uploadedBytes,meshBytes:detail.meshCache?.bytes,jsHeapBytes:performance.memory?.usedJSHeapSize??null,
    tracePerSppMs:b==='R'?detail.totalTraceMs/spp:null,verification,detail};
  };
- return {adapter,importMs,initMs,backend:b==='P'?'WebGL2':r.info.backend,userAgent:navigator.userAgent};
+ mark('ready');
+ // Device/pipeline startup is once per case. Keep the optional timings local;
+ // the existing public CineBench schema only projects its allowlisted fields.
+ return {adapter,importMs,initMs,backend:b==='P'?'WebGL2':r.info.backend,userAgent:navigator.userAgent,
+  startupTimings:b==='R'?r.info.startupTimings??null:null};
 }"""
 
 def dump(path, value):
@@ -329,6 +344,27 @@ def telemetry(a,out,errors):
         stop.set()
         thread.join()
 
+# Local-only diagnostics. The public sanitizer counts errors and never copies
+# phase, category, stage or raw reason text into the result schema.
+BENCHMARK_BROWSER_STAGES = {'import','renderer-init','webgl-base-shaders',
+    'webgl-optional-shaders','adapter','ready','frame','prepare','render','verify','present','capture'}
+
+def local_case_error(e,phase,iteration=None,browser_stage=None):
+    reason=str(e) or type(e).__name__
+    if isinstance(e,(TimeoutError,asyncio.TimeoutError)):category='deadline'
+    elif 'La compilación GLSL sigue pendiente' in reason:category='shader_compile_timeout'
+    elif 'contexto perdido' in reason.lower() or 'context_lost_webgl' in reason.lower():category='context_lost'
+    elif any(m in reason for m in ['No WebGPU adapter','WebGPU unavailable','WebGL2 is required','Adaptador ']):category='adapter_unavailable'
+    elif 'Pestaña oculta' in reason or 'Visibilidad o resolución inválida' in reason:category='visibility_or_size'
+    elif 'Ruta P inesperada' in reason or 'Dimensiones, pack o ruta R distintos' in reason:category='route_mismatch'
+    elif 'PNG inválido' in reason or 'Captura inválida' in reason:category='capture_invalid'
+    elif 'CineForge link (' in reason:category='shader_link'
+    else:category='other'
+    record=dict(reason=reason,phase=phase,category=category)
+    if iteration is not None:record['iteration']=iteration
+    if isinstance(browser_stage,str) and browser_stage in BENCHMARK_BROWSER_STAGES:record['browserStage']=browser_stage
+    return record
+
 async def measure(a,out,log,rows,errors):
     from playwright.async_api import async_playwright
     from PIL import Image
@@ -368,11 +404,13 @@ async def measure(a,out,log,rows,errors):
                     continue
                 page=await ctx.new_page()
                 info={}
+                phase='navigation';i=None
                 print(key,b,flush=True)
                 try:
                     await page.goto(url+'cinebench-local.html')
                     await page.bring_to_front()
-                    info=await asyncio.wait_for(page.evaluate(INIT,dict(c=c,b=b,width=a.width,height=a.height)),a.timeout)
+                    phase='initialization'
+                    info=await asyncio.wait_for(page.evaluate(INIT,dict(c=c,b=b,width=a.width,height=a.height,timeoutMs=a.timeout*1000)),a.timeout)
                     kind=detect(info['adapter'],b)
                     info['kind']=kind
                     if kind!='hardware_probable' and not a.allow_software:
@@ -404,7 +442,10 @@ async def measure(a,out,log,rows,errors):
                     reason=str(e) or type(e).__name__
                     if any(m in reason for m in ['No WebGPU adapter','WebGPU unavailable','WebGL2 is required']):
                         disabled[b]=reason
-                    errors.append(dict(key=key,b=b,reason=reason,**info))
+                    try:
+                        stage=await asyncio.wait_for(page.evaluate('()=>window.cinebenchStage??null'),min(2,a.timeout))
+                    except Exception:stage=None
+                    errors.append(dict(key=key,b=b,**local_case_error(e,phase,i,stage),**info))
                     dump(out/'errors.json',errors)
                     print('INCOMPLETO',reason[:300],flush=True)
                 finally:
@@ -417,6 +458,8 @@ def stats(values):
     seq=sorted(values)
     return {'p50':statistics.median(seq),'p95':seq[math.ceil(.95*len(seq))-1],'max':seq[-1]}
 
+STARTUP_FIELDS=('adapterMs','deviceMs','contextMs','shaderSourceMs','shaderModuleMs','traceInfoMs','presentInfoMs','tracePipelineMs','presentPipelineMs','totalMs')
+
 def summarize(a,out,rows):
     groups={}
     for r in rows:
@@ -427,6 +470,13 @@ def summarize(a,out,rows):
         first=group[0]
         record=dict(key=key,b=b,t=first['t'],size=a.size,adapter=json.dumps(first['adapter'],sort_keys=True),kind=first['kind'],spp=first['spp'],n=len(group),
                     complete=len(group)==a.repeat,initMs=first['initMs'],importMs=first['importMs'])
+        # One cold receipt per series, not one observation per warmed frame.
+        startup=first.get('startupTimings')
+        if b=='R' and isinstance(startup,dict):
+            for field in STARTUP_FIELDS:
+                ms=startup.get(field)
+                if type(ms) in (float,int) and math.isfinite(ms) and ms>=0:
+                    record['startup_'+field]=ms
         for field in fields:
             values=[r[field] for r in group if isinstance(r.get(field),(int,float))]
             if len(values)==len(group):
