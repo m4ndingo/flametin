@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "id": "transfer-42a855b-interactive-verification",
+  "recordType": "firsthand",
+  "modelSelection": "unreported",
+  "scope": {
+    "kind": "engine",
+    "id": "transfer-42a855b-interactive",
+    "tested": [
+      "Git pull --ff-only en feat/cineforge-stable-core-2 y verificación de HEAD exacto 42a855b8d4c676e1372f711dcc3441e26c2bc30a.",
+      "Carga inicial de TRANSFER en caché fría (shell 1005.7 ms, vista 3D 89.80 s con aviso de compilación lenta 60-87 s, 0 errores GL) y en caché caliente de sesión (1207.4 ms).",
+      "Cancelación durante compilación WebGL2 1/3 en frío (127.4 ms) y durante Worker en caliente (42.9 ms).",
+      "Primer reintento inmediato tras cancelación en frío (fallo CONTEXT_LOST_WEBGL a ~12 s) y tras cancelación en caliente (446.3 ms, 0 errores y 0 GL_INVALID_VALUE).",
+      "Rotación orbital (338.8 ms), Pan con #camera-pan (336.6 ms), Zoom con rueda (156.5 ms) y Reset de cámara en TRANSFER con inspección visual de capturas.",
+      "Render WebGPU de TRANSFER en gpu.html (854x480, 16 spp, 15.79 s total, init frío 14.69 s, GPU/filtro 607 ms, 144/144 rayos concordantes)."
+    ],
+    "notTested": [
+      "No se repitió npm run bench:gpu (excluido explícitamente).",
+      "No se tocó ni limpió la caché personal del navegador.",
+      "No se probó exportación de vídeo WebM ni otros proyectos aparte de TRANSFER en commit 42a855b."
+    ]
+  },
+  "execution": {
+    "id": "transfer-42a855b-interactive-verification",
+    "kind": "agent",
+    "actor": "coding-agent",
+    "stage": "interactive-transfer-verification",
+    "requestedModel": null,
+    "actualModel": null,
+    "modelSource": "No runtime introspection API exposes the confirmed effective model ID; kept null per contract.",
+    "effort": "medium",
+    "actualEffort": null,
+    "status": "inherited-unverified",
+    "startedAt": "2026-12-30T10:19:26Z",
+    "finishedAt": "2026-12-30T10:26:40Z",
+    "elapsedSeconds": 434,
+    "tokens": null,
+    "cost": {
+      "kind": "no-paid-api",
+      "amount": 0,
+      "currency": "USD",
+      "source": "Local browser and GPU execution only; no external paid rendering API invoked."
+    },
+    "notes": "Verified locally via npm run serve on Windows with Chrome 159 and NVIDIA GeForce RTX 4070 Laptop GPU."
+  },
+  "outcome": "partial",
+  "summary": "En commit 42a855b (feat/cineforge-stable-core-2), TRANSFER supera la carga inicial en frío sin abortar a los 60 s (89.80 s), elimina el GL_INVALID_VALUE en reintento caliente (446.3 ms), responde bien en rotación/pan/zoom/reset y completa el render WebGPU 854x480 16 spp en 15.79 s (144/144 rayos). Queda abierta una pérdida de contexto (CONTEXT_LOST_WEBGL a ~12 s) si se cancela en frío durante Compilando shaders WebGL2 1/3 y se lanza el primer reintento inmediatamente en la misma pestaña.",
+  "limitations": [
+    {
+      "id": "cold-cancel-immediate-retry-context-lost",
+      "origin": "engine",
+      "category": "render",
+      "description": "Al cancelar una carga inicial en caché fría durante Compilando shaders WebGL2 1/3 y lanzar inmediatamente el primer reintento en un canvas clonado, Chromium dispara WebGL CONTEXT_LOST_WEBGL a los ~12 s durante la compilación GLSL en Windows ANGLE D3D11.",
+      "severity": "medium",
+      "priority": "p1",
+      "verification": "observed",
+      "status": "open",
+      "affected": [
+        "src/player.js",
+        "src/webgl-program-async.js",
+        "src/renderer.js"
+      ],
+      "evidence": [
+        {
+          "description": "Informe completo de tiempos, estados y trazas de consola observadas en TRANSFER sobre commit 42a855b.",
+          "path": "reports/transfer-42a855b-verification.md"
+        },
+        {
+          "description": "Flujo reproducible: abrir index.html?film=transfer en contexto frío, pulsar Cargar vista 3D, pulsar Cancelar carga durante Compilando shaders WebGL2 1/3 y pulsar Cargar vista 3D inmediatamente.",
+          "command": "npm run serve"
+        }
+      ],
+      "nextAction": "Evitar lanzar una segunda compilación FXC fría concurrente tras cancelar en 1/3 (por ejemplo liberando explícitamente el contexto anterior con WEBGL_lose_context o esperando/reutilizando el estado de compilación en curso antes de iniciar el reintento)."
+    }
+  ]
+}
