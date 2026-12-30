@@ -1,6 +1,6 @@
 {
   "name": "cineforge-procedural",
-  "version": "0.5.82-core.1",
+  "version": "0.5.82-core.2",
   "private": true,
   "type": "module",
   "description": "Original asset-free procedural 3D cinema engine for code agents",

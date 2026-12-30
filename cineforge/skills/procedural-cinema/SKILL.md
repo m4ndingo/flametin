@@ -9,7 +9,7 @@ Turn the requested film into editable, time-driven scene code using the existing
 
 ## Default contract — the user does not need to repeat it
 
-The creative brief is sufficient: **the user describes what they want to see**, optionally the duration, aspect or style. In a CineForge project this skill applies automatically to requests for a scene, cinematic still, animation or short film. Do not make the user restate the rules below or ask them for an implementation plan.
+The creative brief is sufficient: **the user describes what they want to see**, optionally the duration, aspect or style. In a CineForge project this skill applies automatically to requests for a scene, cinematic still, animation or short film. Do not make the user restate the rules below or ask them for an implementation plan. Use the ordinary supported local core by default; experiments remain explicit, individually scoped opt-ins and are not implied by the stable core version. Work on creative project copies separately from engine release changes. The local registration registry `examples/local-projects.js` is tracked and new `examples/` files are not ignored by default; never stage an entire checkout for an engine PR. Preserve local authored source and raw evidence, but only add individually reviewed, authorized engine paths to a release.
 
 On every such request, automatically:
 

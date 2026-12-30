@@ -1,15 +1,89 @@
 #!/usr/bin/env python3
 """CineForge 0.5.82. Ejecutar desde cineforge/. El código fuente del motor no se modifica."""
-import os, shutil
+import os, shutil, stat
 from cinebench_report import write_report
 import argparse, asyncio, base64, csv, hashlib, json, math, platform, re
 import statistics, subprocess, sys, time, traceback, threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 SHA = '8cf0f57c921bd17804f2a8b4b8b4e9c007756a22'
 NODE=os.environ.get('CINEBENCH_NODE','node')
+CINEFORGE_ROOT=Path(__file__).resolve().parents[1]
+def default_benchmarks_root():
+    override=os.environ.get('CINEBENCH_OUT_DIR','').strip()
+    return Path(override).expanduser() if override else Path.home()/'CineForge-benchmarks'
+
+def benchmark_checkout_roots():
+    # Protect the served directory AND the containing Git checkout. Ancestor
+    # marker fallback also works if Git is missing (a local run is allowed).
+    root=CINEFORGE_ROOT.resolve()
+    roots={root}
+    for parent in (root,*root.parents):
+        marker=parent/'.git'
+        if marker.is_file() or (marker.is_dir() and (marker/'HEAD').is_file()):
+            roots.add(parent.resolve())
+    try:
+        g=subprocess.run(['git','-C',str(root),'rev-parse','--show-toplevel'],
+                         capture_output=True,text=True,encoding='utf8',errors='strict',timeout=5)
+        if g.returncode==0 and g.stdout.strip():roots.add(Path(g.stdout.strip()).resolve())
+    except (OSError,UnicodeError,subprocess.TimeoutExpired):
+        pass
+    return roots
+
+def require_benchmarks_checkout():
+    # The JS preflight resolves modules and local_server from cwd. Do not
+    # permit an absolute runner path from checkout A to serve checkout B
+    # while applying A's output protection or provenance.
+    if Path.cwd().resolve()!=CINEFORGE_ROOT or not (CINEFORGE_ROOT/'src/webgpu-renderer.js').is_file():
+        raise ValueError('Ejecuta CineBench desde la misma carpeta flametin/cineforge/ del ejecutor.')
+
+def ambiguous_windows_path(path):
+    # Refuse device namespace spellings, drive-relative inputs and alternate
+    # data streams. A normal UNC path or absolute drive path is still subject
+    # to resolved ancestry and no-reparse checks.
+    value=str(path)
+    p=PureWindowsPath(value)
+    slash=chr(92); namespace=value.replace('/',slash)
+    return (namespace.startswith((slash*2+'?'+slash,slash*2+'.'+slash)) or bool(p.drive and not p.is_absolute()) or
+            any(':' in part for part in p.parts[1 if p.anchor else 0:]))
+
+def linked_or_reparse(info):
+    return (stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400)
+            or bool(getattr(info,'st_reparse_tag',0)))
+
+def validated_benchmarks_path(path):
+    # .gitignore does not block our loopback Python HTTP server. Validate
+    # both the requested path and the resolved destination, before any write.
+    # Reject symlinks/junctions along the requested route; never create an
+    # alias in the served tree. This is not a security sandbox for arbitrary
+    # aliases created independently elsewhere or concurrent path mutation.
+    error='Usa una carpeta CineBench fuera del repositorio y servidor, sin enlaces ni junctions.'
+    try:
+        requested=Path(path).expanduser()
+        if '..' in requested.parts or (os.name=='nt' and ambiguous_windows_path(requested)):
+            raise ValueError(error)
+        absolute=requested.absolute()
+        lexical=Path(os.path.abspath(absolute))
+        resolved=absolute.resolve()
+        roots=benchmark_checkout_roots()
+        if any(v.is_relative_to(root) for v in (lexical,resolved) for root in roots):raise ValueError(error)
+        # Compare existing ancestor identities as well as strings. This is
+        # important for a platform alias (e.g. DOS short name) spelling the
+        # same physical checkout differently. Unknown/concurrent path changes
+        # remain outside this non-adversarial local path preflight.
+        identities={(info.st_dev,info.st_ino) for info in (root.stat() for root in roots)}
+        for part in (absolute,*absolute.parents):
+            try: info=part.lstat()
+            except FileNotFoundError:continue
+            if linked_or_reparse(info) or not stat.S_ISDIR(info.st_mode):
+                raise ValueError(error)
+            if info.st_ino and (info.st_dev,info.st_ino) in identities:
+                raise ValueError(error)
+        return resolved
+    except (OSError,RuntimeError,ValueError):
+        raise ValueError(error) from None
 # Git trees of the PR #7 merge. Remain comparable across documentation and runner commits.
 BASE_TREES={'src':'ddba97def774d4db4748459a29bd0fdee0e6bae9','examples':'cff76c963dbf00403a63336feb67e45fa94590d1'}
 MODULES = ['extended-lighting-regression.js','c64-light-bloom-combined.js','c65-finite-dry-chart.js']
@@ -167,7 +241,7 @@ def parse():
     p.add_argument('--warmup',type=int,default=1)
     p.add_argument('--motion',type=int,default=5,help='Poses TRANSFER desde 0.30 s a 25 fps, 0 desactiva')
     p.add_argument('--only',nargs='+',help='IDs exactos de las cartas, opcionalmente transfer')
-    p.add_argument('--out',type=Path,help='Carpeta nueva, por defecto en ~/CineForge-benchmarks')
+    p.add_argument('--out',type=Path,help='Carpeta nueva fuera del repo; por defecto ~/CineForge-benchmarks (o CINEBENCH_OUT_DIR)')
     p.add_argument('--channel',default='auto',choices=['auto','chrome','msedge','chromium'])
     p.add_argument('--timeout',type=int,default=240,help='Segundos por inicialización o fotograma')
     p.add_argument('--allow-software',action='store_true',help='Incluir adaptadores software o indeterminados en diagnóstico separado')
@@ -446,8 +520,10 @@ def visual(a,out,log,rows,summary,errors):
 
 def main():
     a=parse()
-    if not Path('src/webgpu-renderer.js').is_file():sys.exit('Ejecuta desde flametin/cineforge/')
-    out=(a.out or Path.home()/'CineForge-benchmarks'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')).resolve()
+    try:require_benchmarks_checkout()
+    except ValueError as e:sys.exit(str(e))
+    try:out=validated_benchmarks_path(a.out or default_benchmarks_root()/datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+    except ValueError as e:sys.exit(str(e))
     out.mkdir(parents=True,exist_ok=False)
     print(out,flush=True)
     rows,errors=[],[]

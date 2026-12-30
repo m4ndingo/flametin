@@ -122,11 +122,11 @@ async function workerRawFrame(preparation,time,signal){
   return {raw:result.raw,preparation:{source:'worker',cached:false,wallMs:localTime()-start,timings:result.timings}};
  }catch(error){perfMark(error?.name==='AbortError'?'worker-frame-cancelled':'worker-frame-error');throw error;}
 }
-function invalidatePreviewBuild({forgetIntent=true}={}){
+function invalidatePreviewBuild({forgetIntent=true,preserveRasterInitialization=false}={}){
  ++previewBuildEpoch;
  previewBuildController?.abort();previewBuildController=null;
  if(previewBuildRAF!==null){cancelAnimationFrame(previewBuildRAF);previewBuildRAF=null;}
- if(forgetIntent)livePreview?.invalidateIntent?.();
+ if(forgetIntent)livePreview?.invalidateIntent?.(preserveRasterInitialization?{preserveRasterInitialization:true,projectKey:state.film?.id}:undefined);
 }
 const syncSelection=()=>typeof state.film?.frame==='function'&&!queryPending;
 const loadedSelection=()=>workerEligible()?!!currentFramePreparation():syncSelection();
@@ -600,18 +600,21 @@ function requestLivePreview({invalidateFinal=false}={}){
     });
     return true;
   }
-  invalidatePreviewBuild();
+  // Retire the old frame before a deferred/Worker rebuild, without throwing
+  // away submitted base programs for this exact raster project. Mode,
+  // project, cancel, suspend and dispose paths retain hard invalidation.
+  invalidatePreviewBuild({preserveRasterInitialization:state.previewMode==='raster'});
   const ticket=previewBuildEpoch, expected=key(), mode=state.previewMode;
   $('gpu-live-status').textContent=currentFramePreparation()?'Preparando vista solicitada en un Worker…':!explicitPreview?'Preparando vista local de compatibilidad; la carga puede bloquear momentáneamente…':'Preparando vista solicitada…';
   // Defer CPU procedural construction as well as GPU submission. Only the
   // latest slider edit in a paint interval may construct a frame.
   const build=()=>{
    previewBuildRAF=null;refreshControls();
-   if(ticket!==previewBuildEpoch||key()!==expected||operation||loadingProject||mode!==state.previewMode)return;
+   if(ticket!==previewBuildEpoch||key()!==expected||operation||loadingProject||mode!==state.previewMode||state.previewFailed)return;
    const preparation=currentFramePreparation();
    if(!preparation){buildLivePreview();return;}
    const controller=new AbortController();previewBuildController=controller;
-   const current=()=>ticket===previewBuildEpoch&&key()===expected&&!operation&&!loadingProject&&mode===state.previewMode&&!controller.signal.aborted;
+   const current=()=>ticket===previewBuildEpoch&&key()===expected&&!operation&&!loadingProject&&mode===state.previewMode&&!state.previewFailed&&!controller.signal.aborted;
    perfMark('preview-frame-start');
    workerRawFrame(preparation,state.time,controller.signal).then(result=>{
     if(!current())return;
@@ -754,6 +757,15 @@ function startStageClock(){clearInterval(stageTimer);stageTimer=setInterval(()=>
 function stopStageClock(){clearInterval(stageTimer);stageTimer=null;$('gpu-status').textContent=stageMessage;}
 function refreshProjectBackLinks() {
   const href=catalog.link('./index.html',state.film,state.time,state.resolutionMode?[state.width,state.height]:null);
+  // Only a known ordinary selection can advertise the independent P viewer.
+  // P remains demand-only; the current R framing and original back link stay
+  // intact. Never turn a protected, unresolved or warned selection into P.
+  const explore=$('gpu-explore-link');
+  const exploreHref=!queryPending&&!selectionWarning&&!protectedPackFilm(state.film)&&!hasInspectionQuery(params)&&params.get('ui')!=='0'
+    ?catalog.link('./index.html',state.film,state.time,[state.width,state.height]):null;
+  explore.hidden=!exploreHref;
+  if(exploreHref)explore.setAttribute('href',exploreHref+'&view=free&quality=draft');
+  else explore.removeAttribute('href');
   const {study,experiment}=researchProjectContext(catalog.studies,state.film?.id);
   $('gpu-study-link').setAttribute('href',releasePageUrl('./research.html',state.film?{film:study?.id??state.film.id}:null));
   $('gpu-study-link').textContent=catalog.isLocal(state.film?.id)?'Ver borrador local en el catálogo ↗':experiment?'Experimento · volver a la comparación del estudio '+study.title+' ↗':'Ver estudio comparativo de este proyecto ↗';
@@ -1559,7 +1571,8 @@ async function initialize() {
   if(selectionWarning)console.warn(selectionWarning);
   refreshControls();refreshMetrics();perfMark('shell-ready');
 }
-for(const id of ['gpu-back-link','gpu-brand-link','gpu-research-nav','gpu-study-link'])$(id).addEventListener('click',e=>{
+for(const id of ['gpu-back-link','gpu-brand-link','gpu-research-nav','gpu-study-link','gpu-explore-link'])$(id).addEventListener('click',e=>{
+  if(id==='gpu-explore-link'&&$('gpu-explore-link').hidden){e.preventDefault();return;}
   if(operation){e.preventDefault();announce('Cancela o termina el trabajo activo antes de volver al proyecto.');}
 });
 window.cineforgeGpu={state,projects:catalog.projects,loadedFilms:films,startStill,pause:()=>$('gpu-pause').click(),cancel:()=>$('gpu-cancel').click(),runBenchmark,runExport,checkAdapterOnly,get renderer(){return state.renderer;},get busy(){return !!operation||loadingProject;},get parameterPanel(){return parameterPanel;},setPreviewMode,setCompareMode,setPhysicalCompareMode,startDiagnostic,closeDiagnostic,openTripleAnalysis,requestLivePreview,exportPlan,changeScene,registerProjectModule,chooseSampleBatch};

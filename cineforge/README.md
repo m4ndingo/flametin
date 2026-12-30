@@ -21,7 +21,7 @@ Desde esta carpeta ejecuta `npm run bench:gpu` o pídele a Codex que lo ejecute 
    git rev-parse HEAD
    ```
 
-   Registra el commit exacto. El identificador de paquete y visor sigue siendo `0.5.82-core.1`.
+   Registra el commit exacto. El identificador de paquete y visor de esta edición es `0.5.82-core.2`; no equivale a la edición privada del laboratorio.
 2. Ten instalados Node.js, Python 3 y un navegador moderno con WebGL2; para el render físico en tu propia GPU se necesita también WebGPU. Las rutas ordinarias no requieren instalar dependencias npm externas. Las pruebas de esta revisión se ejecutan con Node 24; otras versiones no están certificadas aquí.
 3. Describe lo que quieres ver. Por ejemplo:
 
@@ -80,7 +80,23 @@ Python wgpu, Blender/Cycles, ffmpeg y Playwright son opcionales para flujos offl
 
 **Límites:** el agente genera código, no el motor automáticamente a partir de texto. El render físico está en desarrollo; el rendimiento depende del hardware, la escena y la calidad. El repositorio público es código y ejemplos: no contiene el archivo privado, fotos de referencia o vídeos históricos; algunas pruebas de comparación/clip están disponibles solo al renderizarlas nuevamente.
 
-Versión de paquete/interfaz **0.5.82-core.1**: línea base del motor 0.5.82 con mejoras acotadas en esta rama. El commit exacto distingue las revisiones; el fichero `research-status.json` describe solo el catálogo público local, no es un registro de release ni de aprobación de los experimentos. No confundir la prueba local con la edición privada del laboratorio.
+Versión de paquete/interfaz **0.5.82-core.2**: primera estabilización del núcleo local de la línea 0.5.82. Incluye la ruta ordinaria con la skill y las herramientas locales; las rutas experimentales existentes mantienen sus límites, y no se activan automáticamente. El commit exacto distingue las revisiones; el fichero `research-status.json` describe solo el catálogo público local, no es un registro de release ni de aprobación de los experimentos. No confundir la prueba local con la edición privada del laboratorio.
+
+### Comprobar la instalación
+
+Desde `cineforge/`, en una copia limpia de la revisión elegida, con Node 24 y Python 3:
+
+```bash
+npm run test:core
+npm run test:bench
+npm run test:bench:sync
+npm run bench:gpu -- --preflight --suite full
+npm run serve
+```
+
+Estas pruebas comprueban código, metadatos, preparación y flujo de sincronización simulado/local; **no** publican resultados ni prueban tu GPU física. La suite completa de la versión se comprueba por separado con `npm test`. Abre la URL real devuelta por `serve`: para el ejemplo TRANSFER comprueba P (Cargar vista 3D), órbita, pan, zoom y pase temporal; después abre Mi GPU e inicia R con la misma pose. Anota backend, adaptador, resolución, spp y tiempos reales; si un backend no funciona, no presentes el otro como equivalente. Para verificar también la skill, pide al agente un pequeño objeto procedural ordinario editable y abre sus enlaces registrados; el registro de un borrador no sustituye al render revisado. La prueba estructural no certifica calidad visual, rendimiento ni animación/exportación.
+
+Conserva las escenas de trabajo y sus pruebas fuera de la publicación del motor. El registro `examples/local-projects.js` es un archivo rastreado que el comando de registro modifica, y los nuevos módulos de `examples/` no se ignoran por defecto: usa una copia de trabajo separada y nunca añadas todo el directorio a un PR del núcleo. Revisa solo los archivos de código/documentación autorizados; no incluyas borradores, imágenes generadas, informes de IA, archivos de benchmark sin sanear ni referencias privadas. Los informes locales de IA se guardan fuera de toda la raíz Git y de la raíz servida, según [el contrato v1](docs/ai-feedback.md); no los hagas accesibles mediante enlaces.
 
 ## Agua procedural: flotación, contacto y óptica
 

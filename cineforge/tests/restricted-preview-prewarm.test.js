@@ -59,7 +59,7 @@ async function entry(t,id,{exportMode=false,worker=false,initialTime=.1}={}){
  // renderer; mock host does not claim output pixels or browser time.
  const {Renderer}=await import(pathToFileURL(join(dir,'src/renderer.js')));
  const render=Renderer.prototype.render,prepare=Renderer.prototype.prepareFrameAsync;
- Renderer.prototype.render=function(frame,options){const stats=render.call(this,frame,options);draws.push({time:frame.time,coat:!!stats.experimentalClearcoat,substrate:!!stats.experimentalSubstrateEnergy,atmosphere:!!stats.experimentalAtmosphere,width:this.canvas.width,height:this.canvas.height});return stats;};
+ Renderer.prototype.render=function(frame,options){const stats=render.call(this,frame,options);draws.push({time:frame.time,coat:!!stats.experimentalClearcoat,substrate:!!stats.experimentalSubstrateEnergy,atmosphere:!!stats.experimentalAtmosphere,width:this.canvas.width,height:this.canvas.height,eye:[...frame.camera.eye]});return stats;};
  Renderer.prototype.prepareFrameAsync=function(frame,options){calls.push(frame.time);return prepare.call(this,frame,options);};
  await import(pathToFileURL(join(dir,'src/player.js')));
  const p=window.cineforge;
@@ -67,7 +67,7 @@ async function entry(t,id,{exportMode=false,worker=false,initialTime=.1}={}){
  else{assert.equal(p.state.mode,'pending');assert.equal(programs.length,0);assert.equal(await p.loadPreview(),true);}
  t.after(()=>{winEvents.pagehide?.();p.renderer?.dispose();});
  assert.equal(draws.length,1);assert.equal(draws[0].time,initialTime);if(initialTime<.5)assert.equal(programs.length,3);
- return {p,el,programs,events,draws,calls,workers,held:v=>{held=v;},fail:v=>{fail=v;},tick:now=>{for(const [k,f] of [...raf]){raf.delete(k);f(now)}},winEvents,docEvents};
+ return {p,el,programs,events,draws,calls,workers,held:v=>{held=v;},fail:v=>{fail=v;},tick:now=>{for(const [k,f] of [...raf]){raf.delete(k);f(now)}},rafCallbacks:()=>[...raf.values()],winEvents,docEvents};
 }
 function syncStatus(events){return events.filter(e=>e[0]==='shader-status'||e[0]==='link-status'&&!e[2]);}
 const routes=[['late-coat','coat',1],['late-substrate','substrate',1],['late-atmosphere','atmosphere',2]];
@@ -181,6 +181,40 @@ if(process.env.C93_BASELINE==='1'){
   m.held(false);await wait(()=>m.p.renderer[property],'abandoned shader group completes independently');
   assert.equal(m.draws.length,3);assert.equal(m.programs.length,3+n);assert.ok(Math.abs(m.p.state.time-.2)<1e-10);
   m.p.pause();
+ });
+ // The recovered frame reapplies current camera controls. A RAF queued while
+ // the driver was linking already contributed its demand and must not redraw.
+ for(const [id,flag,n] of routes)for(const worker of [false,true])test(`idle queued RAF should not redraw already-subsumed recovered pose: ${id} ${worker?'Worker':'main'}`,async t=>{
+  const m=await entry(t,id,{worker}),before=m.draws.at(-1).eye;
+  m.held(true);const old=m.p.setTime(.8);await wait(()=>m.programs.length===3+n,`${id} optional program cold`);
+  assert.equal(m.draws.length,1);
+  m.el('canvas').events.wheel({preventDefault(){},deltaY:30});
+  assert.ok(m.p.state.orbit.zoom>1);
+  const queued=m.rafCallbacks();assert.equal(queued.length,1,'camera demand queues one paused RAF');
+  m.held(false);assert.equal(await old,true);assert.equal(m.draws.length,2);
+  assert.equal(m.draws.at(-1).time,.8);assert.equal(m.draws.at(-1)[flag],true);
+  const recovered=m.draws.at(-1).eye;assert.notDeepEqual(recovered,before,'latest camera is already consumed by recovered draw');
+  m.tick(500);await delay(30);
+  console.log(JSON.stringify({id,worker,drawTimes:m.draws.map(d=>d.time),eyes:m.draws.map(d=>d.eye),programs:m.programs.length,orbitZoom:m.p.state.orbit.zoom}));
+  assert.equal(m.draws.length,2,'queued observer should be subsumed by latest async commit');
+  assert.equal(m.rafCallbacks().length,0);
+  // New genuine input must still draw. Simulate an already-dispatched stale
+  // callback despite cancellation; its old epoch cannot consume the new RAF.
+  m.el('canvas').events.wheel({preventDefault(){},deltaY:20});
+  assert.equal(m.rafCallbacks().length,1);
+  queued[0](550);
+  assert.equal(m.draws.length,2,'stale captured callback must be inert');
+  assert.equal(m.rafCallbacks().length,1,'new camera redraw remains queued');
+  m.tick(600);await wait(()=>m.draws.length===3,'new genuine camera draw');
+  assert.notDeepEqual(m.draws.at(-1).eye,recovered);assert.equal(m.draws.at(-1).time,.8);assert.equal(m.draws.at(-1)[flag],true);
+  m.tick(700);assert.equal(m.draws.length,3);assert.equal(m.programs.length,3+n);
+  console.log(JSON.stringify({id,worker,staleCallbackInert:true,latestEye:m.draws.at(-1).eye,drawTimes:m.draws.map(d=>d.time)}));
+ });
+ for(const worker of [false,true])test(`ordinary paused camera input still coalesces real edits: ${worker?'Worker':'main'}`,async t=>{
+  const m=await entry(t,'plain',{worker}),before=m.draws.at(-1).eye;
+  m.el('canvas').events.wheel({preventDefault(){},deltaY:12});m.el('canvas').events.wheel({preventDefault(){},deltaY:15});
+  assert.equal(m.rafCallbacks().length,1);m.tick(100);await wait(()=>m.draws.length===2,'ordinary camera draw');
+  assert.notDeepEqual(m.draws.at(-1).eye,before);m.tick(200);assert.equal(m.draws.length,2);assert.equal(m.programs.length,3);
  });
  test('already active initial cursor does one authored draw and prewarms exact optional programs',async t=>{
   const m=await entry(t,'late-atmosphere',{initialTime:.8});assert.equal(m.draws.length,1);

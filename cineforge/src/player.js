@@ -3,6 +3,7 @@ import {finiteDryAdvertised,assertFiniteDryFilmFrame} from './finite-dry-route.j
 import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightPreview,RECT_PREVIEW_UNAVAILABLE} from './rect-light-entry.js';
 const ordinaryPreviewFrame=(film,frame)=>denyRectLightPreview(assertFiniteDryFilmFrame(film,assertRectLightFilmFrame(film,denyVertexColorOffline(frame,'Film preview'))),film);
 import { Renderer } from './renderer.js';
+import {vec3Add,vec3Sub,vec3Scale,vec3Cross,vec3Normalize} from './math.js';
 import {releasePageUrl} from './release.js';
 import { attachABWipe } from './ab-wipe.js';
 import { mountResearchStatus } from './research-status.js';
@@ -31,12 +32,12 @@ const library=catalog.films;
 const state = {
   film: null, time: 0, projectCursor:0, playing: false, quality: 'cine', mesh: false, formula: false,
   captions: true, language: 'es', fps: 0, targetFps: 60, scale: 1,
-  orbit: { yaw: 0, pitch: 0, zoom: 1 }, ready: false, error: null,
-  fixedResolution: null, resolutionMode:null, stats: null, mode:'live', parameters:null,liveFailure:null,compareActive:false,
+  orbit: { yaw: 0, pitch: 0, zoom: 1, pan:[0,0,0] }, cameraTool:'orbit',ready: false, error: null,
+  fixedResolution: null, resolutionMode:null, draftExplore:false, stats: null, mode:'live', parameters:null,liveFailure:null,compareActive:false,
   cpuPreparation:{mode:'none',pending:false,timings:null,displayedTime:null}
 };
 let localRenderRequest=0,localRenderUrl=null,localRenderKey=null,localRenderLoading=null,localRenderDeleting=null,localRenderSuspended=false;
-let renderer = null, raf = 0, last = 0, lastDraw = 0, fpsSamples = [], lastAdapt = 0,resumeRestrictedPlayback=false;
+let renderer = null, raf = 0, last = 0, lastDraw = 0, fpsSamples = [], lastAdapt = 0,resumeRestrictedPlayback=false,lastAuthoredCamera=null;
 let parameterPanel=null,compareWipe=null;
 let framePreparation=null,preparedRaw=null,frameRequest=null,restrictedPrepRequest=null,restrictedPrepFailure=null,lastRenderedTime=null;
 function stopCompare(){state.compareActive=false;compareWipe?.invalidate();parameterPanel?.setCompare(false,{notify:false});}
@@ -62,7 +63,7 @@ function selectParameters(film){
 let savedLiveTime = 0, imageRequest = 0;
 // Public code-only distribution deliberately excludes the private historical captures.
 const HISTORY_UNAVAILABLE='Este paquete público no incluye las capturas históricas. Usa la vista 3D o Mi GPU para generar un render nuevo.';
-let effectiveQuality = 'cine', contextLost = false, autoScale = 1, passiveRenderScheduled = false;
+let effectiveQuality = 'cine', contextLost = false, autoScale = 1, passiveRenderScheduled = false,passiveRenderRaf=0,passiveRenderEpoch=0;
 
 if (params.get('ui') === '0') document.body.classList.add('export-mode');
 function error(message) {
@@ -90,6 +91,7 @@ function makeRenderer() {
 function syncModeControls() {
   const live=state.ready && state.mode==='live',pending=state.mode==='pending',loading=state.mode==='loading';if(!live&&state.compareActive)stopCompare();
   for (const id of ['play','scrub','quality','reset-camera','mesh-toggle','caption-toggle','lang','formula-toggle']) $(id).disabled=!live;
+  $('camera-pan').disabled=!live||exportMode;$('camera-pan').setAttribute('aria-pressed',String(live&&state.cameraTool==='pan'));
   viewport.classList.toggle('offline-mode',!live);
   $('transport').hidden=!live&&!pending&&!loading; $('static-info').hidden=live;$('retry-live').hidden=!pending&&!loading&&state.mode!=='fallback';
   $('retry-live').textContent=loading?'Cancelar carga':pending?'Cargar vista 3D':'Reintentar vista 3D';
@@ -115,6 +117,7 @@ function showRectUnavailable(){
 function showStill() {
   if(rectLightAdvertised(state.film))return showRectUnavailable();
   const film=state.film, image=$('offline-preview'), req=++imageRequest;
+  const noWebGLExplore=draftExploreActive()&&state.mode==='fallback'&&/WebGL2 is required/i.test(state.liveFailure||'');
   image.hidden=true; $('offline-label').hidden=true; $('open-still').hidden=true;
   const valid=()=>req===imageRequest && state.film===film && state.mode!=='live';
   const failed=()=>{
@@ -122,7 +125,10 @@ function showStill() {
     state.still=null;image.hidden=true;$('offline-label').hidden=true;
     $('static-title').textContent='Fotograma no disponible';
     $('static-details').textContent=(state.liveFailure?'Vista 3D no disponible: '+state.liveFailure+'. ':'')+(catalog.isLocal(film.id)?'El borrador no tiene una imagen local disponible. Reintenta la vista 3D.':HISTORY_UNAVAILABLE);
-    error(catalog.isLocal(film.id)?'No está disponible la imagen local de este borrador.':HISTORY_UNAVAILABLE);
+    if(noWebGLExplore){
+      $('engine-status').textContent='VISTA 3D NO DISPONIBLE · WEBGL2';$('quality-badge').textContent='SIN VISTA 3D';
+      error('WebGL2 no disponible. No se ha generado una vista 3D interactiva.');
+    }else error(catalog.isLocal(film.id)?'No está disponible la imagen local de este borrador.':HISTORY_UNAVAILABLE);
   };
   if(catalog.isLocal(film.id)){
     const preview=catalog.localProject(film.id)?.preview;
@@ -133,8 +139,8 @@ function showStill() {
       if(!valid())return;if(!(asset.naturalWidth>0&&asset.naturalHeight>0)){failed();return;}
       state.still={src:asset.src,width:asset.naturalWidth,height:asset.naturalHeight,physical:false,local:true};
       image.src=asset.src;image.alt='Imagen local aportada de '+film.title;image.hidden=false;$('offline-label').hidden=false;
-      $('offline-label').textContent='IMAGEN LOCAL APORTADA · NO VERIFICADA';$('engine-status').textContent='BORRADOR LOCAL · IMAGEN FIJA';$('quality-badge').textContent='IMAGEN LOCAL';
-      $('static-title').textContent='Imagen local aportada';$('static-details').textContent=asset.naturalWidth+' × '+asset.naturalHeight+' píxeles · No se ha comprobado su origen ni instante de escena; no es un render nuevo.';
+      $('offline-label').textContent='IMAGEN LOCAL APORTADA · NO VERIFICADA';$('engine-status').textContent=noWebGLExplore?'IMAGEN LOCAL FIJA · WEBGL2 NO DISPONIBLE':'BORRADOR LOCAL · IMAGEN FIJA';$('quality-badge').textContent='IMAGEN LOCAL';
+      $('static-title').textContent='Imagen local aportada';$('static-details').textContent=asset.naturalWidth+' × '+asset.naturalHeight+' píxeles · No se ha comprobado su origen ni instante de escena; no es un render nuevo.'+(noWebGLExplore?' WebGL2 no disponible; no es interactiva.':'');
       $('stats').textContent='Imagen local fija · '+asset.naturalWidth+' × '+asset.naturalHeight;$('open-still').href=asset.src;$('open-still').hidden=false;error('');
     };asset.onerror=failed;asset.src=preview.path;return;
   }
@@ -155,9 +161,32 @@ function setMode(mode) {
   showStill();
   return false;
 }
+// Explicit interactive draft Explore only. Output framing dimensions remain
+// unchanged for the physical renderer links; public loading stays opt-in.
+// Export/automatic playback and special profile/handoff intents are untouched.
+function draftExploreRequested(q){
+  return !exportMode&&q.getAll('view').length===1&&q.get('view')==='free'&&q.getAll('quality').length===1&&q.get('quality')==='draft'&&
+    !['inspection','guidedInspection','profile','profileVersion','rpack'].some(k=>q.has(k))&&q.get('ui')!=='0'&&q.get('play')!=='1'&&q.get('mode')!=='physical';
+}
+function draftExploreActive(){return state.draftExplore&&state.quality==='draft';}
+function draftExploreDimensions(w,h){
+  const rect=viewport.getBoundingClientRect(),dpr=Math.max(1,Math.min(window.devicePixelRatio||1,1.5));
+  const vw=Number.isFinite(rect.width)&&rect.width>=2?rect.width*dpr:Infinity,vh=Number.isFinite(rect.height)&&rect.height>=2?rect.height*dpr:Infinity;
+  const scale=Math.min(1,960/Math.max(w,h),Math.sqrt(518400/(w*h)),vw/w,vh/h);
+  if(scale>=1)return {w,h,factor:null};
+  // Keep the exact integer aspect whenever feasible; arbitrary irreducible
+  // ratios use bounded even rounding, without changing output dimensions.
+  let a=w,b=h;while(b)[a,b]=[b,a%b];
+  const rw=w/a,rh=h/a;let k=Math.floor(a*scale+1e-10);
+  if((rw%2||rh%2)&&k%2)k--;
+  if(k>=1&&rw*k>=2&&rh*k>=2)return {w:rw*k,h:rh*k,factor:scale};
+  const even=n=>Math.max(2,2*Math.floor(n*scale/2));
+  return {w:even(w),h:even(h),factor:scale};
+}
 function framebufferDimensions() {
   if (state.fixedResolution) {
-    const [w,h]=state.fixedResolution;return {w,h,factor:null};
+    const [w,h]=state.fixedResolution;
+    return draftExploreActive()?draftExploreDimensions(w,h):{w,h,factor:null};
   }
   const rect = viewport.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, state.quality === 'cine' ? 2 : 1.5);
@@ -168,23 +197,40 @@ function framebufferDimensions() {
   if (h > 1920) { w = Math.max(2, Math.round(w * 1920 / h)); h = 1920; }
   // Even dimensions simplify H.264 export.
   w = Math.max(2, w - w % 2); h = Math.max(2, h - h % 2);
+  if(draftExploreActive()){
+    const bounded=draftExploreDimensions(w,h);
+    return {...bounded,factor:factor*(bounded.factor??1)};
+  }
   return {w,h,factor};
 }
 function resizeFramebuffer({w,h,factor}=framebufferDimensions()) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   if(factor!==null)state.scale=factor;
 }
+// Pure view-relative orbit plus world-space translation; the authored
+// camera and animation remain unchanged. Neutral pose returns exact camera.
 function inspectCamera(camera) {
-  const {yaw, pitch, zoom} = state.orbit;
-  if (yaw === 0 && pitch === 0 && zoom === 1) return camera;
-  const target = camera.target;
-  const dx = camera.eye[0] - target[0], dy = camera.eye[1] - target[1], dz = camera.eye[2] - target[2];
+  const {yaw,pitch,zoom,pan=[0,0,0]}=state.orbit,shifted=pan.some(x=>x!==0);
+  if(yaw===0&&pitch===0&&zoom===1)return shifted?{...camera,eye:vec3Add(camera.eye,pan),target:vec3Add(camera.target,pan)}:camera;
+  const target=shifted?vec3Add(camera.target,pan):camera.target;
+  const dx = camera.eye[0] - camera.target[0], dy = camera.eye[1] - camera.target[1], dz = camera.eye[2] - camera.target[2];
   const r = Math.max(.001, Math.hypot(dx, dy, dz));
   const az = Math.atan2(dx, dz) + yaw;
   const el = clamp(Math.asin(clamp(dy/r, -1, 1)) + pitch, -1.51, 1.51);
   const dist = r * zoom;
-  return { ...camera, eye: [target[0] + dist*Math.sin(az)*Math.cos(el), target[1] + dist*Math.sin(el), target[2] + dist*Math.cos(az)*Math.cos(el)] };
+  return { ...camera, ...(shifted?{target}:{}),eye: [target[0] + dist*Math.sin(az)*Math.cos(el), target[1] + dist*Math.sin(el), target[2] + dist*Math.cos(az)*Math.cos(el)] };
 }
+function panCamera(dx,dy){
+  if(exportMode||!lastAuthoredCamera||!Number.isFinite(dx)||!Number.isFinite(dy))return;
+  const c=inspectCamera(lastAuthoredCamera),height=viewport.getBoundingClientRect().height;
+  const delta=vec3Sub(c.eye,c.target),dist=Math.hypot(...delta),fov=Number(c.fov??45);
+  if(!(height>0&&Number.isFinite(height)&&dist>0&&Number.isFinite(dist)&&fov>0&&fov<180))return;
+  const back=vec3Normalize(delta),right=vec3Normalize(vec3Cross(Math.abs(back[1])>.98?[0,0,1]:[0,1,0],back)),up=vec3Cross(back,right);
+  const units=2*dist*Math.tan(fov*Math.PI/360)/height;
+  const next=vec3Add(state.orbit.pan??[0,0,0],vec3Add(vec3Scale(right,-dx*units),vec3Scale(up,dy*units)));
+  if(next.every(Number.isFinite))state.orbit.pan=next;
+}
+function cameraAdjusted(){return state.orbit.yaw!==0||state.orbit.pitch!==0||state.orbit.zoom!==1||!!state.orbit.pan?.some(x=>x!==0);}
 function formatTime(t) {
   return t.toFixed(2).padStart(5, '0');
 }
@@ -304,10 +350,11 @@ function updateProjectLinks() {
     if(href){link.setAttribute('href',href);link.setAttribute('aria-disabled','false');}
     else{link.removeAttribute('href');link.setAttribute('aria-disabled','true');}
   }
-  $('project-gpu-link').textContent=rectLightAdvertised(film)?'◈ Renderizar fotograma R rectangular con mi GPU':'◈ Renderizar este proyecto con mi GPU';
+  $('project-gpu-link').textContent=rectLightAdvertised(film)?'◈ Renderizar fotograma R rectangular con mi GPU':cameraAdjusted()?'◈ Renderizar plano original con mi GPU':'◈ Renderizar este proyecto con mi GPU';
   $('project-link-info').textContent=rectLightAdvertised(film)?RECT_PREVIEW_UNAVAILABLE:href
     ? (catalog.isLocal(film.id)?'Borrador local no registrado como estudio · ':experiment?'Experimento no registrado como estudio · ':'Proyecto ')+film.title+' · cursor '+state.projectCursor.toFixed(2)+' s. Esta vista 3D es rasterizada; el render físico GPU empieza al iniciarlo.'
     : 'Guarda y registra este proyecto como módulo en examples/ para abrirlo en el renderizador GPU.';
+  if(href&&cameraAdjusted())$('project-link-info').textContent+=' Mi GPU abre el plano original del proyecto, no esta vista de inspección.';
 }
 function updateLabels() {
   const film = state.film;
@@ -321,7 +368,8 @@ function updateLabels() {
   $('play').setAttribute('aria-label', state.playing ? 'Pausar' : 'Reproducir');
   $('quality-badge').textContent = rectLightAdvertised(film)?'P NO IMPLEMENTADA · SOLO R':state.mode==='pending'?'SIN CARGAR':state.mode==='loading'?'PREPARANDO':!live ? 'CAPTURA' : restrictedPrepRequest?'RASTER · PREPARANDO SHADERS · VISTA ANTERIOR':restrictedPrepFailure?'RASTER · ERROR DE SHADER · VISTA ANTERIOR':state.cpuPreparation.pending?'RASTER · VISTA ANTERIOR' : state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(film)?'RASTER · SIN VOLUMEN · CONOS SIN SOMBRAS':state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?'RASTER · CONOS SIN SOMBRAS'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · BLOOM APROX.':''):state.quality === 'auto' ? 'RASTER AUTO · ' + state.targetFps : state.quality === 'cine' ? 'RASTER · ALTA' : 'RASTER · BORRADOR';
   $('fps-badge').textContent = (state.playing && state.fps ? state.fps.toFixed(1) : '—') + ' FPS';
-  $('inspect-badge').hidden = !(state.orbit.yaw || state.orbit.pitch || state.orbit.zoom !== 1);
+  $('inspect-badge').hidden = !cameraAdjusted();
+  $('camera-pan').setAttribute('aria-pressed',String(state.cameraTool==='pan'&&state.ready&&state.mode==='live'));
   // A cue at the exact end has the same semantics as its last displayed frame.
   const cueTime = state.time === film.duration ? film.duration - 1e-6 : state.time;
   const cue = (film.cues || []).find(c => cueTime >= c.start && cueTime < c.end);
@@ -389,6 +437,10 @@ function prepareRestrictedPreview(frames,options,raw,dimensions){
       }
       if(!current())return false;
       restrictedPrepRequest=null;
+      // Any still-queued paused camera/parameter redraw is included in this
+      // current demand. Cancel it before committing, otherwise an idle tab
+      // that delivered no RAF while linking can draw the same pose twice.
+      cancelPausedRender();
       // Geometry is already prepared for this exact cursor; reapply current
       // camera, parameters, A/B and dimensions after the asynchronous wait.
       const ok=render({raw});
@@ -461,17 +513,27 @@ function render(precomputed=null) {
       result=pair.result||renderer.stats;
     }else result=renderer.render(frames[0],options);
     state.stats = result || renderer.stats || null;
-    lastRenderedTime=state.time;if(restrictedPrepFailure){restrictedPrepFailure=null;error('');}
+    lastRenderedTime=state.time;lastAuthoredCamera=frame.camera;if(restrictedPrepFailure){restrictedPrepFailure=null;error('');}
     if(framePreparation)state.cpuPreparation={...state.cpuPreparation,pending:false,displayedTime:state.time};
-    $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}${state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(state.film)?' · P SIN VOLUMEN (niebla finita solo R)':''}`;
+    $('stats').textContent = `${state.film.duration} s · ${state.film.fps} FPS de película · ${canvas.width} × ${canvas.height}${draftExploreActive()?' · Exploración adaptativa (P)':''} · ${frame.objects.length} instancias${state.stats?.extendedLighting&&!state.stats?.experimentalShaftApproximation?' · '+state.stats.localLights+' luces P · conos aproximados, sin sombras propias'+(state.stats.bloomKernel==='legacy-preview-approximation'?' · bloom legacy aproximado (Gaussian solo R)':state.stats.bloomKernel==='unavailable-preview'?' · bloom no disponible en P':''):state.film.hasLocalLights?' · luces locales aproximadas, sin sombras propias':''}${state.stats?.finiteVolumePreview==='unavailable'||finiteDryAdvertised(state.film)?' · P SIN VOLUMEN (niebla finita solo R)':''}`;
     updateLabels();
     return true;
   } catch(e) {return renderFailure(e);}
 }
+function cancelPausedRender(){
+  if(!passiveRenderScheduled)return;
+  passiveRenderScheduled=false;++passiveRenderEpoch;
+  cancelAnimationFrame(passiveRenderRaf);passiveRenderRaf=0;
+}
 function schedulePausedRender() {
   if (!state.playing && !passiveRenderScheduled) {
     passiveRenderScheduled = true;
-    requestAnimationFrame(() => { passiveRenderScheduled = false; if (!state.playing) render(); });
+    const epoch=++passiveRenderEpoch;
+    passiveRenderRaf=requestAnimationFrame(() => {
+      if(epoch!==passiveRenderEpoch)return;
+      passiveRenderScheduled=false;passiveRenderRaf=0;
+      if(!state.playing)render();
+    });
   }
 }
 function pause() {
@@ -482,7 +544,7 @@ function pause() {
   updateLabels();
 }
 function resetCamera() {
-  allowRestrictedRetry();state.orbit = {yaw:0,pitch:0,zoom:1};
+  allowRestrictedRetry();state.orbit = {yaw:0,pitch:0,zoom:1,pan:[0,0,0]};state.cameraTool='orbit';updateLabels();
   schedulePausedRender();
 }
 function frameLoop(now) {
@@ -560,8 +622,9 @@ function showPending(query,descriptor,{keepResolution=false}={}){
   ++imageRequest;++localRenderRequest;releaseLocalRender();
   state.film=descriptor.film;state.time=descriptor.time;state.projectCursor=descriptor.time;savedLiveTime=descriptor.time;
   if(!keepResolution){state.fixedResolution=descriptor.resolution;state.resolutionMode=descriptor.resolution?(query.has('w')&&query.has('h')?'manual':'study'):null;}
+  state.draftExplore=draftExploreRequested(query);
   state.mode='pending';state.ready=false;state.stats=null;state.error=null;state.liveFailure=null;state.still=null;
-  state.orbit={yaw:0,pitch:0,zoom:1};state.fps=0;
+  state.orbit={yaw:0,pitch:0,zoom:1,pan:[0,0,0]};state.cameraTool='orbit';lastAuthoredCamera=null;pointers.clear();state.fps=0;
   pendingSelection={query:new URLSearchParams(query),descriptor};
   const film=state.film;for(const entry of catalog.projects)addOption(entry);
   $('film-select').value=catalog.project(film.id)?film.id:'';$('film-title').textContent=film.title;$('film-desc').textContent=film.description||'Proyecto procedural · la geometría se carga bajo demanda.';
@@ -616,6 +679,17 @@ async function loadPreview(){
     // The static public registry and official catalogue can be resolved again
     // inside the dedicated Worker (including newest-working local fallback).
     const registeredOnly=source!==''&&!catalog.isLocal(d.film.id)&&!catalog.isStudy(d.film.id)&&!!catalog.find(d.film.id);
+    // Only on explicit ordinary Explore with known matching metadata, fail
+    // early for a missing context. Do not mask unknown-module validation.
+    // The real renderer reuses the same context and still owns shader setup.
+    if(draftExploreActive()&&!d.unresolved&&!d.requiresModule&&!d.warning&&!registeredOnly&&typeof canvas.getContext==='function'){
+      stage('Comprobando disponibilidad de WebGL2…');
+      let gl;try{
+        gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true,powerPreference:'high-performance'})||canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,powerPreference:'default'});
+      }catch(e){selected=d;throw e;}
+      if(!gl){selected=d;throw Error('WebGL2 is required (hardware acceleration may be disabled).');}
+      if(!active())return false;
+    }
     const workerEligible=!rectLightAdvertised(d.film)&&!d.unresolved&&!d.requiresModule&&!registeredOnly&&source!==null&&source!==undefined;
     framePreparation=workerEligible?createFramePreparation():null;
     state.cpuPreparation={mode:framePreparation?'worker':'main',pending:false,timings:null,displayedTime:null};
@@ -704,7 +778,7 @@ function selectLoaded(id,initialTime=0,{deferDraw=false,filmOverride=null,prepar
   }
   stopCompare();if (state.film?.id !== film.id) renderer?.clearMeshes?.();
   if(!deferDraw&&params.get('ui')!=='0'&&state.film&&state.film.id!==id&&state.resolutionMode!=='manual'){const r=catalog.preferredResolution(id);state.fixedResolution=r;state.resolutionMode=r?'study':null;}
-  pause();++localRenderRequest;releaseLocalRender(); state.film = film; state.time = normalizeProjectTime(initialTime,film); state.projectCursor=state.time; state.orbit = {yaw:0,pitch:0,zoom:1}; state.fps = 0;
+  pause();++localRenderRequest;releaseLocalRender(); state.film = film; state.time = normalizeProjectTime(initialTime,film); state.projectCursor=state.time; state.orbit = {yaw:0,pitch:0,zoom:1,pan:[0,0,0]};state.cameraTool='orbit';lastAuthoredCamera=null;pointers.clear();state.fps = 0;
   selectParameters(film);
   $('film-select').value = id;
   $('film-title').textContent = film.title;
@@ -769,11 +843,11 @@ function setResolution(w,h) {
   if(state.mode==='loading')return false;
   w=Math.trunc(finite(w)); h=Math.trunc(finite(h));
   if(w<2||h<2||w>8192||h>8192)throw new RangeError('Dimensiones entre 2 y 8192');
-  allowRestrictedRetry();state.fixedResolution=[w,h];state.resolutionMode='manual'; return render();
+  allowRestrictedRetry();state.draftExplore=false;state.fixedResolution=[w,h];state.resolutionMode='manual'; return render();
 }
 function clearResolution() {
   if(state.mode==='loading')return false;
-  allowRestrictedRetry();state.fixedResolution=null;state.resolutionMode=null; return render();
+  allowRestrictedRetry();state.draftExplore=false;state.fixedResolution=null;state.resolutionMode=null; return render();
 }
 
 for(const id of ['gpu-nav','project-gpu-link'])$(id).addEventListener('click',e=>{if($(id).getAttribute('aria-disabled')==='true')e.preventDefault();});
@@ -786,6 +860,7 @@ $('mode-physical').addEventListener('click',()=>setMode('physical'));
 $('scrub').addEventListener('input', e => setTime(e.target.value));
 $('quality').addEventListener('change', e => setQuality(e.target.value));
 $('reset-camera').addEventListener('click', resetCamera);
+$('camera-pan').addEventListener('click',()=>{if(exportMode||!state.ready||state.mode!=='live')return;state.cameraTool=state.cameraTool==='pan'?'orbit':'pan';updateLabels();});
 $('caption-toggle').addEventListener('click', () => { state.captions = !state.captions; updateLabels(); });
 $('lang').addEventListener('click', () => { state.language = state.language === 'es' ? 'en' : 'es'; updateLabels(); });
 $('formula-toggle').addEventListener('click', () => { state.formula = !state.formula; updateLabels(); });
@@ -801,24 +876,29 @@ $('fullscreen').addEventListener('click', async () => {
 const pointers = new Map();
 canvas.addEventListener('pointerdown', e => {
   if(!state.ready || state.mode!=='live') return;
+  if(e.pointerType==='mouse'&&![0,1,2].includes(e.button))return;
   canvas.setPointerCapture?.(e.pointerId);
-  pointers.set(e.pointerId, [e.clientX,e.clientY]);
+  pointers.set(e.pointerId, {x:e.clientX,y:e.clientY,pan:e.button===1||e.button===2||e.shiftKey});
 });
 canvas.addEventListener('pointermove', e => {
-  if (!pointers.has(e.pointerId)) return;
-  const prev = pointers.get(e.pointerId);
+  if (!pointers.has(e.pointerId)||!state.ready||state.mode!=='live') return;
+  const prev = pointers.get(e.pointerId),dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+  if(!Number.isFinite(dx)||!Number.isFinite(dy))return;
   if (pointers.size >= 2) {
     const other = [...pointers.entries()].find(([id])=>id!==e.pointerId)?.[1];
     if (other) {
-      const d0 = Math.hypot(prev[0]-other[0],prev[1]-other[1]);
-      const d1 = Math.hypot(e.clientX-other[0],e.clientY-other[1]);
+      const d0 = Math.hypot(prev.x-other.x,prev.y-other.y);
+      const d1 = Math.hypot(e.clientX-other.x,e.clientY-other.y);
       if (d0>0 && d1>0) state.orbit.zoom = clamp(state.orbit.zoom*Math.pow(d0/d1,parameterInteraction(state.parameters).zoomSensitivity), .2, 4);
+      panCamera(dx/2,dy/2);
     }
+  } else if(!exportMode&&(prev.pan||e.shiftKey||state.cameraTool==='pan')){
+    panCamera(dx,dy);
   } else {
-    state.orbit.yaw -= (e.clientX-prev[0]) * .008 * parameterInteraction(state.parameters).orbitSensitivity;
-    state.orbit.pitch = clamp(state.orbit.pitch + (e.clientY-prev[1])*.008*parameterInteraction(state.parameters).orbitSensitivity, -1.3,1.3);
+    state.orbit.yaw -= dx*.008*parameterInteraction(state.parameters).orbitSensitivity;
+    state.orbit.pitch = clamp(state.orbit.pitch + dy*.008*parameterInteraction(state.parameters).orbitSensitivity, -1.3,1.3);
   }
-  pointers.set(e.pointerId,[e.clientX,e.clientY]);
+  pointers.set(e.pointerId,{...prev,x:e.clientX,y:e.clientY});
   schedulePausedRender();
 });
 for (const event of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(event,e=>pointers.delete(e.pointerId));
@@ -826,6 +906,7 @@ canvas.addEventListener('wheel', e=>{
   if(!state.ready || state.mode!=='live') return;
   e.preventDefault(); state.orbit.zoom = clamp(state.orbit.zoom*Math.exp(e.deltaY*.0013*parameterInteraction(state.parameters).zoomSensitivity), .2, 4); schedulePausedRender();
 }, {passive:false});
+canvas.addEventListener('contextmenu',e=>{if(!exportMode&&state.ready&&state.mode==='live')e.preventDefault();});
 canvas.addEventListener('dblclick', resetCamera);
 window.addEventListener('keydown', e => {
   if(!state.ready || state.mode!=='live' || ['INPUT','SELECT','BUTTON','TEXTAREA','VIDEO'].includes(e.target?.tagName)) return;

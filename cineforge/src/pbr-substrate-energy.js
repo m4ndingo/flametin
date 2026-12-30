@@ -5,12 +5,21 @@
  * Single scattering approximation, no internal multiple scattering.
  * Legacy and the separate C41 clearcoat route remain byte-identical.
  */
-import {buildGpuScene} from './gpu-scene.js';
+import {buildGpuScene,MATERIAL_KIND} from './gpu-scene.js';
 import {resolveRectLightRoute} from './rect-light-route.js';
 import {buildClearcoatScene} from './pbr-clearcoat-study.js';
 export const ENERGY_SUBSTRATE_MODEL='paired-fresnel';
 const kinds=new Set([undefined,'default','steel','copper','brass','orb']);
-const excluded=new Set(['water','water-surface-parity','water-clear-pool','water-clear-droplet','planetary-surface','orbital-clouds','atmosphere-shell']);
+// Untagged companions retain legacy transport under the scene-wide ABI12.
+// Reject their actual packed optical kind, including fallback aliases and
+// fractional numeric kinds. Do not coerce malformed kind objects.
+const excludedKinds=new Set([12,13,39,40,41,42,43]);
+function excludedMaterial(m={}){
+ const k=m?.kind??m?.materialName;
+ if(k!=null&&typeof k!=='string'&&typeof k!=='number')return true;
+ const code=typeof k==='number'&&k>=0&&k<=41?Math.floor(k):typeof k==='string'&&Object.hasOwn(MATERIAL_KIND,k)?MATERIAL_KIND[k]:null;
+ return excludedKinds.has(code);
+}
 export function validateEnergySubstrate(m={}){
  const flag=m.energySubstrate;
  if(flag===undefined||flag==='legacy')return false;
@@ -32,8 +41,8 @@ export function energySubstrateFrameEnabled(frame){
  // Uniform vacuum is deliberately permitted as a controlled white furnace;
  // existing water/atmosphere/volume/inspection and coat routes are separate.
  if((cam.medium!==undefined&&cam.medium!=='air')||cam.guidedEntrancePort||cam.guidedEntrancePortCertificate||(env.fogDensity??0)!==0||
-    env.volumetricFog||(env.atmosphere&&env.atmosphere.enabled!==false)||(env.caustics?.enabled!==false&&(env.caustics?.intensity??0)>0)||(frame.areaLights?.length??0)>0||(cam.aperture??0)>0||cam.shutter||
-    objs.some(o=>o&&o.visible!==false&&o.mesh&&(excluded.has(o.material?.kind)||o.material?.planarReflection===true||(o.material?.opacity??1)<.999||(o.material?.clearcoat??0)>0||
+    env.volumetricFog||(env.atmosphere&&env.atmosphere.enabled!==false)||(env.caustics?.enabled!==false&&(env.caustics?.intensity??0)>0)||(frame.areaLights?.length??0)>0||(cam.aperture??0)>0||cam.shutter||'spotLight' in frame||
+    objs.some(o=>o&&o.visible!==false&&o.mesh&&(excludedMaterial(o.material)||o.material?.planarReflection===true||(o.material?.opacity??1)<.999||(o.material?.clearcoat??0)>0||
       (o.material?.transmission??0)>0||(o.material?.subsurface??0)>0||(o.material?.edgeWearStrength??0)>0)))
    throw Error('Paired-Fresnel study requires dry opaque scenes; clearcoat and optics remain separate');
  return true;
@@ -44,6 +53,7 @@ export function buildEnergySubstrateScene(frame,options={}){
  if(!energySubstrateFrameEnabled(frame))return buildClearcoatScene(frame,options);
  const scene=buildGpuScene(frame,{...options,materialExtension:(m,legacy)=>{
   const active=validateEnergySubstrate(m);
+  if(excludedKinds.has(Math.floor(legacy[7])))throw Error('Paired-Fresnel study requires dry opaque scenes; clearcoat and optics remain separate');
   if(active&&(![0,4,5,6,7].includes(legacy[7])||legacy[5]!==0))throw Error('Paired-Fresnel substrate pack invariant failed');
   // z is a reserved opt-in flag; x/y remain neutral and no clearcoat lobe
   // is evaluated in this separate shader. Do not mix ABI12 variants.

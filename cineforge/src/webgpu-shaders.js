@@ -1139,6 +1139,16 @@ fn pointWeight(light:PointLight,q:vec3f)->f32{
  let brightness=dot(light.color.xyz,vec3f(.2126,.7152,.0722));
  return max(0.0,light.positionPower.w*brightness/max(dot(d,d),.0625));
 }
+// Point-light visibility is a finite segment, distinct from the q-based
+// lighting direction/attenuation. Re-aim from the existing offset receiver
+// to the actual light, excluding only a small floating-point endpoint margin.
+// A visible opaque lamp mesh must not enclose the mathematical point emitter.
+fn pointVisible(q:vec3f,side:vec3f,lightPos:vec3f,source:u32)->bool{
+ let origin=rayOffset(q,side);let z=lightPos-origin;let len=length(z);
+ let eps=max(0.000002,len*0.000002);
+ if(len<=eps){return false;}
+ return intersect(origin,z/len,len-eps,true,source).index==MISS;
+}
 fn pointDirect(light:PointLight,q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,metal:f32,a:f32,kind:u32,source:u32,brush:BrushFrame)->vec3f{
  let delta=light.positionPower.xyz-q;
  let d2=dot(delta,delta);
@@ -1148,11 +1158,11 @@ fn pointDirect(light:PointLight,q:vec3f,n:vec3f,gn:vec3f,v:vec3f,base:vec3f,meta
  let strength=light.color.xyz*(light.positionPower.w/max(d2,.0625));
  // Thin leaf transmission remains energy-partitioned.
  if(kind==12u&&ni<0.0&&gi<0.0){
-  if(intersect(rayOffset(q,-gn),l,max(.0001,dist-.018),true,source).index!=MISS){return vec3f(0);}
+  if(!pointVisible(q,-gn,light.positionPower.xyz,source)){return vec3f(0);}
   return leafTransmit(base)*.24*(-ni)/PI*strength;
  }
  if(ni<=0.0||gi<=0.0){return vec3f(0);}
- if(intersect(rayOffset(q,gn),l,max(.0001,dist-.018),true,source).index!=MISS){return vec3f(0);}
+ if(!pointVisible(q,gn,light.positionPower.xyz,source)){return vec3f(0);}
  if(kind==13u||kind==42u||kind==43u){return brdf(n,v,l,vec3f(.0204),1.0,a)*ni*strength;}
  let leafReflect=select(1.0,.76,kind==12u);
  return brushedMaterialBrdf(n,v,l,base,metal,a,kind,brush)*ni*strength*leafReflect;
