@@ -10,6 +10,8 @@ El renderer `src/webgpu-renderer.js` exporta `WebGpuRenderer.create(canvas,{onSt
 
 `src/gpu-scene.js` empaqueta triángulos del mundo y construye un BVH (estructura que acelera búsqueda de intersecciones). `setFrame()` reconstruye el BVH para un fotograma aislado, lo que añade trabajo CPU aparte del render GPU. Desde 0.4.2, la ruta de exportación usa `prepareGpuAnimation` para clasificar geometría estática y dinámica y `setAnimationFrame` para conservar los buffers estáticos cuando es válido; si no, vuelve a `setFrame()` exacto. La geometría degenerada se omite y el exceso de límite de triángulos se rechaza; no se decima automáticamente. En una prueba CPU de una sola pose de ALTA, se obtuvieron 468.168 triángulos retenidos de 469.448, con 1.280 degenerados descartados. El trabajo de empaquetado/BVH fue ~1,1 s en esta máquina de desarrollo, un dato aislado **no** extrapolable a rendimiento de GPU. Los efectos y parámetros del camino WebGPU son un subconjunto propio: no conserva todos los detalles de las otras rutas (por ejemplo `castShadow` y los planos near/far no se transfieren de forma equivalente en esta implementación). Verifica visualmente los efectos en lugar de prometer paridad.
 
+La preparación CPU opcional de fotogramas ordinarios exactos y los tickets de un solo uso se describen en [Packed-frame fingerprint](packed-frame-fingerprint.md). Es una API explícita para consumidores que verifican su propia caché; el renderer y la exportación normales no cambian.
+
 ## 1. Activar de forma consciente, sin inferir hardware
 
 - Abrir la web en contexto seguro (HTTPS o localhost). Comprobar si `navigator.gpu` está disponible sin iniciar trabajo gráfico pesado.
