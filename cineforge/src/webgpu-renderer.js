@@ -1,6 +1,7 @@
 import {resolveRectLightRoute,appendRectLightParams,assertRectLightPair,assertNoAuthoredRectTag} from './rect-light-route.js';
 import {makeRectTraceWGSL} from './rect-light-wgsl.js';
 import { buildGpuScene } from './gpu-scene.js';
+import {consumeOrdinaryFingerprint} from './packed-frame-ticket.js';
 import {vertexColorMultiplierRoute,vertexColorNeedsShader} from './vertex-color-multiplier.js';
 import {makeVertexColorMultiplierTraceWGSL} from './vertex-color-multiplier-wgsl.js';
 import {hasAuthoredVertexColor,vertexColorOptIn,assertPlainVertexColorOptions,denyVertexColorOffline} from './vertex-color-entry.js';
@@ -974,6 +975,36 @@ export class WebGpuRenderer {
       this._reuseKey=key;
       this.#status('frame-ready');
       return this;
+    });
+  }
+  /** Consume an already-owned CPU preflight on a cache miss. The
+   * ticket is single-use, cannot import external arrays, and the actual
+   * native format/traversal must match the preflight exactly. */
+  async setPreparedFingerprintFrame(ticket,options={}){
+    const abort=()=>new DOMException('Packed frame upload cancelled','AbortError');
+    if(!options||Object.getPrototypeOf(options)!==Object.prototype||Reflect.ownKeys(options).some(k=>!['scopeKey','signal'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k)??{},'value')))throw Error('Unsupported fingerprint upload options');
+    const {scopeKey,signal=null}=options;
+    const traversalDetail=this.traversalDetail;
+    if(signal!==null&&!(signal instanceof AbortSignal))throw Error('Unsupported fingerprint AbortSignal');
+    if(signal?.aborted)throw abort();
+    this.#check();
+    if(this.traversal!=='threaded-compat'||this.diagnostics||this.previewOptics||this._guided||typeof scopeKey!=='string'||!scopeKey.length)throw Error('Fingerprint requires ordinary compatible renderer');
+    const owned=consumeOrdinaryFingerprint(ticket,{traversalDetail,format:this.format,scopeKey});
+    const {width,height,scene}=owned.pack;
+    if(![width,height].every(x=>Number.isSafeInteger(x)&&x>=1&&x<=this.info.maxDimension&&x<=this.device.limits.maxComputeWorkgroupsPerDimension*8))throw Error('Packed fingerprint exceeds WebGPU dimensions');
+    this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
+    const generation=this._workerOrdinaryGeneration;
+    const ensure=()=>{this.#check();if(signal?.aborted||generation!==this._workerOrdinaryGeneration||traversalDetail!==this.traversalDetail||this._guided||this.previewOptics||this.diagnostics)throw abort();};
+    return this.#enqueue(async()=>{
+      ensure();this.#status('building',{message:'Subiendo geometría ya preparada…'});ensure();
+      let uploading=false;const prior={traceGroup:this.traceGroup,uniform:this.uniform,sceneBuffers:this._sceneBuffers,output:this._output};
+      try{
+        uploading=true;await this.#uploadScene(null,scene,width,height,owned.start,false,owned,ensure);ensure();
+        this.#status('frame-ready');ensure();return Object.freeze({reused:false,fingerprint:ticket.fingerprint});
+      }catch(error){
+        if(uploading&&(this.traceGroup!==prior.traceGroup||this.uniform!==prior.uniform||this._sceneBuffers!==prior.sceneBuffers||this._output!==prior.output)){this.#release();this.samples=0;this._outputSamples=0;}
+        throw error;
+      }
     });
   }
   /** RESEARCH ONLY: selected worker owns authored frame generation, the
