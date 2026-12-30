@@ -57,3 +57,22 @@ test('actual opt-in shader pair uses finite ray intersection, direct BRDF and se
  assert.throws(()=>rasterLightBeamShaderSources({FRAGMENT:'',SKY_FRAG:''}),/anchor mismatch/);
  assert.equal(rasterAtmosphereShaderSources(false).FRAGMENT,before.FRAGMENT);
 });
+
+
+test('beam-local attenuation does not dim an unchanged resolved cone merely because eye is farther outside it',()=>{
+ const b=rasterBeamUniforms(fixture(beam({density:.09}))).beams[0];
+ const nearValue=rasterBeamReferenceSample(b,[-5,0,5],[1,0,0],20,128),farValue=rasterBeamReferenceSample(b,[-55,0,5],[1,0,0],80,128);
+ assert.ok(nearValue>0);near(farValue,nearValue,1e-10);
+ const insideOnly=rasterBeamReferenceSample(b,[-55,0,5],[1,0,0],55,128);
+ assert.ok(insideOnly>0&&insideOnly<farValue);
+ assert.equal(rasterBeamReferenceSample(b,[-55,0,5],[1,0,0],54,128),0);
+});
+test('flux convention concentrates equal emitted power into narrower smooth angular cones; peak preserved',()=>{
+ const flux=8,wide=rasterBeamUniforms(fixture(beam({intensity:flux,intensityMode:'flux',innerAngle:.18,outerAngle:.42}))).beams[0],narrow=rasterBeamUniforms(fixture(beam({intensity:flux,intensityMode:'flux',innerAngle:.05,outerAngle:.12}))).beams[0];
+ assert.ok(narrow.intensity>wide.intensity);near(narrow.intensity*narrow.solidAngle,flux,1e-10);near(wide.intensity*wide.solidAngle,flux,1e-10);
+ // Independent midpoint integral in cos-angle space with the actual smoothstep penumbra.
+ for(const b of [wide,narrow]){let integral=0;const n=10000,dm=(1-b.co)/n;for(let j=0;j<n;j++){const mu=b.co+(j+.5)*dm,u=Math.min(1,Math.max(0,(mu-b.co)/(b.ci-b.co)));integral+=u*u*(3-2*u)*dm*2*Math.PI*b.intensity;}near(integral,flux,1e-6);}
+ const old=rasterBeamUniforms(fixture(beam({intensity:flux}))).beams[0],explicit=rasterBeamUniforms(fixture(beam({intensity:flux,intensityMode:'peak'}))).beams[0];assert.equal(old.intensity,flux);assert.deepEqual(old,explicit);
+ for(const o of [{intensityMode:'invalid'},{intensityMode:'flux',intensity:10000},{intensityMode:17}])assert.throws(()=>rasterBeamUniforms(fixture(beam(o))),/Raster light beams:/);
+ assert.equal(rasterBeamUniforms(fixture(beam({intensityMode:'flux',intensity:0}))),null);
+});

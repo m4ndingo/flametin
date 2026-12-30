@@ -133,6 +133,8 @@ export interface RasterLightBeam {
   direction: Vec3;
   color: Vec3;
   intensity: number;
+  /** Relative peak (default) or total flux integrated over angular penumbra; normalized peak capped at 10000. */
+  intensityMode?: 'peak' | 'flux';
   innerAngle: number;
   outerAngle: number;
   range: number;

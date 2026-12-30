@@ -40,10 +40,15 @@ export function rasterBeamUniforms(frame,options={}){
  const eye=frame?.camera?.eye,far=frame?.camera?.far??400;if(!vec(eye,-1e4,1e4)||!finite(far,.1,1e4))fail('finite authored eye and far clip required');
  const pos=[],directions=[],colors=[],ranges=[],excluded=new Set(),removed=new Set(),normalized=[];
  for(const raw of desc.beams){
-  if(!keys(raw,['position','direction','color','intensity','innerAngle','outerAngle','range','density','anisotropy','fallbackObjectIds','fallbackLightIndex']))fail('plain beam data only');
+  if(!keys(raw,['position','direction','color','intensity','intensityMode','innerAngle','outerAngle','range','density','anisotropy','fallbackObjectIds','fallbackLightIndex']))fail('plain beam data only');
   if(!vec(raw.position,-1e4,1e4)||!vec(raw.direction,-1e4,1e4)||Math.hypot(...raw.direction)<1e-6||!vec(raw.color,0,1))fail('position, direction and sRGB color must be finite');
   if(!finite(raw.intensity,0,1e4)||!finite(raw.innerAngle,0,1.3)||!finite(raw.outerAngle,.005,1.4)||raw.outerAngle<=raw.innerAngle||!finite(raw.range,.15,250)||!finite(raw.density,0,.25)||!finite(raw.anisotropy??.25,-.85,.85))fail('invalid intensity, angle, finite range or density');
+  const mode=raw.intensityMode??'peak';if(mode!=='peak'&&mode!=='flux')fail('intensityMode must be peak or flux');
   const ci=Math.fround(Math.cos(raw.innerAngle)),co=Math.fround(Math.cos(raw.outerAngle));if(ci-co<.00015)fail('angular penumbra collapses in GPU precision');
+  // Integrate the smooth angular distribution over solid angle. This treats
+  // flux as total relative power, unlike the backward-compatible peak mode.
+  const solidAngle=2*Math.PI*(1-(ci+co)*.5),peak=mode==='flux'?raw.intensity/solidAngle:raw.intensity;
+  if(!finite(peak,0,1e4))fail('normalized peak intensity exceeds safe raster limit');
   // Explicit zero intensity: keep original fallback proxies untouched. Density zero still gives the directional surface light.
   if(raw.intensity===0)continue;
   const axis=norm(raw.direction),density=raw.density,anisotropy=raw.anisotropy??.25;
@@ -61,8 +66,8 @@ export function rasterBeamUniforms(frame,options={}){
    if(!Number.isInteger(i)||i<0||i>=lights.length||removed.has(i)||!lights[i])fail('unique valid fallback punctual light index required');
    removed.add(i);
   }
-  pos.push(...raw.position,ci);directions.push(...axis,co);colors.push(...rgb(raw.color),raw.intensity);ranges.push(raw.range,density,anisotropy,.075);
-  normalized.push({position:[...raw.position],direction:axis,color:[...raw.color],colorLinear:rgb(raw.color),intensity:raw.intensity,ci,co,range:raw.range,density,anisotropy,softening:.075});
+  pos.push(...raw.position,ci);directions.push(...axis,co);colors.push(...rgb(raw.color),peak);ranges.push(raw.range,density,anisotropy,.075);
+  normalized.push({position:[...raw.position],direction:axis,color:[...raw.color],colorLinear:rgb(raw.color),intensity:peak,intensityMode:mode,solidAngle,ci,co,range:raw.range,density,anisotropy,softening:.075});
  }
  if(!normalized.length)return null;
  return {count:normalized.length,positionInner:pos,directionOuter:directions,colorIntensity:colors,rangeScatter:ranges,eye:[...eye],far,beams:normalized,fallbackObjectIds:[...excluded],fallbackLightIndices:[...removed]};
@@ -109,7 +114,7 @@ export function rasterBeamReferenceSample(beam,eye,dir,limit,steps=32){
  for(let j=0;j<steps;j++){const s=span[0]+(j+.5)*ds,q=sub(eye.map((x,i)=>x+s*dir[i]),beam.position),r=Math.hypot(...q),z=dot(q,beam.direction);
   if(r<1e-6)continue;const gain=soft(beam.co,beam.ci,z/r)*(1-soft(.76*beam.range,beam.range,z))*soft(.035,.24,r);
   const phase=(1-g*g)/(4*Math.PI*Math.max(.04,1+g*g-2*g*dot(scale(q,1/r),scale(dir,-1)))**1.5);
-  sum+=gain*beam.intensity*beam.density*phase*Math.exp(-beam.density*(s+r))/Math.max(r*r,beam.softening)*ds;}
+  sum+=gain*beam.intensity*beam.density*phase*Math.exp(-beam.density*(s-span[0]+r))/Math.max(r*r,beam.softening)*ds;}
  return sum;
 }
 const glsl=`
@@ -158,7 +163,9 @@ vec3 beamScatter(vec3 eye,vec3 ray,float limit){
    if(gain<=0.)continue;
    float ct=dot(q/max(r,1e-6),-ray);
    float phase=(1.-g*g)/(12.5663706*pow(max(.04,1.+g*g-2.*g*ct),1.5));
-   float extinction=exp(-density*(t+r));
+   // This density describes the beam-local illuminated medium. The camera
+   // leg starts at cone entry, not at an unrelated distant eye position.
+   float extinction=exp(-density*(max(0.,t-span.x)+r));
    outLight+=radiance*(gain*density*phase*extinction*ds/max(r*r,uBeamRangeScatter[i].w));
   }
  }
