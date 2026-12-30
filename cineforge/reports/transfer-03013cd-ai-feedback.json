@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "transfer-03013cd-cold-cancel-retry-verification",
+  "recordType": "firsthand",
+  "modelSelection": "unreported",
+  "scope": {
+    "kind": "engine",
+    "id": "transfer-03013cd-cold-cancel-retry",
+    "tested": [
+      "Git pull --ff-only en feat/cineforge-stable-core-2 y verificación de HEAD exacto 03013cd0d92b212414055925c6add32f62644adf.",
+      "Cancelación de TRANSFER durante compilación WebGL2 en frío (1/3) a los 1513.7 ms (cancelación en 62.3 ms con aviso de compilación activa en el controlador).",
+      "Reintento inmediato en la misma pestaña: espera serializada hasta drenar la compilación gráfica previa (~107.7 s) y arranque limpio de la nueva vista WebGL2 en ~1.0 s (108728.2 ms totales, mode=live, ready=true, 0 errores WebGL/consola).",
+      "Inspección visual de la captura final de TRANSFER tras el reintento (1122x630, RASTER ALTA, 58 drawCalls, 12948 triángulos, 33/33 objetos visibles)."
+    ],
+    "notTested": [
+      "No se repitió npm run bench:gpu (excluido explícitamente).",
+      "No se probó render WebGPU, exportación WebM ni otras escenas fuera de TRANSFER en commit 03013cd.",
+      "No se alteró ni borró la caché personal del navegador."
+    ]
+  },
+  "execution": {
+    "id": "transfer-03013cd-cold-cancel-retry-verification",
+    "kind": "agent",
+    "actor": "coding-agent",
+    "stage": "cold-cancel-immediate-retry-verification",
+    "requestedModel": null,
+    "actualModel": null,
+    "modelSource": "No runtime introspection API exposes the confirmed effective model ID; kept null per contract.",
+    "effort": "medium",
+    "actualEffort": null,
+    "status": "inherited-unverified",
+    "startedAt": "2026-12-30T10:48:33Z",
+    "finishedAt": "2026-12-30T10:50:31Z",
+    "elapsedSeconds": 118,
+    "tokens": null,
+    "cost": {
+      "kind": "no-paid-api",
+      "amount": 0,
+      "currency": "USD",
+      "source": "Local browser and GPU execution only; no external paid rendering API invoked."
+    },
+    "notes": "Verified locally via npm run serve on Windows with Chrome 159 (fresh isolated browser context) and NVIDIA GeForce RTX 4070 Laptop GPU."
+  },
+  "outcome": "completed",
+  "summary": "PASS en commit 03013cd (feat/cineforge-stable-core-2): cancelar TRANSFER en caché fría durante Compilando shaders WebGL2 1/3 (1513.7 ms, respuesta 62.3 ms) y pulsar reintento inmediato ya no dispara CONTEXT_LOST_WEBGL. El visor espera de forma explícita a que drene la compilación previa (~107.7 s) y levanta la nueva vista WebGL2 en ~1.0 s (108.73 s totales, 0 errores GL/consola y render limpio en 1122x630).",
+  "limitations": [
+    {
+      "id": "cold-cancel-immediate-retry-context-lost",
+      "origin": "engine",
+      "category": "render",
+      "description": "La pérdida de contexto CONTEXT_LOST_WEBGL al cancelar una compilación WebGL2 en frío durante 1/3 y reintentar inmediatamente en la misma pestaña (abierta en 42a855b) queda resuelta en 03013cd mediante la serialización de la compilación abandonada antes de crear la siguiente vista.",
+      "severity": "medium",
+      "priority": "p1",
+      "verification": "observed",
+      "status": "resolved",
+      "affected": [
+        "src/player.js",
+        "src/webgl-program-async.js",
+        "src/renderer.js"
+      ],
+      "evidence": [
+        {
+          "description": "Informe completo de tiempos, transiciones de estado y comprobación sin errores en TRANSFER sobre commit 03013cd.",
+          "path": "reports/transfer-03013cd-cold-cancel-retry.md"
+        },
+        {
+          "description": "Flujo verificado en contexto limpio de Chrome contra el servidor local: cargar TRANSFER en frío, cancelar durante 1/3 y reintentar de inmediato.",
+          "command": "npm run serve"
+        }
+      ],
+      "nextAction": "Sin bloqueos abiertos en este flujo; listo para integrar en feat/cineforge-stable-core-2."
+    }
+  ]
+}
