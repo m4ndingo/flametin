@@ -10,6 +10,8 @@ import {ensureLocalServer} from './local_server.mjs';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const software=process.argv.includes('--software');
 const native=process.argv.includes('--native-r');
+const dryDomain=process.argv.includes('--dry-domain-r');
+if(native&&dryDomain)throw Error('Choose either --native-r or --dry-domain-r');
 const samples=Number(process.env.SHELTER_SPP??12);
 if(!Number.isInteger(samples)||samples<1||samples>256)throw Error('SHELTER_SPP must be 1–256');
 const width=640,height=360;
@@ -20,12 +22,12 @@ const browser=await chromium.launch({
   executablePath:process.env.CHROMIUM_PATH||undefined,
   args:software?['--enable-unsafe-webgpu','--enable-unsafe-swiftshader','--use-angle=swiftshader','--use-vulkan=swiftshader']:[]
 });
-const report={native,width,height,samples,softwareRequested:software,chromium:browser.version(),frames:[],failures:[]};
+const report={native,dryDomainRequested:dryDomain,width,height,samples,softwareRequested:software,chromium:browser.version(),frames:[],failures:[]};
 try{
   const page=await browser.newPage();
   page.on('pageerror',e=>report.failures.push(String(e)));
   await page.goto(url+'src/engine.js');
-  await page.evaluate(async({width,height,samples})=>{
+  await page.evaluate(async({width,height,samples,dryDomain})=>{
     const {Renderer}=await import('/src/engine.js');
     const {WebGpuRenderer}=await import('/src/webgpu-renderer.js');
     const {film}=await import('/examples/shelter-materials.js');
@@ -48,7 +50,7 @@ try{
         await source.decode();
         probe=reading.probe;
       }else{
-        tracer??=await WebGpuRenderer.create(document.createElement('canvas'),{traversal:'fast'});
+        tracer??=dryDomain?await WebGpuRenderer.createDryDomain(document.createElement('canvas')):await WebGpuRenderer.create(document.createElement('canvas'),{traversal:'fast'});
         await tracer.setFrame(frame,{width,height});
         for(let i=0;i<samples;i+=4)await tracer.sample(Math.min(4,samples-i));
         probe=await tracer.verifyFrame();
@@ -71,9 +73,9 @@ try{
         const mean=values.reduce((a,b)=>a+b)/values.length;
         return {id:obj.id,mean,spread:values[Math.floor(values.length*.95)]-values[Math.floor(values.length*.05)],clipped:clipped/values.length};
       });
-      return {time,mode,regions,probe,adapter:reading?.adapter??tracer?.info.adapter,ms:reading?.ms??(performance.now()-start),png:copy.toDataURL()};
+      return {time,mode,regions,probe,dryDomainReceipt:mode==='R'&&dryDomain?tracer?.getDryDomainReceipt():null,adapter:reading?.adapter??tracer?.info.adapter,ms:reading?.ms??(performance.now()-start),png:copy.toDataURL()};
     };
-  },{width,height,samples});
+  },{width,height,samples,dryDomain});
   for(const time of [1,2,3,0])for(const mode of ['P','R']){
     console.log('Rendering',mode,time);
     const reading=native&&mode==='R'?await nativeStill(time):null;
@@ -87,7 +89,7 @@ try{
     await writeFile(join(out,mode+time+'.png'),Buffer.from(png.split(',')[1],'base64'));
     report.frames.push(result);
     console.log(Math.round(result.ms)+' ms',result.regions.map(r=>Math.round(r.mean)));
-    if(mode==='R'&&(result.probe.status!=='ok'||result.probe.maskStatus!=='match'))report.failures.push(mode+time+' geometry');
+    if(mode==='R'&&(result.probe.status!=='ok'||result.probe.maskStatus!=='match'||dryDomain&&!result.dryDomainReceipt))report.failures.push(mode+time+' geometry');
   }
   const get=(mode,time,i)=>report.frames.find(f=>f.time===time&&f.mode===mode).regions[i];
   for(let i=0;i<5;i++){

@@ -616,3 +616,35 @@ test('strict diagnostic camera-only reuse re-establishes the current CPU mask wi
   r.dispose();
  }
 });
+
+test('shelter family switches never honour an old caller geometry key or stale material pipeline',async()=>{
+ const {traceWGSL}=await import('../src/webgpu-shaders.js');
+ const {r,created}=mockGpu('fast');
+ const legacy=r.tracePipeline,modules=[];r._legacyTracePipeline=legacy;r._baseClearcoatTrace=traceWGSL;
+ r.device.createShaderModule=({code})=>{modules.push(code);return {code,getCompilationInfo:async()=>({messages:[]})};};
+ r.device.createComputePipelineAsync=async()=>({name:'shelter',getBindGroupLayout(){return {};}});
+ const f=kind=>({...pose(2),objects:[{mesh,position:[0,0,0],material:{kind,color:[.5,.4,.3],grain:1}}]});
+ const opt={width:64,height:32,reuseKey:'same-caller-key'};
+ const kind=()=>new Float32Array(created.filter(b=>b.label==='materials').at(-1).bytes.buffer)[7];
+ await r.setFrame(f('moss'),opt);assert.equal(kind(),10);assert.equal(r.tracePipeline,legacy);
+ await r.setFrame(f('moss-cushion'),opt);assert.equal(kind(),55);assert.equal(r.tracePipeline.name,'shelter');assert.equal(modules.length,1);assert.equal(r.info.geometryReused,false);assert.equal(r._reuseKey,null);
+ await r.setFrame(f('crystal-membrane'),opt);assert.equal(kind(),54);assert.equal(modules.length,1);assert.equal(r.info.geometryReused,false);assert.equal(r._reuseKey,null);
+ await r.setFrame(f('moss'),opt);assert.equal(kind(),10);assert.equal(r.tracePipeline,legacy);assert.equal(r.info.geometryReused,false);
+ await r.setFrame(f('moss'),opt);assert.equal(r.info.geometryReused,true);
+ const alias=f(undefined);alias.objects[0].material.materialName='moss-cushion';
+ await assert.rejects(r.setFrame(alias,opt),/explicit matching material.kind/);assert.equal(kind(),10);assert.equal(r.tracePipeline,legacy);assert.equal(modules.length,1);
+ r.dispose();
+});
+
+test('shelter unsupported live combination fails before replacing ordinary verified scene',async()=>{
+ const {traceWGSL}=await import('../src/webgpu-shaders.js');
+ const {r,created}=mockGpu('fast'),legacy=r.tracePipeline;
+ r._legacyTracePipeline=legacy;r._baseClearcoatTrace=traceWGSL;
+ const modules=[];r.device.createShaderModule=({code})=>{modules.push(code);return {code,getCompilationInfo:async()=>({messages:[]})};};
+ r.device.createComputePipelineAsync=async()=>({getBindGroupLayout(){return {};}});
+ const opt={width:64,height:32,reuseKey:'same'};
+ await r.setFrame(pose(2),opt);const allocated=created.length,old=created.filter(x=>x.label==='materials').at(-1);
+ const bad={...pose(2),objects:[{mesh,material:{kind:'moss-cushion',color:[.3,.5,.2]}},{mesh,material:{kind:'water',color:[.2,.3,.4]}}]};
+ await assert.rejects(r.setFrame(bad,opt),/Shelter materials require ordinary dry opaque/);
+ assert.equal(created.length,allocated);assert.equal(modules.length,0);assert.equal(old.destroyed,undefined);assert.equal(r.tracePipeline,legacy);r.dispose();
+});

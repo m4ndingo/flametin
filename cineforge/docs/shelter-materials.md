@@ -35,7 +35,11 @@ Usar RGB sRGB, `metallic:0`, `opacity:1` y `grain` entre 0 y 1. Con grano cero
 desaparecen las variaciones de superficie y permanece la transmisión de las
 dos láminas. Para volver al original se restaura el tipo anterior.
 Los patrones se evalúan en espacio de mundo, de modo que pueden deslizarse al
-mover la pieza. Se recomienda cámara móvil y geometría fija. La atenuación por
+mover la pieza. Se recomienda cámara móvil y geometría fija. Antes de promover
+estos materiales para cortos con piezas móviles se necesita una coordenada
+local estable compartida entre P/R y pruebas de traslación, rotación y escala.
+Usar siempre `material.kind` explícito; un alias nuevo mediante `materialName`
+sin un `kind` coincidente se rechaza para preservar la coherencia P/R. La atenuación por
 huella reduce el detalle fino a distancia. Las cavidades son de sombreado.
 
 Mineral y membrana se diseñan para **una interfaz abierta**, con transmisión
@@ -60,3 +64,12 @@ Ejecutar `node --test tests/shelter-materials.test.js` y `npm test` desde
 `cineforge/`. Estas pruebas cubren los IDs, datos empaquetados, montaje de los
 shaders, aislamiento y cambios de tipo. La evaluación visual requiere pares
 de imágenes reales del navegador.
+
+## Pendientes de evolución y límites de activación
+
+- **Refracción física y espesor:** interfaces dobles, IOR y absorción con longitud de recorrido; comprobar P/R en láminas y sólidos cerrados frente a un control físico. La transmisión difusa actual no los representa.
+- **SSS volumétrico:** transporte en volumen con escala y color de dispersión; medir energía/estabilidad y comparación P/R. El camino delgado no se presenta como SSS.
+- **Coordenadas locales animadas:** estabilizar pigmento, relieve y covectores bajo traslación, rotación, escala y deformación, con identidad de shader y caché correcta. Mientras tanto, solo uso automático de autoría con mallas y TRS fijos en todo el plano.
+- **Móvil:** medir arranque, memoria, temperatura y continuidad de P/R en GPU física móvil; no asumir que llvmpipe/SwiftShader representan Android ni que la ruta queda validada en móvil.
+
+La ruta viva rechaza combinaciones con agua, alpha, transporte especial, luces extendidas, gaussianas experimentales y capas físicas opcionales en vez de calcular un shader incorrecto. Un material Shelter debe ser dieléctrico, no emisivo y estar anclado al mundo. Consulta la guía de autoría del catálogo: elegir un perfil existente para una nueva petición fuera del dominio no equivale a sustituir automáticamente un material ya solicitado o authored. La carta visual conserva las mismas mallas y transformaciones en las cuatro tomas, por eso es una probeta válida; no demuestra movimiento de objetos.

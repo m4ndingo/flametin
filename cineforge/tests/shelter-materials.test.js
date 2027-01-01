@@ -76,3 +76,21 @@ test('native R has the shelter shader, native P and Cycles reject silent substit
   assert.equal(denyRestrictedExperimentalNative(f,'R'),f);
   for(const name of ['P','Cycles'])assert.throws(()=>denyRestrictedExperimentalNative(f,name),/Shelter materials/);
 });
+
+test('unsupported shelter materialName alias fails closed in all authored/packing routes',()=>{
+  const makeAlias=(kind,alias)=>{
+    const f=frame(kind);f.objects[0].material.materialName=alias;return f;
+  };
+  for(const f of [makeAlias(undefined,'aged-ceramic'),makeAlias('moss','moss-cushion')]){
+    assert.throws(()=>shelterFrame(f),/explicit matching material.kind/);
+    assert.throws(()=>buildGpuScene(f),/explicit matching material.kind/);
+    assert.throws(()=>prepareGpuAnimation([f,f]),/explicit matching material.kind/);
+    for(const backend of ['P','R','Cycles'])assert.throws(()=>denyRestrictedExperimentalNative(f,backend),/explicit matching material.kind/);
+    const mixed=frame('moss-cushion');mixed.objects.push(f.objects[0]);
+    assert.throws(()=>shelterFrame(mixed),/explicit matching material.kind/);
+  }
+  assert(shelterFrame(makeAlias('aged-ceramic','aged-ceramic')));
+  assert(shelterScene(buildGpuScene(makeAlias('aged-ceramic','aged-ceramic'))));
+  const old=makeAlias(undefined,'moss');assert(!shelterFrame(old));assert(!shelterScene(buildGpuScene(old)));
+  assert.equal(buildGpuScene(old).materials[7],10);
+});

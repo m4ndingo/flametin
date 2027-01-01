@@ -1,4 +1,4 @@
-import {shelterKinds} from './shelter-materials.js';
+import {shelterKinds,assertShelterMaterialAlias} from './shelter-materials.js';
 /** Deterministic world-space triangle packing and binned BVH for WebGPU path tracing.
  *
  * Triangle stride: six vec4<f32> = 96 bytes. a.xyz/materialId; b-a.xyz/opt-in rect emitter tag (stock 0);
@@ -34,6 +34,7 @@ function materialKind(spec,c){
   return 0;
 }
 function packMaterial(spec={}){
+  assertShelterMaterialAlias(spec);
   let c=spec.color??[.6,.6,.6];
   if(typeof c==='string' && /^#[\da-f]{6}$/i.test(c))c=[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)/255);
   if(!c||c.length!==3||!Array.from(c).every(Number.isFinite))throw Error('GPU material requires finite RGB or #RRGGBB');

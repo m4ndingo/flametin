@@ -88,3 +88,54 @@ sólidos. En R se suavizan el color angular del mineral y los nervios más
 delgados. Las frondas ocupan pocos píxeles y el borde del musgo merece una
 toma macro antes de usarlo en un plano de detalle. La ruta WebGPU completa
 del navegador quedó pendiente por el tiempo de compilación con SwiftShader.
+
+## Ruta R WebGPU de dominio seco (selección explícita)
+
+La ruta general necesita compilar el trazador universal antes de seleccionar el
+material. En Chromium 158 con SwiftShader, la orden original
+`npm run test:shelters -- --software` agotó el límite de 300 s en el primer
+compilador de cómputo, después de P1 y **sin producir R1**. Dawn había validado
+la sintaxis del trazador de 85 559 caracteres sin errores. Tampoco terminó en
+300 s la compilación aislada del trazador Shelter completo (89 392 caracteres,
+sin errores de sintaxis). No es un fallo medido de una GPU física.
+
+Para probar por navegador la ruta separada:
+
+```sh
+npm run test:shelters -- --software --dry-domain-r
+```
+
+En una GPU física de escritorio, omitir `--software` para comprobar el adaptador
+real. El programa sigue ejecutando los cuatro pares, 640×360 y las 12 muestras
+por defecto, y aplica los mismos umbrales de color, contraste, recorte,
+contraluz y verificación de geometría. No utiliza el render nativo ni reduce la
+resolución, muestras o calidad. No combinar con `--native-r`.
+
+El factory experimental `WebGpuRenderer.createDryDomain(canvas,{onStatus})`
+aplaza las compilaciones hasta disponer del fotograma admitido. Se selecciona
+el dominio desde la tabla de material **realmente empaquetada**, no a partir
+del nombre de una escena. Se admiten subconjuntos no vacíos del dominio
+stock `{0,10,12,26,29,35}`, o subconjuntos de `{0,12,51,52,53,54,55}`
+con al menos uno de los cinco materiales Shelter. Cada shader de superconjunto
+conserva todas las ramas posibles de sus subconjuntos y comparte su pipeline;
+el recibo distingue los materiales realmente presentes. Un solo objeto
+Shelter acompañado de material por defecto es un caso válido, sin depender de
+la carta. No se admiten mezclas entre familias fuera de esos dominios. Eliminar
+ramas inalcanzables conserva las expresiones de transporte, muestreo,
+transmisión de láminas y posprocesado de la ruta original. La comparación
+nativa llvmpipe 192×108/4 muestras en los cuatro tiempos fue bit a bit idéntica
+en acumulación, guías y auxiliar.
+
+La ruta no admite opacidades fraccionales, medios distintos del aire, agua,
+inspecciones, volúmenes o rutas ópticas experimentales, ABI extendida,
+reutilización de geometría por clave del llamante, Worker/animación ni
+adaptadores detectados como compatibles/Android/Adreno. Si el dominio es
+distinto, se rechaza: el llamante puede seleccionar conscientemente el
+renderizador general en otro lienzo o esperar una ampliación verificada; no
+hay degradación automática ni falsa salida. La opción no altera por defecto
+el player, el render distribuido, los clips existentes ni sus identidades.
+El caché de pipeline pertenece únicamente al dominio y código especializados.
+El recibo del fotograma contiene hashes exactos de las fuentes y bytes
+empaquetados, y permite identificar la generación vigente, no reutilizar
+frames publicados. La ruta sigue siendo experimental hasta verificar hardware
+real y su eventual integración en la experiencia general.
