@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {buildBvhEscapes,buildBvhParentLinks,buildBvhDirectionalEscapes,cpuAnyHit,chooseGpuTraversal,ESCAPE_END,PARENT_END,probePackedScene} from '../src/gpu-compat.js';
 import {buildGpuScene} from '../src/gpu-scene.js';
 import {packGpuParams} from '../src/webgpu-renderer.js';
-import {traceCompatibilityWGSL,traceDirectionalCompatibilityWGSL,traceWGSL} from '../src/webgpu-shaders.js';
+import {traceCompatibilityWGSL,traceNearCompatibilityWGSL,traceDirectionalCompatibilityWGSL,traceWGSL} from '../src/webgpu-shaders.js';
+import {diagnosticCompatibilityWGSL,diagnosticDirectionalWGSL} from '../src/webgpu-diagnostics.js';
 import {box} from '../src/geometry.js';
 
 test('threaded BVH traverses every allocated node once and agrees with independent stack rays',()=>{
@@ -57,4 +58,15 @@ test('four directional ropes preserve every child exactly once and bounded memor
  }
  assert(traceDirectionalCompatibilityWGSL.includes('escapeLinks[index*4u+direction]'));
  assert(!traceDirectionalCompatibilityWGSL.includes('var stack: array<u32,64>'));
+});
+
+test('all mobile physical and diagnostic shader variants resolve compatibility material bindings',()=>{
+ const shadowSkip=/if\(shadow\)\{let packed=loadMaterial\(u32\(tr\.v\.w\)\)\.props\.w;let k=u32\(packed\);if\(k==40u\|\|k==41u\|\|k==42u\|\|fract\(packed\)>0\.0005\)\{continue;\}\}/;
+ for(const [name,source] of Object.entries({traceCompatibilityWGSL,traceNearCompatibilityWGSL,traceDirectionalCompatibilityWGSL,diagnosticCompatibilityWGSL,diagnosticDirectionalWGSL})){
+  assert.match(source,/var<storage,read> rawMats: array<vec4f>;/,name);
+  assert.doesNotMatch(source,/\b(?:mats|tris|nodes)\s*\[/,name);
+  assert.match(source,shadowSkip,name);
+  assert.doesNotMatch(source,/if\(shadow&&u32\(loadMaterial/,name);
+ }
+ assert.match(traceWGSL,/mats\[u32\(tr\.v\.w\)\]/);
 });

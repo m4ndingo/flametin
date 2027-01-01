@@ -1,5 +1,8 @@
 import * as geometry from './geometry.js';
+import {validateRectAreaLights} from './rect-light-route.js';
+export {spotLightAt} from './spot-light-at.js';
 export {geometry};
+export {bevelMesh,bevelMeshAudit,extrudeProfile,extrudeSimpleProfile,grillePanel,grillePanelAudit} from './modeling.js';
 export {appendLeaf,leafMesh,appendFernFrond} from './organic-geometry.js';
 export {iceCaveShell,iceStalactite} from './ice-geometry.js';
 export {sculptNoise3,createMultiscaleField,scatterSculptFeatures,sculptMesh,implicitSurface} from './multiscale-geometry.js';
@@ -7,7 +10,8 @@ export {fracturedChunk,snowDrift} from './geological-solids.js';
 export {createFruit,createBasket,createStall} from './fruit-geometry.js';
 export {createBotanicalFruit,sectionSupports} from './botanical-fruit.js';
 export {createNautilusShell,createBeachPebble,createBeachGrains} from './nautilus-geometry.js';
-export {withSurfacePhase} from './surface-phase.js';
+export {withSurfacePhase,ensureSurfacePhase,PHASE_REQUIRED_MATERIAL_KINDS,validateMaterialPhaseRequirements} from './surface-phase.js';
+export {EXTENDED_LIGHTING_UNIFORM_BYTES,volumetricFogUniforms,extendedLightingFrameEnabled,packExtendedLighting,normalizeSpotLight} from './extended-lighting.js';
 export {createBryophyteCarpet,makeMossSurfaceSampler} from './bryophyte-carpet.js';
 export {expandMossCanopy} from './bryophyte-canopy.js';
 export {calibrateDielectricMaterial} from './dielectric-material.js';
@@ -38,11 +42,13 @@ export function keyframes(keys,{ease='linear'}={}) {
 export const material = (color,options={})=>({color:typeof color==='string'?palette(color):color,roughness:.65,metallic:0,grain:0,...options});
 export const defaultSun = {direction:[-.4,.8,.35],color:[1,.8,.57],intensity:3};
 export const defaultEnvironment = {skyTop:[.1,.18,.36],skyHorizon:[.55,.62,.7],fogColor:[.42,.49,.59],fogDensity:.012,ambient:.32,exposure:1};
-/** Maximum explicit point lights supported by the real-time render contract. */
-export const MAX_POINT_LIGHTS=8;
+import {extendedLightingRequested,normalizeExtendedLights} from './extended-lighting.js';
+/** Maximum explicit point/spot lights supported by the real-time render contract. */
+export const MAX_POINT_LIGHTS=16;
 /** Validate without mutating authored/animated light arrays. Coordinates Y-up, color normalized sRGB. */
 export function validatePointLights(lights){
   if(!Array.isArray(lights)||lights.length>MAX_POINT_LIGHTS)throw new RangeError('Point lights must be an array of at most '+MAX_POINT_LIGHTS);
+  if(extendedLightingRequested({lights})){normalizeExtendedLights(lights);return lights;}
   const vec=v=>v?.length===3&&Array.from(v).every(Number.isFinite);
   for(const light of lights){
     if(!light||!vec(light.position)||!vec(light.color)||Array.from(light.color).some(v=>v<0||v>1)||!Number.isFinite(light.intensity)||light.intensity<0)throw new RangeError('Invalid point light: expected finite position, normalized sRGB color, nonnegative intensity');
@@ -92,9 +98,19 @@ export class Film {
     if(!shot)throw Error('No camera shot');
     const frame={objects:this.world.at(t),camera:val(shot.camera,t),sun:val(this.world.sun,t),environment:val(this.world.environment,t),time:t};
     if(this.world.lights!==undefined)frame.lights=validatePointLights(val(this.world.lights,t));
+    if('areaLights' in this.world){
+      const d=Object.getOwnPropertyDescriptor(this.world,'areaLights');
+      if(!d?.enumerable||!Object.hasOwn(d,'value'))throw Error('RectLight R: World.areaLights must be own data');
+      frame.areaLights=validateRectAreaLights(val(d.value,t));
+    }
     return frame;
   }
-  descriptor(){this.validate();return {id:this.id,title:this.title,description:this.description,duration:this.duration,fps:this.fps,cues:this.cues,frame:t=>this.frame(t),...(typeof this.world.lights==='function'||this.world.lights?.length?{hasLocalLights:true}:{}),...(this.world.environment?.clouds&&this.world.environment.clouds.enabled!==false?{hasClouds:true}:{})}}
+  descriptor(){this.validate();
+    const area=Object.getOwnPropertyDescriptor(this.world,'areaLights');
+    if('areaLights' in this.world&&(!area?.enumerable||!Object.hasOwn(area,'value')))throw Error('RectLight R: World.areaLights must be own data');
+    // A temporal function is conservatively advertised without evaluating it.
+    const hasArea=area&&(typeof area.value==='function'||validateRectAreaLights(area.value).length>0);
+    return {id:this.id,title:this.title,description:this.description,duration:this.duration,fps:this.fps,cues:this.cues,frame:t=>this.frame(t),...(typeof this.world.lights==='function'||this.world.lights?.length?{hasLocalLights:true}:{}),...(hasArea?{hasAreaLights:true}:{}),...(this.world.environment?.clouds&&this.world.environment.clouds.enabled!==false?{hasClouds:true}:{})}}
 }
 export {createHarborCrane} from './harbor-crane.js';
 export {createHarborBench,createHarborRailing,createMooringBollard,createHarborBin,createHarborPerson,createFishingRod,createHarborGull,createHarborBuoy,createLifebuoyStand} from './harbor-props.js';
@@ -121,3 +137,7 @@ export {createSmoothBalanceCockMesh} from './watch-balance-cock-v2.js';
 export {bakeCoupledFloatingSphere,sphericalCapVolume} from './coupled-water.js';
 export {createSphereWaterContact,radialWaterBoundary,buildSphereContactWaterMesh} from './water-contact.js';
 export {createSplashSystem,signedMeshVolume} from './fluid-splash.js';
+
+export {recedingPassageBoxes} from './receding-passage.js';
+
+export {earthAtmosphere,atmosphereFrameEnabled,packAtmosphere} from './physical-atmosphere.js';

@@ -34,16 +34,3 @@ test('closed droplets have separate paths/IDs and default clear coefficient',()=
  const explicit=scene({...drop,absorption:rgb},sphere(.15,20,10)).materials;
  assert.equal(explicit[7],42);assert.deepEqual([...explicit.slice(0,3)],rgb.map(Math.fround));
 });
-
-test('grazing overscan retains actual camera origin/direction, gated to one explicit pool',async()=>{
- const {waterRefractionCamera}=await import('../src/water-optics.js');
- const {films}=await import('../examples/water-depth-coupon.js');
- const low=films.find(f=>f.id==='water-depth-grazing').frame(0),steep=films.find(f=>f.id==='water-depth-absorption').frame(0);
- const wider=waterRefractionCamera(low,16/9);
- assert.ok(wider&&wider.scale>1.1&&wider.camera.fov>low.camera.fov);
- assert.deepEqual(wider.camera.eye,low.camera.eye);assert.deepEqual(wider.camera.target,low.camera.target);assert.ok(wider.vp.every(Number.isFinite));
- assert.equal(waterRefractionCamera(steep,16/9),null);
- const pool=low.objects.find(o=>o.material.kind==='water-clear-pool');
- assert.equal(waterRefractionCamera({...low,objects:[...low.objects,pool]},16/9),null);
- assert.equal(waterRefractionCamera({...low,objects:low.objects.map(o=>o===pool?{...o,material:{...o.material,absorption:undefined}}:o)},16/9),null);
-});

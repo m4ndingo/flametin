@@ -27,14 +27,21 @@ function boundsOf(p){const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infini
  * centerline curls out toward +Z so that the terminal mouth faces the viewer.
  * The innermost coil is closed; the shell wall continues into a genuine
  * receding, capped chamber. No plane/polygon is placed across the mouth.
- * Baseline/refined preserve t/phi grid, pigments and topology. */
-export function createNautilusShell({revision='refined',seed=821,turns=3,segments=624,sectionSegments=52,radius=1,growth=.188}={}){
- if(!['baseline','refined'].includes(revision)||!Number.isInteger(segments)||segments<96||segments>1100||!Number.isInteger(sectionSegments)||sectionSegments<24||sectionSegments>96||!(radius>0)||!(growth>.08&&growth<.35)||!(turns>1&&turns<4))throw Error('invalid nautilus dimensions');
+ * Baseline/refined preserve t/phi grid, pigments and topology.
+ * Experimental opt-in terminal controls: apertureScallop retracts the upper
+ * lip along the sweep tangent; terminalCurl changes only its forward bend;
+ * apertureFlatten shrinks the axial section toward its lower rim.
+ * These are research probes, not a certified self-intersection-free range.
+ * In particular scallop=.42 fails sampled wall-facing offsets; do not make
+ * it an active asset. mouthCenter/mouthAxis describe the centerline, not a
+ * displaced nonplanar rim; measure the returned aperture points directly. */
+export function createNautilusShell({revision='refined',seed=821,turns=3,segments=624,sectionSegments=52,radius=1,growth=.188,apertureScallop=0,terminalCurl=null,apertureFlatten=0}={}){
+ if(!Number.isFinite(apertureFlatten)||apertureFlatten<0||apertureFlatten>.65||(terminalCurl!==null&&(!Number.isFinite(terminalCurl)||terminalCurl<.12||terminalCurl>.72))||!Number.isFinite(apertureScallop)||apertureScallop<0||apertureScallop>.50||!['baseline','refined'].includes(revision)||!Number.isInteger(segments)||segments<96||segments>1100||!Number.isInteger(sectionSegments)||sectionSegments<24||sectionSegments>96||!(radius>0)||!(growth>.08&&growth<.35)||!(turns>1&&turns<4))throw Error('invalid nautilus dimensions');
  const refined=revision==='refined',T=turns*TAU,angEnd=-.42,rng=seeded(seed),phase=rng()*TAU;
  const positions=[],indices=[],zones=Array.from({length:10},()=>[]);
  // Progressive forward excursion bends just the terminal chamber. Radius
  // and shell face stay coiled, so there is no detached tubular appendage.
- function path(t){const r=radius*Math.exp(growth*(t-T)),a=angEnd+T-t,q=clamp((t-(T-1.42))/1.42);const z=(refined?.54:.38)*radius*q*q*q;return {r,a,p:[r*Math.cos(a),r*Math.sin(a),z]};}
+ function path(t){const r=radius*Math.exp(growth*(t-T)),a=angEnd+T-t,q=clamp((t-(T-1.42))/1.42);const z=(terminalCurl??(refined?.54:.38))*radius*q*q*q;return {r,a,p:[r*Math.cos(a),r*Math.sin(a),z]};}
  function section(t,phi,inside=false){
   const {r,a,p}=path(t);const e=[Math.cos(a),Math.sin(a),0];
   const d=norm(add(path(Math.min(T,t+.0001)).p,mul(path(Math.max(0,t-.0001)).p,-1)));
@@ -51,10 +58,12 @@ export function createNautilusShell({revision='refined',seed=821,turns=3,segment
   // creates nacre rim rather than a colored flat cap or fake cutout.
   const thickness=radius*(.010+.005*end);
   let rr=r0*shape*(1+strengths),zz=z0*shapeZ*(1+strengths*.65);
+  // Asymmetric terminal compression retains the lower supporting lip.
+  const flatten=zz*apertureFlatten*end**2; zz-=flatten;
   if(inside){rr-=thickness;zz-=thickness;}
   // Aperture edge irregularity, smoothly attenuating in the chamber.
-  const lip=refined?.020*radius*Math.sin(phi*2+.7)*end**6:0;
-  return add(add(add(p,mul(radial,Math.cos(phi)*rr)),mul(axial,Math.sin(phi)*zz)),mul(d,lip));
+  const lip=(refined?.020*radius*Math.sin(phi*2+.7)*end**6:0) - apertureScallop*radius*(.5+.5*Math.sin(phi))**1.35*end**3;
+  return add(add(add(p,mul(radial,Math.cos(phi)*rr)),mul(axial,Math.sin(phi)*zz-flatten)),mul(d,lip));
  }
  function palette(t,phi){
   // Natural growth markings sweep round the whorl and curve across the
@@ -96,7 +105,7 @@ export function createNautilusShell({revision='refined',seed=821,turns=3,segment
  const mouthCenter=rotate(path(T).p);mouthCenter[1]-=raw.min[1];
  const aperture=[...inner[0]].map(i=>Array.from(complete.positions.subarray(i*3,i*3+3)));
  const mouthAxis=rotate(norm(add(path(T).p,mul(path(T-.001).p,-1))));
- return{parts,mesh:complete,bounds,mouthCenter,mouthAxis,aperture,wallThickness:radius*.015,chamberLength:1.48,seed,revision};
+ return{parts,mesh:complete,bounds,mouthCenter,mouthAxis,aperture,wallThickness:radius*.015,chamberLength:1.48,seed,revision,apertureScallop,terminalCurl,apertureFlatten};
 }
 /** Rounded stone with support plane at Y=0, unique seeded organic silhouette. */
 export function createBeachPebble({seed=1,size=[.25,.12,.19],detail=5}={}){

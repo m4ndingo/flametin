@@ -10,8 +10,8 @@
 <body>
   <main class="app gpu-app">
     <header class="masthead">
-      <a class="brand" id="gpu-brand-link" href="./index.html" aria-label="Volver a CineForge"><span class="logo">◈</span><span>CINEFORGE<small>PROCEDURAL CINEMA · 0.5.41 · MI GPU</small></span></a>
-      <div class="header-actions"><a class="gpu-link" id="gpu-research-nav" href="./research.html">Estudios · 100 escenas</a><a class="back-link" id="gpu-back-link" href="./index.html">← Volver a este proyecto</a></div>
+      <a class="brand" id="gpu-brand-link" href="./index.html" aria-label="Volver a CineForge"><span class="logo">◈</span><span>CINEFORGE<small>PROCEDURAL CINEMA · 0.5.82-core.2 · MI GPU</small></span></a>
+      <div class="header-actions"><a class="gpu-link" id="gpu-research-nav" href="./research.html">Estudios · 100 escenas</a><a class="gpu-link" id="gpu-explore-link" hidden>Explorar escena 3D</a><a class="back-link" id="gpu-back-link" href="./index.html">← Volver a este proyecto</a></div>
     </header>
     <section class="gpu-intro">
       <div><p class="eyebrow">MOTOR LOCAL / WEBGPU</p><h1>Tu dispositivo, tu render.</h1><p class="description">Render progresivo de geometría procedural mediante WebGPU. Cada muestra se calcula en el dispositivo donde abres esta página. No se envían fotogramas a un servidor.</p></div>
@@ -66,7 +66,7 @@
             <span class="pill gpu-mode-badge" id="gpu-badge" hidden>WEBGPU · LOCAL</span>
           </div>
           <div class="gpu-preview-controls">
-            <label class="gpu-preview-toggle"><input type="checkbox" id="gpu-live-toggle" role="switch" checked aria-controls="gpu-live-canvas"> <span>Vista previa 3D en directo</span></label>
+            <label class="gpu-preview-toggle"><input type="checkbox" id="gpu-live-toggle" role="switch" aria-controls="gpu-live-canvas"> <span>Cargar vista 3D en directo</span></label>
             <button id="gpu-live-physical" class="gpu-preview-physical" type="button" aria-controls="gpu-live-physical-canvas">Probar luz física rápida</button>
             <button id="gpu-live-ar" class="gpu-preview-physical gpu-ar-toggle" type="button" aria-controls="ar-wipe" aria-pressed="false">A|R · Física 1 spp</button>
             <button type="button" class="gpu-pb-toggle" id="gpu-pb-toggle" aria-pressed="false" aria-controls="pb-wipe" hidden>P|B · Comparar con render físico</button>
@@ -75,8 +75,8 @@
             <button type="button" class="gpu-preview-physical" id="gpu-diagnostic-close" hidden>Cerrar diagnóstico</button>
             <select id="gpu-diagnostic-channel" class="gpu-diagnostic-channel" aria-label="Canal del diagnóstico" hidden></select>
             <span class="gpu-pb-status" id="gpu-pb-status" role="status" hidden></span>
-            <span class="gpu-preview-status" id="gpu-live-status" role="status" aria-live="polite">Rasterizado aproximado en directo. La prueba física usa el mismo motor WebGPU a baja resolución y 1 muestra; no es el render final.</span>
-            <a class="muted" href="./proof/lighting-ab/comparison.png" target="_blank" rel="noopener">Ver prueba real de luz A/B ↗</a>
+            <span class="gpu-preview-status" id="gpu-live-status" role="status" aria-live="polite">Vista 3D bajo demanda. Actívala para explorar o pulsa Iniciar para un render final sin preparar una vista raster.</span>
+            <span class="muted">La comparativa histórica de luz A/B está en el archivo privado. Usa A|R o renderiza tu proyecto aquí para comparar.</span>
           </div>
           <div class="gpu-timeline">
             <label for="gpu-time" class="eyebrow">TIEMPO DE ESCENA</label>
@@ -144,7 +144,7 @@
           <p class="muted" id="gpu-adapter">Pendiente. El navegador puede no revelar el nombre exacto de la GPU.</p>
           <button id="gpu-adapter-test" class="wide">Comprobar adaptador</button>
           <button id="gpu-benchmark" class="wide">Medir configuración actual</button>
-          <p id="gpu-bench-config" class="muted"></p><p id="gpu-bench-result" class="muted">Sin mediciones aún. Compara solo pruebas del mismo proyecto, instante, resolución y muestras.</p><p class="muted">Prueba previa del mismo shader en CPU software: <a href="./proof/alta-webgpu-native-test.png" target="_blank" rel="noopener">ver fotograma</a>. No es una medición de tu GPU.</p><p class="muted"><a href="./proof/diagnostics/grua/overview.jpg" target="_blank" rel="noopener">Ver prueba física real de diagnóstico ↗</a></p><p class="muted">Pruebas del nuevo filtro: <a href="./proof/webgpu-noise-comparison.png" target="_blank" rel="noopener">comparativa 8/16 muestras</a> y <a href="./proof/webgpu-kinema-16-comparison.png" target="_blank" rel="noopener">KINEMA, 16 muestras</a>. Renders reales CPU software.</p>
+          <p id="gpu-bench-config" class="muted"></p><p id="gpu-bench-result" class="muted">Sin mediciones aún. Compara solo pruebas del mismo proyecto, instante, resolución y muestras.</p><p class="muted">Las capturas históricas de CPU software, diagnóstico y filtro no se incluyen en este paquete público. Comprueba tu adaptador, mide la configuración actual o genera tu propio render. Los resultados locales no demuestran el rendimiento de otros dispositivos.</p>
         </section>
         <section class="gpu-card">
           <p class="eyebrow">03 · PELÍCULA LOCAL</p>

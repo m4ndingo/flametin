@@ -32,6 +32,14 @@ const chalk=mat([.80,.65,.46],.82,0,.58,0,'sandstone'), iron=mat([.23,.29,.30],.
 const brass=mat([.72,.42,.18],.29,.70,.41,0,'brass');
 const glow=mat([1,.65,.29],.36,.1,0,1.8,'emissive');
 const floor=mat([.48,.33,.23],.81,0,.55,0,'sandstone');
+// Keep the metadata import cheap for every unrelated viewer. Compute the exact
+// procedural geometry only on ALTA's first frame; preserve shared mesh IDs.
+let landscapeFrameCache;
+function landscapeFrame(t){
+  const draw=landscapeFrameCache??(landscapeFrameCache=buildLandscapeFrame());
+  return draw(t);
+}
+function buildLandscapeFrame(){
 const landscapeObjects=[];
 const lr=seedRandom(22471);
 // One continuous landscape: a meandering low valley, eroded flat-topped buttes
@@ -231,7 +239,7 @@ for(let i=0;i<64;i++){
   if(i%4===0)landscapeObjects.push(instance(plate,iron,[2.25*c,3+2.25*s,-5.817],[0,0,a],[1,1,1],false));
 }
 const aperture=sphere(.72,48,30);
-function landscapeFrame(t){
+function drawLandscapeFrame(t){
   const u=t/10;
   const moving=[
     instance(aperture,mat([.22,.47,.57],.12,.64,.31,0,'orb'),[0,3,-5.88],[0,.6*t,.17],[1,1,1]),
@@ -243,6 +251,9 @@ function landscapeFrame(t){
   return {objects:[...landscapeObjects,...moving],camera:camera(eye,[0,2.3,-6],43),time:t,shadowRadius:12,
     sun:{direction:[-.78,.51,.22],color:[1,.82,.62],intensity:2.9},
     environment:{skyTop:[.20,.36,.56],skyHorizon:[.80,.60,.39],fogColor:[.64,.45,.32],fogDensity:.014,ambient:.38,exposure:.96}};
+}
+
+ return drawLandscapeFrame;
 }
 
 // KINEMA: brass crank-slider assembly with closed-loop linkage constraints.

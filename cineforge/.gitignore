@@ -12,3 +12,10 @@ render-output/
 # Local-only generated image proofs and concurrent registration lock
 media/local-projects/
 examples/local-projects.js.lock
+
+# Local-only per-invocation AI receipts (not an HTTP access control).
+/feedback/
+
+# Protección frente a commits de runs locales antiguos: Git ignore NO protege HTTP.
+# Las nuevas ejecuciones deben guardarse fuera del repositorio/servidor.
+benchmarks/runs/

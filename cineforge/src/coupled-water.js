@@ -15,6 +15,7 @@ export function sphericalCapVolume(radius,height){
 export function bakeCoupledFloatingSphere({
  radius=.34,densityRatio=.45,initialY=1.3,initialVY=0,release=.65,duration=10,
  gravity=9.81,waterDensity=1000,drag=1.1,viscous=3.0,entryDrag=1.3,
+ hydrodynamics='legacy',addedMassCoefficient=.5,
  surfaceY=0,ballX=-.15,ballZ=.12,basinRadiusX=2.30,basinRadiusZ=1.77,
  domainContains=(x,z)=>Math.hypot(x/basinRadiusX,z/basinRadiusZ)<1,
  depthAt=(x,z)=>Math.max(.055,.76*(1-.83*Math.pow(Math.min(1,Math.hypot(x/basinRadiusX,z/basinRadiusZ)),4))),
@@ -23,8 +24,9 @@ export function bakeCoupledFloatingSphere({
  sampleRadius=1.05*radius,sampleWidth=.25*radius,landingEvents=[],
 }={}){
  const positive=[radius,densityRatio,duration,gravity,waterDensity,basinRadiusX,basinRadiusZ,dt,spacing,fps,shoreWidth,sourceWidth,sampleWidth];
- const nonnegative=[release,drag,viscous,entryDrag,fluidDamping,shoreDamping,sourceRadius,sampleRadius];
+ const nonnegative=[release,drag,viscous,entryDrag,addedMassCoefficient,fluidDamping,shoreDamping,sourceRadius,sampleRadius];
  if(!positive.every(v=>Number.isFinite(v)&&v>0)||!nonnegative.every(v=>Number.isFinite(v)&&v>=0)||![initialY,initialVY,surfaceY,ballX,ballZ].every(Number.isFinite)||dt>.025||release>duration||typeof domainContains!=='function'||typeof depthAt!=='function'||!Array.isArray(landingEvents)||fps>1/dt)throw Error('invalid coupled water parameters');
+ if(!['legacy','sphere-entry'].includes(hydrodynamics)||addedMassCoefficient>1)throw Error('invalid hydrodynamic model');
  const nx=2*Math.ceil(basinRadiusX/spacing)+3,nz=2*Math.ceil(basinRadiusZ/spacing)+3,n=nx*nz;
  const dx=spacing,area=dx*dx,x0=-(nx-1)*dx/2,z0=-(nz-1)*dx/2;
  const steps=Math.ceil(duration/dt),frameCount=Math.ceil(duration*fps)+1;
@@ -103,6 +105,7 @@ export function bakeCoupledFloatingSphere({
  if(coupling&&submerged>0){for(let i=0;i<8;i++){waterY=surfaceY+(feedback?submerged/(wet.length*area):0);submerged=sphericalCapVolume(radius,waterY-(y-radius));}eta.fill(0);for(const i of wet)eta[i]=submerged/(wet.length*area);}
  const initialVolume=submerged;
  let contact=submerged>0?0:null,minY=y,maxY=y,peakEta=0,maxVolumeError=0,minDepth=Infinity,peakWaveEnergy=0,endWaveEnergy=0,peakDrag=0,peakBuoyancy=0,peakSourceRate=0;
+ let peakAddedMass=0,peakEntrainmentForce=0;
  let nextFrame=0,limiterActivations=0,sourceLimitActivations=0,eventLimitActivations=0;
  const floorDepth=i=>Math.min(.015,.1*depth[i]);
  function saveFrame(time){frames.push(Float32Array.from(eta));frameTimes.push(time);}
@@ -111,10 +114,21 @@ export function bakeCoupledFloatingSphere({
   const t=step*dt;
   const fraction=submerged/sphereV,relV=vy-waterVY,h=clamp(waterY-(y-radius),0,radius*2),wetted=clamp(h/radius,0,1);
   const buoyancyForce=waterDensity*gravity*submerged;
-  const dragForce=-.5*waterDensity*crossSection*drag*wetted*relV*Math.abs(relV)-mass*viscous*fraction*relV-mass*entryDrag*(relV<0?Math.sin(Math.PI*fraction):0)*relV*Math.abs(relV);
+  // Optional entry model: projected wetted disk area and entrained water
+  // inertia. Added mass is a spherical-cap proxy, with the fully immersed
+  // ideal-sphere coefficient by default. On entry, advancing cap entrains
+  // water at body-relative speed: dMa/dt = Ca*rho*pi*h*(2R-h)*(-relV).
+  // Do not return exit momentum as an instantaneous thrust. This is not a
+  // solved free-surface potential flow / air-cavity model.
+  const sphereEntry=hydrodynamics==='sphere-entry';
+  const projected=sphereEntry&&h<radius?Math.PI*h*(2*radius-h):crossSection;
+  const addedMass=sphereEntry?addedMassCoefficient*waterDensity*submerged:0;
+  const entrainment=sphereEntry&&relV<0?addedMassCoefficient*waterDensity*Math.PI*h*(2*radius-h)*(-relV):0;
+  const dragForce=sphereEntry?-.5*waterDensity*projected*drag*relV*Math.abs(relV)-mass*viscous*fraction*relV-entrainment*relV:-.5*waterDensity*crossSection*drag*wetted*relV*Math.abs(relV)-mass*viscous*fraction*relV-mass*entryDrag*(relV<0?Math.sin(Math.PI*fraction):0)*relV*Math.abs(relV);
+  peakAddedMass=Math.max(peakAddedMass,addedMass);peakEntrainmentForce=Math.max(peakEntrainmentForce,Math.abs(entrainment*relV));
   peakDrag=Math.max(peakDrag,Math.abs(dragForce));peakBuoyancy=Math.max(peakBuoyancy,buoyancyForce);
   if(contact===null&&fraction>0)contact=t;
-  states.push({time:t,y,vy,fraction,submergedVolume:submerged,waterY,waterVY,dragForce,buoyancyForce,impact:contact!==null?Math.max(0,t-contact):null});
+  states.push({time:t,y,vy,fraction,submergedVolume:submerged,waterY,waterVY,dragForce,buoyancyForce,impact:contact!==null?Math.max(0,t-contact):null,...(sphereEntry?{addedMass,entrainmentForce:-entrainment*relV,projectedWettedArea:projected}:{})});
   if(t+dt*.5>=nextFrame||step===steps){saveFrame(t);nextFrame=frameTimes.length/fps;}
   if(step%6===0||step===steps){let sum=0;for(const i of wet){sum+=eta[i];peakEta=Math.max(peakEta,Math.abs(eta[i]));minDepth=Math.min(minDepth,depth[i]+eta[i]);}maxVolumeError=Math.max(maxVolumeError,Math.abs(sum*area-(coupling?submerged:0)));endWaveEnergy=energy();peakWaveEnergy=Math.max(peakWaveEnergy,endWaveEnergy);}
   if(step===steps)break;
@@ -136,7 +150,7 @@ export function bakeCoupledFloatingSphere({
   // Symplectic integration of the rigid body. For drag, use the change in
   // the fluid-only predicted plane; cap-volume update would include the
   // body's own instantaneous displacement and unrealistically double-count it.
-  if(t>=release){const accel=-gravity+(buoyancyForce+dragForce)/mass;vy+=accel*dt;y+=vy*dt;}
+  if(t>=release){const accel=sphereEntry?(-mass*gravity+buoyancyForce+dragForce)/(mass+addedMass):-gravity+(buoyancyForce+dragForce)/mass;vy+=accel*dt;y+=vy*dt;}
   minY=Math.min(minY,y);maxY=Math.max(maxY,y);
   waterY=surfaceY+(feedback?externalRise:0);
   waterVY=localV;
@@ -168,7 +182,7 @@ export function bakeCoupledFloatingSphere({
   while(hi-lo>1){const mid=(lo+hi)>>1;if(times[mid]<=tt)lo=mid;else hi=mid;}
   const w=times[hi]===times[lo]?0:clamp((tt-times[lo])/(times[hi]-times[lo]),0,1);return [lo,hi,w];
  }
- function at(t){const time=clamp(t,0,duration),u=time/dt,i=Math.min(states.length-2,Math.floor(u)),w=clamp(u-i,0,1),a=states[i],b=states[i+1];const out={time,impact:contact===null||time<contact?null:time-contact};for(const key of ['y','vy','fraction','submergedVolume','waterY','waterVY','dragForce','buoyancyForce'])out[key]=lerp(a[key],b[key],w);return out;}
+ function at(t){const time=clamp(t,0,duration),u=time/dt,i=Math.min(states.length-2,Math.floor(u)),w=clamp(u-i,0,1),a=states[i],b=states[i+1];const out={time,impact:contact===null||time<contact?null:time-contact};for(const key of ['y','vy','fraction','submergedVolume','waterY','waterVY','dragForce','buoyancyForce'])out[key]=lerp(a[key],b[key],w);if(hydrodynamics==='sphere-entry')for(const key of ['addedMass','entrainmentForce','projectedWettedArea'])out[key]=lerp(a[key],b[key],w);return out;}
  function gridValue(field,x,z){
   const u=(x-x0)/dx,v=(z-z0)/dx,ix=Math.floor(u),iz=Math.floor(v),fx=u-ix,fz=v-iz;let h=0,ws=0;
   for(let dz=0;dz<2;dz++)for(let di=0;di<2;di++){
@@ -187,5 +201,5 @@ export function bakeCoupledFloatingSphere({
  };}
  const last=at(duration);
  return {radius,densityRatio,release,duration,surfaceY,ballX,ballZ,contact,impact:contact,minY,maxY,states,frames,frameTimes,at,surfaceAt,sample,
-  grid:{nx,nz,dx,x0,z0,mask,depth},metrics:{cfl,wetCells:wet.length,wetArea:wet.length*area,volumeError:maxVolumeError,peakEta,minDepth,peakWaveEnergy,endWaveEnergy,peakDrag,peakBuoyancy,peakSourceRate,limiterActivations,sourceLimitActivations,eventLimitActivations,landingEventsApplied:eventIndex,landingEnergy,equilibriumError:Math.abs(last.fraction-densityRatio),finalVY:last.vy,sphereVolume:sphereV,ballMass:mass,initialVolume}};
+  grid:{nx,nz,dx,x0,z0,mask,depth},metrics:{cfl,wetCells:wet.length,wetArea:wet.length*area,volumeError:maxVolumeError,peakEta,minDepth,peakWaveEnergy,endWaveEnergy,peakDrag,peakBuoyancy,peakSourceRate,limiterActivations,sourceLimitActivations,eventLimitActivations,landingEventsApplied:eventIndex,landingEnergy,equilibriumError:Math.abs(last.fraction-densityRatio),finalVY:last.vy,sphereVolume:sphereV,ballMass:mass,initialVolume,...(hydrodynamics==='sphere-entry'?{hydrodynamics,addedMassCoefficient,peakAddedMass,peakEntrainmentForce}:{})}};
 }

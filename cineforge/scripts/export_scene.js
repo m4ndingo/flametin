@@ -1,5 +1,11 @@
+import {denyVertexColorOffline} from '../src/vertex-color-entry.js';
 import {createProjectCatalog} from '../src/project-catalog.js';
 import {rasterPointLights} from '../src/renderer.js';
+import {extendedLightingRoute} from '../src/extended-lighting.js';
+import {denyFiniteDryOffline} from '../src/finite-dry-route.js';
+import {rectLightAdvertised,assertRectLightFilmFrame,denyRectLightOffline,RECT_OFFLINE_UNAVAILABLE} from '../src/rect-light-entry.js';
+import {denseBloomRequested} from '../src/bloom-gaussian.js';
+import {denyRestrictedExperimentalNative} from '../src/restricted-native-offline.js';
 import {cloudUniforms} from '../src/clouds.js';
 import {vacuumUniforms} from '../src/vacuum.js';
 import {planarReflectionForFrame} from '../src/planar-reflection.js';
@@ -26,6 +32,8 @@ if(moduleIndex!==-1){
 }
 const [id='alta',start='0',count='1',fps='24',aspect='1.7777778']=argv;
 let film=catalog.find(id);if(!film)throw Error('Unknown film');
+if(rectLightAdvertised(film))throw Error(RECT_OFFLINE_UNAVAILABLE);
+const authored=film;film={...authored,frame:t=>denyRectLightOffline(assertRectLightFilmFrame(authored,denyVertexColorOffline(authored.frame(t),'native raster authored frame')),authored)};
 if(parameters!==null)film=parameterizedFilm(film,importProjectParameters(parameters,id));
 const sub=(a,b)=>a.map((v,i)=>v-b[i]), add=(a,b)=>a.map((v,i)=>v+b[i]),mul=(a,s)=>a.map(v=>v*s);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
@@ -41,7 +49,11 @@ function register(mesh){
  return i;
 }
 for(let n=0;n<+count;n++){
- const f=film.frame(+start+n/+fps),camera=f.camera,eye=camera.eye,target=camera.target,light=norm(f.sun.direction);
+ const f=denyRectLightOffline(denyFiniteDryOffline(assertRectLightFilmFrame(film,denyVertexColorOffline(film.frame(+start+n/+fps),'native raster export'))),film);
+ if(extendedLightingRoute(f))throw Error('Extended lighting/shaft approximation: legacy native P exporter cannot render this route; use browser WebGL2 preview');
+ if(denseBloomRequested(f.environment))throw Error('Active Gaussian bloom: legacy native P exporter is not this route; use browser WebGPU R or approximate WebGL2 preview');
+ denyRestrictedExperimentalNative(f,'P');
+ const camera=f.camera,eye=camera.eye,target=camera.target,light=norm(f.sun.direction);
  const forward=norm(sub(target,eye)),upRef=Math.abs(forward[1])>.98?[0,0,1]:[0,1,0],right=norm(cross(forward,upRef)),up=norm(cross(right,forward));
  const fov=camera.fov*Math.PI/180,vp=mat4Multiply(mat4Perspective(fov,+aspect,camera.near??.05,camera.far??400),mat4LookAt(eye,target,upRef));
  let rad=8;const center=f.shadowTarget??target;

@@ -14,6 +14,7 @@ export function createParameterPanel(root,{projectId,state:initialState,onChange
  if(!root)throw TypeError('Se necesita el contenedor de ajustes.');
  let state=initialState?validateProjectParameters(initialState,projectId):createProjectParameters(projectId);
  let expanded=false,disabled=false,disposed=false,comparing=false;
+ let rectOnly=false,contrastControl=null;
  let activeGroup=PARAMETER_GROUPS[0]?.id,localLightsAvailable=capabilities.localLights===true,cloudsAvailable=capabilities.clouds===true;
  const groupAvailable=id=>(id!=='localLights'||localLightsAvailable)&&(id!=='clouds'||cloudsAvailable);
  const controller=new AbortController(),listen=(e,event,fn)=>e.addEventListener(event,fn,{signal:controller.signal});
@@ -41,12 +42,33 @@ export function createParameterPanel(root,{projectId,state:initialState,onChange
  const baseActions=node('div','parameter-actions parameter-base-actions'),commit=node('button','','Fijar B como nuevo A'),resetB=node('button','','Copiar A a B');
  commit.type=resetB.type='button';commit.title='Guarda los ajustes actuales B como base A de este proyecto. Puedes restaurar el original cuando quieras.';resetB.title='Copia la base A al borrador B para seguir editando.';baseActions.append(commit,resetB);editorButtons.push(commit,resetB);
  const modeNote=node('p','parameter-note');modeNote.setAttribute('role','status');body.append(modeRow,baseActions,modeNote);
+ // Keep the two common controls outside the scrollable advanced module.
+ // They are still the exact same schema/state fields, not display filters or
+ // duplicated values. A/B, presets and final WebGPU receive the same edit.
+ const quick=node('section','parameter-quick'),quickHeading=node('div','parameter-quick-heading'),quickGrid=node('div','parameter-quick-grid');
+ quick.setAttribute('aria-label','Ajuste rápido de imagen B');
+ const quickReset=node('button','parameter-quick-reset','Copiar luz A');quickReset.type='button';quickReset.title='Copia solo exposición y contraste de A a B. Conserva los demás ajustes de B.';
+ quickHeading.append(node('strong','','Ajuste rápido · B'),quickReset);quick.append(quickHeading,quickGrid);body.append(quick);editorButtons.push(quickReset);
+ const quickIds=new Set(['exposure','lightContrast']);
  const selector=node('label','parameter-module-label','Módulo de ajustes B'),groupPicker=node('select');groupPicker.id=root.id+'-group';selector.htmlFor=groupPicker.id;selector.append(groupPicker);body.append(selector);
  function selectGroup(id){if(!groups.some(g=>g.id===id&&groupAvailable(id)))return false;activeGroup=id;groupPicker.value=id;for(const g of groups)g.fieldset.hidden=g.id!==id;return true;}
- function setCapabilities(next={}){if(waterControl)waterControl.hidden=next.water!==true;localLightsAvailable=next.localLights===true;cloudsAvailable=next.clouds===true;for(const g of groups){const unavailable=!groupAvailable(g.id);g.option.hidden=unavailable;g.option.disabled=unavailable;if(unavailable)g.fieldset.hidden=true;}if(!groupAvailable(activeGroup))selectGroup(PARAMETER_GROUPS[0]?.id);}
+ function setCapabilities(next={}){
+  rectOnly=next.rectOnly===true;
+  // The R-only rectangle has no P, no other lighting/lobes and no camera
+  // editing contract. Expose only safe relative exposure and reset/A/B.
+  if(contrastControl)contrastControl.hidden=rectOnly;
+  selector.hidden=groupsWrap.hidden=quickReset.hidden=rectOnly;
+  if(compare)compare.hidden=rectOnly;
+  file.hidden=true;importButton.hidden=rectOnly;presetActions.hidden=rectOnly;
+  if(waterControl)waterControl.hidden=next.water!==true;localLightsAvailable=next.localLights===true;cloudsAvailable=next.clouds===true;for(const g of groups){const unavailable=!groupAvailable(g.id);g.option.hidden=unavailable;g.option.disabled=unavailable;if(unavailable)g.fieldset.hidden=true;}if(!groupAvailable(activeGroup))selectGroup(PARAMETER_GROUPS[0]?.id);}
  listen(groupPicker,'change',()=>selectGroup(groupPicker.value));
+ listen(quickReset,'click',()=>{if(disabled)return;tryAction(()=>{
+  const next={...state,mode:'B',values:{...state.values,exposure:state.baseValues.exposure,lightContrast:state.baseValues.lightContrast}};
+  replace(next,{reason:'quick-light-base'});message('Exposición y contraste copiados de A a B. Los demás ajustes se conservan.');
+ });});
  const groupsWrap=node('div','parameter-groups');body.append(groupsWrap);
  function edit(id,value){
+  if(rectOnly&&id!=='exposure')return false;
   tryAction(()=>{
    const next=updateProjectParameter(setParameterMode(state,'B'),id,value);
    replace(next,{reason:'edit'});message('Ajustes B modificados. Los cambios aún no se han guardado en un archivo o preset.');
@@ -62,7 +84,10 @@ export function createParameterPanel(root,{projectId,state:initialState,onChange
     const input=node('input'),l=node('label','',label),out=node('output');
     input.type='range';input.id=cid;input.min=min;input.max=max;input.step=step??'any';l.htmlFor=cid;out.htmlFor=cid;l.append(out);wrap.append(l,input);
     listen(input,'input',()=>edit(id,Number(input.value)));
-    setters.push(()=>{input.value=String(state.values[id]);out.textContent=String(state.values[id]);input.disabled=disabled;});
+    setters.push(()=>{
+     const value=state.values[id];input.value=String(value);out.textContent=String(value);input.disabled=disabled;
+     if(id==='lightContrast')input.setAttribute('aria-valuetext',value===0?'Sin ajuste de contraste':`${value>0?'+':''}${value} ${Math.abs(value)===1?'paso':'pasos'}, ${value>0?'sombras más profundas':'sombras más abiertas'}`);
+    });
    }else if(type==='color'){
     const l=node('label','',label),input=node('input');input.type='color';input.id=cid;l.htmlFor=cid;wrap.append(l,input);
     listen(input,'input',()=>{const v=hexToColor(input.value);if(v)edit(id,v);});
@@ -83,7 +108,9 @@ export function createParameterPanel(root,{projectId,state:initialState,onChange
     listen(input,'change',()=>{const v=control.options.find(o=>String(o.value)===input.value)?.value;edit(id,v);});setters.push(()=>{input.value=String(state.values[id]);input.disabled=disabled;});
    }else continue;
    if(id==='waterPreviewMode')waterControl=wrap;
-   if(control.description){wrap.title=control.description;wrap.append(node('small','',control.description));}grid.append(wrap);
+   if(id==='lightContrast')contrastControl=wrap;
+   if(control.description){wrap.title=control.description;wrap.append(node('small','',control.description));}
+   if(quickIds.has(id))quickGrid.append(wrap);else grid.append(wrap);
   }groupsWrap.append(fieldset);
  }
  const fileActions=node('div','parameter-actions parameter-file-actions'),reset=node('button','','Restaurar original'),download=node('button','','Exportar JSON ↓'),importButton=node('button','','Importar JSON ↑'),file=node('input');
@@ -102,9 +129,10 @@ export function createParameterPanel(root,{projectId,state:initialState,onChange
   a.textContent=baseFixed?'A · Base fijada':'A · Original';
   a.title=baseFixed?'Ver la base personalizada guardada en A':'Ver los valores originales del motor';
   baseSummary.textContent=baseFixed?'A = base personalizada · B = borrador editable.':'A = original del motor · B = borrador editable.';
-  modeNote.textContent=comparing?'A|B raster · desliza el divisor. El render final usa '+state.mode+'. Editar activa B.':state.mode==='A'?'A visible · abajo se muestran los valores de B; al editar se activa B.':'B visible · puedes fijarlo como nuevo A. WebGPU recalcula; los vídeos ya exportados no cambian.';
+  modeNote.textContent=rectOnly?'RectLight R experimental · solo exposición. Los cambios requieren pulsar Iniciar; sin P ni comparación.':comparing?'A|B raster · desliza el divisor. El render final usa '+state.mode+'. Editar activa B.':state.mode==='A'?'A visible · abajo se muestran los valores de B; al editar se activa B.':'B visible · puedes fijarlo como nuevo A. WebGPU recalcula; los vídeos ya exportados no cambian.';
   commit.disabled=disabled||state.mode!=='B'||!different;
   resetB.disabled=disabled||(!different&&state.mode==='B');
+  quickReset.disabled=disabled||([...quickIds].every(id=>equal(state.baseValues[id],state.values[id]))&&state.mode==='B');
   for(const set of setters)set();
   const previous=presetPicker.value,opts=Object.keys(state.presets||{});
   presetPicker.replaceChildren(node('option','','Seleccionar preset…'));presetPicker.firstChild.value='';

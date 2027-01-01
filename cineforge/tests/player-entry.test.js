@@ -62,8 +62,32 @@ await import(pathToFileURL(root+'/src/gpu-player.js'));await new Promise(r=>setT
 assert.equal(el('gpu-study-link').attrs.href,'./research.html?film=silvae');
 const g=window.cineforgeGpu;assert.equal(g.state.film.id,film.id);assert.equal(g.state.time,t);assert.deepEqual([g.state.width,g.state.height],[480,640]);assert.deepEqual([g.exportPlan().width,g.exportPlan().height],[480,640]);el('gpu-resolution').value='640x480';el('gpu-resolution').events.change();assert.deepEqual([g.state.width,g.state.height],[640,480]);assert.deepEqual([g.exportPlan().width,g.exportPlan().height],[640,480]);assert.equal(el('gpu-film').children.length,projectCount);
 assert.ok(el('gpu-film').children.some(e=>e.value==='noctis'));assert.equal(g.loadedFilms.some(f=>f.id==='noctis'),false);
-g.changeScene('alta',2.8);assert.equal(g.state.film.id,'alta');await g.changeScene('noctis',2.123);assert.equal(g.state.film.id,'noctis');assert.equal(g.state.time,2.123);assert.ok(g.loadedFilms.some(f=>f.id==='noctis'));assert.equal(el('gpu-film').children.length,projectCount);
-assert.equal(new URL(el('gpu-back-link').attrs.href,'https://e.test/').searchParams.get('module'),'research-noctis-parity-active.js');g.changeScene('silvae',t);
+// The ordinary GPU selector is deliberately metadata-only while the preview
+// is off. It must still preserve the exact project, cursor and links, without
+// executing the lazy module merely because the user navigates the catalogue.
+assert.equal(g.state.previewMode,'off');assert.equal(el('gpu-live-toggle').checked,false);
+g.changeScene('alta',2.8);assert.equal(g.state.film.id,'alta');
+assert.equal(await g.changeScene('noctis',2.123),true);assert.equal(g.state.film.id,'noctis');assert.equal(g.state.time,2.123);
+assert.equal(typeof g.state.film.frame,'undefined');assert.equal(g.loadedFilms.some(f=>f.id==='noctis'),false);assert.equal(g.busy,false);assert.equal(g.renderer,null);
+const metadataLink=new URL(el('gpu-back-link').attrs.href,'https://e.test/').searchParams;
+assert.equal(metadataLink.get('film'),'noctis');assert.equal(metadataLink.get('module'),'research-noctis-parity-active.js');assert.equal(Number(metadataLink.get('t')),2.123);
+assert.deepEqual([metadataLink.get('w'),metadataLink.get('h')],['640','480']);assert.equal(el('gpu-film').children.length,projectCount);
+// An explicitly active preview still loads a newly selected lazy module, and
+// callers awaiting changeScene receive its actual readiness rather than an
+// optimistic metadata-only completion. WebGL is intentionally not exercised.
+g.changeScene('alta',2.8);assert.equal(g.setPreviewMode('raster'),true);
+const requested=g.changeScene('noctis',2.123);assert.equal(typeof requested?.then,'function');assert.equal(g.busy,true);assert.equal(g.loadedFilms.some(f=>f.id==='noctis'),false);
+assert.equal(await requested,true);assert.equal(g.busy,false);assert.equal(g.state.film.id,'noctis');assert.equal(g.state.time,2.123);
+const actualNoctis=g.loadedFilms.find(f=>f.id==='noctis');assert.ok(actualNoctis);assert.equal(typeof actualNoctis.frame,'function');assert.equal(g.state.film,actualNoctis);assert.equal(actualNoctis,p.films.find(f=>f.id==='noctis'));
+const actualPose=actualNoctis.frame(g.state.time);assert.equal(actualPose.time,2.123);assert.ok(actualPose.objects.length>0);assert.equal(el('gpu-film').children.length,projectCount);
+assert.equal(new URL(el('gpu-back-link').attrs.href,'https://e.test/').searchParams.get('module'),'research-noctis-parity-active.js');
+// Direct preview activation on an ordinary, already-selected lazy project
+// uses the same real module load. It does not need a scene-change workaround.
+g.setPreviewMode('off');assert.equal(g.changeScene('cryos',4),true);assert.equal(g.loadedFilms.some(f=>f.id==='cryos'),false);
+assert.equal(g.setPreviewMode('raster'),true);assert.equal(g.busy,true);
+for(let tries=0;g.busy&&tries<1000;tries++)await new Promise(r=>setTimeout(r,5));
+assert.equal(g.busy,false);assert.equal(g.state.film.id,'cryos');assert.equal(g.state.time,4);assert.equal(g.state.film,g.loadedFilms.find(f=>f.id==='cryos'));assert.equal(typeof g.state.film.frame,'function');assert.equal(g.renderer,null);
+g.setPreviewMode('off');g.changeScene('silvae',t);
 el('gpu-export-mode').value='full';
 assert.equal(g.exportPlan().count,Math.round(film.duration*g.exportPlan().fps));assert.equal(g.exportPlan().film.id,film.id);
 el('gpu-export-mode').value='cursor';el('gpu-export-duration').value='1';

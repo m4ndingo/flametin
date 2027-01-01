@@ -1,3 +1,4 @@
+import {denyVertexColorOffline} from './vertex-color-entry.js';
 /** Optional static/dynamic scene packing for deterministic film exports.
  *
  * prepareGpuAnimation({film,start,count,fps}) scans all requested times, or
@@ -12,6 +13,10 @@
  * All new indices remain in the renderer's existing triangle/material/BVH ABI.
  */
 import {buildGpuScene,GPU_TRIANGLE_FLOATS as TF,GPU_NODE_BYTES as NB,GPU_MATERIAL_FLOATS as MF} from './gpu-scene.js';
+import {extendedLightingRoute} from './extended-lighting.js';
+import {denyFiniteDryOffline} from './finite-dry-route.js';
+import {resolveRectLightRoute} from './rect-light-route.js';
+import {rectLightAdvertised,assertRectLightFilmFrame} from './rect-light-entry.js';
 const MAX=1_000_000;
 const now=()=>performance.now();
 const visible=o=>!!(o&&o.mesh&&o.visible!==false);
@@ -64,17 +69,25 @@ export function prepareGpuAnimation(input){
   if(!Number.isInteger(budget)||budget<1||budget>MAX)throw Error('Invalid GPU animation triangle budget');
   function frame(index){
     if(!Number.isInteger(index)||index<0||index>=count)throw RangeError('GPU animation frame index outside plan');
-    const f=frames?frames[index]:film.frame(start+index/fps);
+    const f=denyVertexColorOffline(frames?frames[index]:film.frame(start+index/fps),'animation');
+    if(film)assertRectLightFilmFrame(film,f);else resolveRectLightRoute(f);
     if(!f||!Array.isArray(f.objects))throw Error('GPU animation frame lacks objects');
+    denyFiniteDryOffline(f);
+    extendedLightingRoute(f);
     return f;
   }
   const first=frame(0),slots=first.objects.length;
   const immutable=first.objects.map(o=>({mesh:visible(o)?o.mesh:null,sig:signature(o)}));
   const dynamic=new Uint8Array(slots),maxCount=new Float64Array(slots);
-  let scanReason='',maxFull=0;
+  let scanReason=rectLightAdvertised(film)?'RectLight R requires full per-frame packing':'',maxFull=0;
   for(let i=0;i<count;i++){
     const f=i===0?first:frame(i);
-    if(f.objects.length!==slots){scanReason='Object slot count changed across timeline';break;}
+    if(resolveRectLightRoute(f)){scanReason='RectLight R requires full per-frame packing';continue;}
+    if(scanReason)continue;
+    if(extendedLightingRoute(f)){scanReason='Extended lighting requires full per-frame packing';if(frames)continue;break;}
+    if(f.objects.some(o=>visible(o)&&o.material?.energySubstrate==='paired-fresnel'))throw Error('Paired-Fresnel experimental ABI requires full per-frame packing; optimized animation unavailable');
+    if(f.objects.some(o=>visible(o)&&o.material?.clearcoat>0))throw Error('Clearcoat experimental ABI requires full per-frame packing; optimized animation unavailable');
+    if(f.objects.length!==slots){scanReason='Object slot count changed across timeline';if(frames)continue;break;}
     let whole=0;
     for(let j=0;j<slots;j++){
       const o=f.objects[j],m=visible(o)?o.mesh:null,n=triCount(o);
@@ -82,7 +95,7 @@ export function prepareGpuAnimation(input){
       if(!dynamic[j]&&(m!==immutable[j].mesh||signature(o)!==immutable[j].sig))dynamic[j]=1;
     }
     maxFull=Math.max(maxFull,whole);
-    if(whole>budget){scanReason='Animation exceeds GPU triangle budget';break;}
+    if(whole>budget){scanReason='Animation exceeds GPU triangle budget';if(frames)continue;break;}
   }
   const scanMs=now()-begin;
   function fullFallback(reason,existing){
@@ -111,6 +124,7 @@ export function prepareGpuAnimation(input){
       nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs};
   }
   function validStatic(f){
+    if(resolveRectLightRoute(f)||extendedLightingRoute(f))return false;
     if(f.objects.length!==slots)return false;
     for(const j of staticSlots){const o=f.objects[j],m=visible(o)?o.mesh:null;
       if(m!==immutable[j].mesh||signature(o)!==immutable[j].sig)return false;}
