@@ -1,3 +1,4 @@
+import {shelterScene,shelterTrace} from './shelter-materials.js';
 import {resolveRectLightRoute,appendRectLightParams,assertRectLightPair,assertNoAuthoredRectTag} from './rect-light-route.js';
 import {makeRectTraceWGSL} from './rect-light-wgsl.js';
 import { buildGpuScene } from './gpu-scene.js';
@@ -295,6 +296,19 @@ export class WebGpuRenderer {
     startup.totalMs=now()-started;
     this.info.startupTimings=Object.freeze({...startup});
     this.#status('ready',{message:'Motor WebGPU inicializado.'});
+  }
+  async #shelterPipeline(){
+    if(!this._baseClearcoatTrace)throw Error('Shelter materials require ordinary full-frame WebGPU R');
+    if(!this._shelterPipeline){
+      const code=shelterTrace(this._baseClearcoatTrace);
+      const mod=this.device.createShaderModule({label:'CineForge shelter materials (ABI8)',code});
+      if(mod.getCompilationInfo){
+        const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');
+        if(errors.length)throw new ShaderCompilationError(errors.map(e=>e.lineNum+' '+e.message).join('\n'),this.traversalDetail);
+      }
+      this._shelterPipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }
+    return this._shelterPipeline;
   }
   async #materialPipeline(scene){
     const active=scene.materialFloatStride===12;
@@ -794,13 +808,18 @@ export class WebGpuRenderer {
         throw Error('Ordinary Worker escape or uniform storage exceeds WebGPU adapter limits');
       if(width*height*16+compactProbeBytes>limit)throw Error('Image guide storage exceeds WebGPU adapter limit');
       const expected=preparedVertex?.expected??(prepared?prepared.expected:probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined));
+      // Decide from the actual packed material table, including Worker frames.
+      const shelter=shelterScene(scene);
+      if(shelter&&(preparedVertex||params.atmosphereF32||params.lightingF32||scene.materialFloatStride===12))
+        throw Error('Shelter materials require ordinary full-frame WebGPU R');
+      const shelterPipeline=shelter?await this.#shelterPipeline():null;
       const vertexPipeline=preparedVertex?await this.#vertexColorPipeline(scene):null;
       ensure?.();
       // Preserve a previously verified Rect frame while a different public
       // material/atmosphere pipeline compiles. The public lighting/Gaussian
       // lifecycle above already validates its own lazy routes before release.
       let departurePipeline=null;
-      if(this.#rectActive&&!lightingPipeline&&!denseParams&&!vertexPipeline){
+      if(this.#rectActive&&!lightingPipeline&&!denseParams&&!vertexPipeline&&!shelterPipeline){
         const oldPipeline=this.tracePipeline;
         try{await this.#materialPipeline(scene);ensure?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensure?.();departurePipeline=this.tracePipeline;}
         finally{this.tracePipeline=oldPipeline;}
@@ -811,7 +830,8 @@ export class WebGpuRenderer {
       this.#release();
       this._animationPlan=null;
       this.samples=0;
-      if(vertexPipeline)this.tracePipeline=vertexPipeline;
+      if(shelterPipeline)this.tracePipeline=shelterPipeline;
+      else if(vertexPipeline)this.tracePipeline=vertexPipeline;
       else if(lightingPipeline)this.tracePipeline=lightingPipeline;
       else if(denseParams){if(this._legacyTracePipeline)this.tracePipeline=this._legacyTracePipeline;}
       else if(departurePipeline)this.tracePipeline=departurePipeline;

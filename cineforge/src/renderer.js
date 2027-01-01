@@ -1,3 +1,4 @@
+import {shelterFrame,shelterKind,shelterRaster} from './shelter-materials.js';
 /**
  * CineForge — standalone WebGL2 forward rasterizer.
  * No external textures or dependencies. Model geometry is retained on the GPU.
@@ -1682,7 +1683,7 @@ const finite=(v,def)=>Number.isFinite(v)?v:def;
 const isClearWater=kind=>kind==='water-clear-pool'||kind==='water-clear-droplet';
 const opticalAbsorption=mat=>waterOpticalCoefficients(mat)??[-1,-1,-1];
 const radians=x=>x*Math.PI/180;
-export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='water-clear-pool'?43:kind==='water-clear-droplet'?46:kind==='planetary-surface'?47:kind==='orbital-clouds'?48:kind==='atmosphere-shell'?49:kind==='weathered-cut-stone'?50:0;
+export const rasterMaterialKind=kind=>kind==='ice'||kind==='glacial-ice'?18:kind==='snow'?19:kind==='shell-nacre'?20:kind==='shell-nacre-interior'?21:kind==='phase-pigment-worn'?22:kind==='phase-laminate-worn'?23:kind==='weathered-masonry'||kind==='stained-masonry'?24:kind==='rain-stained-masonry'?25:kind==='sedimentary-rock'||kind==='weathered-limestone'?26:kind==='sedimentary-rock-grain'?27:kind==='mineral-microfacet'?28:kind==='mineral-microfacet-varied'?29:kind==='leaf-surface-parity'?30:kind==='leaf-thin-parity'?31:kind==='leaf-reflect-parity'?32:kind==='glazed-ceramic'?33:kind==='woven-linen'?34:kind==='tactile-linen'?39:kind==='planed-wood'?35:kind==='speckled-glaze'?36:kind==='planed-wood-varied'?37:kind==='tactile-glaze'?38:kind==='water-surface-parity'?40:kind==='machined-metal'?41:kind==='brushed-metal'?42:kind==='water-clear-pool'?43:kind==='water-clear-droplet'?46:kind==='planetary-surface'?47:kind==='orbital-clouds'?48:kind==='atmosphere-shell'?49:kind==='weathered-cut-stone'?50:shelterKind(kind);
 // Keep recently hidden/A-B geometry warm, but never let retired animation
 // frames retain unlimited buffers. Current-frame geometry is never budgeted
 // down: this is retention only, not a quality or triangle limit.
@@ -1767,7 +1768,8 @@ export class Renderer {
   * deliberately retains direct rendering. No GL calls or allocations here. */
  needsRestrictedPreviewPreparation(frame){
   if(!this._asyncProgramMode)return false;
-  return (!this.atmospherePrograms&&atmosphereFrameEnabled(frame))||
+  return (!this.shelterProgram&&shelterFrame(frame))||
+    (!this.atmospherePrograms&&atmosphereFrameEnabled(frame))||
     (!this.energySubstrateProgram&&energySubstrateFrameEnabled(frame))||
     (!this.clearcoatProgram&&clearcoatFrameEnabled(frame));
  }
@@ -1797,6 +1799,9 @@ export class Renderer {
   const ext=finiteView?.lights??extendedLightingRoute(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   const jobs=[],group=(key,specs,install)=>jobs.push(this._prepareProgramGroup(key,specs,install,prep));
   let schedulingFailure;try{
+  if(shelterFrame(frame)&&!this.shelterProgram){
+   group('shelter',[{key:'color',label:'materiales procedurales',vs:VERTEX,fs:shelterRaster(FRAGMENT)}],x=>{this.shelterProgram=x.color;});
+  }
   if(ext&&!this.extendedLightingProgram){group('extended',[{key:'color',label:'luces ampliadas',vs:VERTEX,fs:this._extendedLightingFragment()}],x=>{this.extendedLightingProgram=x.color;});}
   if(atmosphereFrameEnabled(frame)&&!this.atmospherePrograms){const src=rasterAtmosphereShaderSources(true);group('atmosphere',[{key:'color',label:'atmósfera materiales',vs:src.VERTEX,fs:src.FRAGMENT},{key:'sky',label:'atmósfera cielo',vs:src.SKY_VERT,fs:src.SKY_FRAG}],x=>{this.atmospherePrograms=x;});}
   if(energySubstrateFrameEnabled(frame)&&!this.energySubstrateProgram){const src=energySubstrateRasterSources(rasterShaderSources(false),true);group('substrate',[{key:'color',label:'sustrato',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.energySubstrateProgram=x.color;});}
@@ -2416,7 +2421,11 @@ export class Renderer {
   const snellActive=!!(snellTransmission||transmission?.projection==='planar-snell'),snellShaders=snellActive?this._ensureSnellShaders():null;
   const atmospherePrograms=atmosphere?this._ensureAtmospherePrograms():null;
   if(extLighting&&(atmosphere||substrate||clearcoat||inspection||snellActive))throw Error("Extended lighting exclusive P route");
-  const colorProgram=vertexColor?this._ensureVertexColorProgram():atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
+  const shelter=shelterFrame(frame);
+  if(shelter&&(extLighting||atmosphere||substrate||clearcoat||inspection||directWater||vertexColor))
+   throw Error('Shelter materials require ordinary dry WebGL2 preview');
+  if(shelter&&!this.shelterProgram)this.shelterProgram=makeInspectionProgram(g,VERTEX,shelterRaster(FRAGMENT));
+  const colorProgram=shelter?this.shelterProgram:vertexColor?this._ensureVertexColorProgram():atmospherePrograms?.color??(substrate?this._ensureEnergySubstrateProgram():clearcoat?this._ensureClearcoatProgram():(inspection?.program??snellShaders?.program??(extProgram??this.program))),skyProgram=atmospherePrograms?.sky??this.sky,depthProgram=snellShaders?.depth??this.depth;
   const firstFrame=this.diagnosticFrame===0,checkDue=firstFrame||start-this.lastGlCheckTime>=2000||this.diagnosticFrame%120===0;
   quality=String(quality).toLowerCase();
   const draft=['draft','borrador','low'].includes(quality),cine=['cine','cinema','high','export'].includes(quality);
@@ -2714,7 +2723,7 @@ export class Renderer {
  dispose(){
   if(this._disposed)return;this._disposed=true;this._programAbort?.abort();
   const g=this.gl;this._disposeBloom();this._disposeWaterColor();
-  for(const p of [this._waterPresentProgram,...Object.values(this._bloomProgramBundle??{})])if(p)g.deleteProgram(p.p);this._waterPresentProgram=null;this._bloomProgramBundle=null;this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])if(p)g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.vertexColorProgram){g.deleteProgram(this.vertexColorProgram.p);this.vertexColorProgram=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
+  for(const p of [this.shelterProgram,this._waterPresentProgram,...Object.values(this._bloomProgramBundle??{})])if(p)g.deleteProgram(p.p);this._waterPresentProgram=null;this._bloomProgramBundle=null;this.clearMeshes();this.releaseInspectionReceiver({disposeProgram:true});for(const p of [this.program,this.sky,this.depth])if(p)g.deleteProgram(p.p);if(this.atmospherePrograms){g.deleteProgram(this.atmospherePrograms.color.p);g.deleteProgram(this.atmospherePrograms.sky.p);this.atmospherePrograms=null;}if(this.vertexColorProgram){g.deleteProgram(this.vertexColorProgram.p);this.vertexColorProgram=null;}if(this.clearcoatProgram){g.deleteProgram(this.clearcoatProgram.p);this.clearcoatProgram=null;}if(this.energySubstrateProgram){g.deleteProgram(this.energySubstrateProgram.p);this.energySubstrateProgram=null;}if(this.extendedLightingProgram){g.deleteProgram(this.extendedLightingProgram.p);this.extendedLightingProgram=null;}if(this.snellShaders){g.deleteProgram(this.snellShaders.program.p);g.deleteProgram(this.snellShaders.depth.p);this.snellShaders=null;}
   g.deleteVertexArray(this.skyVAO);if(this.captureFBO)g.deleteFramebuffer(this.captureFBO);if(this.shadowTexture)g.deleteTexture(this.shadowTexture);if(this.poolOpaqueTexture)g.deleteTexture(this.poolOpaqueTexture);if(this.planarTexture)g.deleteTexture(this.planarTexture);if(this.opaqueDepthTexture)g.deleteTexture(this.opaqueDepthTexture);if(this.opaqueDepthFBO)g.deleteFramebuffer(this.opaqueDepthFBO);if(this.surfaceDepthTexture)g.deleteTexture(this.surfaceDepthTexture);if(this.surfaceDepthFBO)g.deleteFramebuffer(this.surfaceDepthFBO);if(this.transmissionDepthTexture)g.deleteTexture(this.transmissionDepthTexture);if(this.transmissionDepthFBO)g.deleteFramebuffer(this.transmissionDepthFBO);if(this.transmissionTexture)g.deleteTexture(this.transmissionTexture);if(this.shadowFBO)g.deleteFramebuffer(this.shadowFBO);if(this.submergedShadowFBO)g.deleteFramebuffer(this.submergedShadowFBO);if(this.submergedShadowTexture)g.deleteTexture(this.submergedShadowTexture);
  }
 }
