@@ -13,6 +13,7 @@ import {extendedLightingRequested} from './extended-lighting.js';
 import {denseBloomRequested} from './bloom-gaussian.js';
 import {atmosphereFrameEnabled} from './physical-atmosphere.js';
 import {hasRectLightDescriptor} from './rect-light-route.js';
+import {shelterFrame,shelterScene} from './shelter-materials.js';
 
 const MAX_FRAME_INPUT_BYTES=96*1024*1024;
 const typedPrototypes=new Set([Float32Array.prototype,Float64Array.prototype,Uint32Array.prototype,Uint16Array.prototype,Uint8Array.prototype,Int32Array.prototype]);
@@ -67,6 +68,9 @@ export function inspectPackInput(frame){
  * any protected route; no attempt to clone opaque finite/guided receipts. */
 export function assertOrdinaryPackFrame(frame){
   denyVertexColorOffline(frame,'Worker packed frame');
+  // Authored Shelter validation belongs to the live/dedicated dry paths.
+  // ABI8 packing is lossy for local-coordinate and optical authoring tags.
+  if(shelterFrame(frame))bad('outside ordinary legacy authored-camera ABI8 scope: Shelter materials require live P/R');
   if(hasRectLightDescriptor(frame)||finiteDryRequest(frame)||extendedLightingRequested(frame)||Object.hasOwn(frame,'spotLight')||
     denseBloomRequested(frame.environment)||atmosphereFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||clearcoatFrameEnabled(frame)||
     frame.camera?.guidedEntrancePort||frame.camera?.guidedEntrancePortCertificate||frame.camera?.freeInspection===true||frame.camera?.medium==='auto-inspection'||
@@ -78,7 +82,7 @@ export function prepareOrdinaryGpuFrame(frame,options){
   const {width,height,traversalDetail}=assertOrdinaryPackOptions(options),start=performance.now();
   const input=inspectPackInput(frame);assertOrdinaryPackFrame(frame);
   const checked=performance.now(),scene=buildEnergySubstrateScene(frame,{maxTriangles:C68_PACK_TRIANGLE_CAP}),built=performance.now();
-  if((scene.materialFloatStride??8)!==8||scene.materialModel!==undefined)bad('nonlegacy material ABI');
+  if((scene.materialFloatStride??8)!==8||scene.materialModel!==undefined||shelterScene(scene))bad('nonlegacy material ABI or Shelter materials');
   const params=packGpuParams(frame,width,height,scene.nodeCount),paramEnd=performance.now();
   if(params.f32.byteLength!==448||params.postF32.byteLength!==16||params.atmosphereF32||params.lightingF32)bad('nonlegacy uniform ABI');
   const escapes=traversalDetail==='directional-xz-ropes'?buildBvhDirectionalEscapes(scene.nodes,scene.nodeCount):traversalDetail==='escape-left-first'?buildBvhEscapes(scene.nodes,scene.nodeCount):null;

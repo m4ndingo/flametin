@@ -31,6 +31,36 @@ import {material} from './src/engine.js';
 const mica = material('#8ec6c6',{kind:'mineral-translucent',roughness:.29,grain:1});
 ```
 
+Para nuevas escenas, aplica la recomendación de autoría a cada pieza antes de
+crear su material. La admisión no es una comprobación automática de la malla
+ni del dispositivo: estos indicadores deben proceder de la inspección de todo
+el plano y del backend seleccionado.
+
+```js
+import {material} from './src/engine.js';
+import {recommendShelterMaterial, createMaterialComponent}
+  from './experiments/component-library/index.mjs';
+
+// Una lámina abierta, inmóvil durante todo el plano, con ruta ordinaria
+// seca ya comprobada en un navegador de escritorio.
+const scope = {
+  fixedGeometry: true, ordinaryDry: true,
+  openInterface: true, device: 'desktop'
+};
+const choice = recommendShelterMaterial('mineral-translucent', scope);
+const color = [0.557, 0.776, 0.776];
+const props = {color, roughness: 0.29, metallic: 0, grain: 1};
+const sheetMaterial = choice.shelter
+  ? createMaterialComponent(choice.kind, props).material
+  : material(color, {kind: choice.kind, roughness: 0.29, grain: 1});
+```
+
+Usa `createMaterialComponent` únicamente para la recomendación Shelter admitida;
+los tipos alternativos son tipos del motor, no necesariamente entradas de la
+biblioteca de componentes. La segunda rama es una elección explícita para una
+pieza nueva (inspecciona su dominio y ajusta la autoría); nunca reemplaza un
+material que el usuario ya haya pedido ni modifica una escena al renderizarla.
+
 Usar RGB sRGB, `metallic:0`, `opacity:1` y `grain` entre 0 y 1. Con grano cero
 desaparecen las variaciones de superficie y permanece la transmisión de las
 dos láminas. Para volver al original se restaura el tipo anterior.
@@ -57,7 +87,7 @@ cada renderer. El primer uso tiene coste de compilación. Evitar combinaciones
 con agua, luces extendidas, atmósfera especial, perfiles de inspección o
 materiales experimentales. El plan de animación vuelve al empaquetado completo.
 El verificador nativo `scripts/gpu_native_smoke.py` carga la misma variante
-WGSL en modo estático. La P nativa antigua y Cycles rechazan estos materiales
+WGSL en modo estático. El empaquetado experimental `rpack=worker` de R ordinario no admite los tipos Shelter (ni en la entrada de autoría ni en el resultado empaquetado); usa R normal o la fábrica explícita admitida. El Worker de preparación de escenas sin empaquetado especial no cambia. La P nativa antigua y Cycles rechazan estos materiales
 para evitar una sustitución silenciosa.
 
 Ejecutar `node --test tests/shelter-materials.test.js` y `npm test` desde

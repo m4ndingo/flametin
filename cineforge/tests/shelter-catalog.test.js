@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {listComponents,getComponent,recommendShelterMaterial,createMaterialComponent,materialFramePair} from '../experiments/component-library/index.mjs';
-import {buildGpuScene} from '../src/gpu-scene.js';
+import {buildGpuScene,MATERIAL_KIND} from '../src/gpu-scene.js';
 import {Renderer} from '../src/renderer.js';
-import {box} from '../src/engine.js';
+import {box,material as engineMaterial} from '../src/engine.js';
 import {film} from '../examples/shelter-materials.js';
 import {assertShelterLiveFrame,assertShelterLiveScene,shelterKinds} from '../src/shelter-materials.js';
 import {denyRestrictedExperimentalNative} from '../src/restricted-native-offline.js';
@@ -30,6 +30,19 @@ test('automatic authorship selection requires positive evidence of scope, not a 
   if(id==='mineral-translucent'||id==='crystal-membrane'){assert.equal(recommendShelterMaterial(id,{...good,openInterface:false}).kind,fallback);}
  }
  assert.throws(()=>recommendShelterMaterial('moss',good),/Expected shelter/);
+});
+test('copyable authored-material example packs both admitted and fallback choices as real kinds',()=>{
+ const color=[.557,.776,.776],props={color,roughness:.29,metallic:0,grain:1};
+ for(const id of Object.keys(shelterKinds)){
+  for(const scope of [good,{...good,fixedGeometry:false},{...good,device:'mobile'}]){
+   const choice=recommendShelterMaterial(id,scope);
+   const material=choice.shelter
+    ? createMaterialComponent(choice.kind,props).material
+    : engineMaterial(color,{kind:choice.kind,roughness:.29,grain:1});
+   assert(Object.hasOwn(MATERIAL_KIND,choice.kind));
+   assert.equal(buildGpuScene({objects:[{mesh,material}]}).materials[7],MATERIAL_KIND[choice.kind]);
+  }
+ }
 });
 test('actual PR20 fixed comparison frames admitted, isolated unsupported live combinations refused',()=>{
  for(const t of [0,1,2,3]){
