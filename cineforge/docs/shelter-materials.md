@@ -31,11 +31,45 @@ import {material} from './src/engine.js';
 const mica = material('#8ec6c6',{kind:'mineral-translucent',roughness:.29,grain:1});
 ```
 
+Para nuevas escenas, aplica la recomendación de autoría a cada pieza antes de
+crear su material. La admisión no es una comprobación automática de la malla
+ni del dispositivo: estos indicadores deben proceder de la inspección de todo
+el plano y del backend seleccionado.
+
+```js
+import {material} from './src/engine.js';
+import {recommendShelterMaterial, createMaterialComponent}
+  from './experiments/component-library/index.mjs';
+
+// Una lámina abierta, inmóvil durante todo el plano, con ruta ordinaria
+// seca ya comprobada en un navegador de escritorio.
+const scope = {
+  fixedGeometry: true, ordinaryDry: true,
+  openInterface: true, device: 'desktop'
+};
+const choice = recommendShelterMaterial('mineral-translucent', scope);
+const color = [0.557, 0.776, 0.776];
+const props = {color, roughness: 0.29, metallic: 0, grain: 1};
+const sheetMaterial = choice.shelter
+  ? createMaterialComponent(choice.kind, props).material
+  : material(color, {kind: choice.kind, roughness: 0.29, grain: 1});
+```
+
+Usa `createMaterialComponent` únicamente para la recomendación Shelter admitida;
+los tipos alternativos son tipos del motor, no necesariamente entradas de la
+biblioteca de componentes. La segunda rama es una elección explícita para una
+pieza nueva (inspecciona su dominio y ajusta la autoría); nunca reemplaza un
+material que el usuario ya haya pedido ni modifica una escena al renderizarla.
+
 Usar RGB sRGB, `metallic:0`, `opacity:1` y `grain` entre 0 y 1. Con grano cero
 desaparecen las variaciones de superficie y permanece la transmisión de las
 dos láminas. Para volver al original se restaura el tipo anterior.
 Los patrones se evalúan en espacio de mundo, de modo que pueden deslizarse al
-mover la pieza. Se recomienda cámara móvil y geometría fija. La atenuación por
+mover la pieza. Se recomienda cámara móvil y geometría fija. Antes de promover
+estos materiales para cortos con piezas móviles se necesita una coordenada
+local estable compartida entre P/R y pruebas de traslación, rotación y escala.
+Usar siempre `material.kind` explícito; un alias nuevo mediante `materialName`
+sin un `kind` coincidente se rechaza para preservar la coherencia P/R. La atenuación por
 huella reduce el detalle fino a distancia. Las cavidades son de sombreado.
 
 Mineral y membrana se diseñan para **una interfaz abierta**, con transmisión
@@ -53,10 +87,19 @@ cada renderer. El primer uso tiene coste de compilación. Evitar combinaciones
 con agua, luces extendidas, atmósfera especial, perfiles de inspección o
 materiales experimentales. El plan de animación vuelve al empaquetado completo.
 El verificador nativo `scripts/gpu_native_smoke.py` carga la misma variante
-WGSL en modo estático. La P nativa antigua y Cycles rechazan estos materiales
+WGSL en modo estático. El empaquetado experimental `rpack=worker` de R ordinario no admite los tipos Shelter (ni en la entrada de autoría ni en el resultado empaquetado); usa R normal o la fábrica explícita admitida. El Worker de preparación de escenas sin empaquetado especial no cambia. La P nativa antigua y Cycles rechazan estos materiales
 para evitar una sustitución silenciosa.
 
 Ejecutar `node --test tests/shelter-materials.test.js` y `npm test` desde
 `cineforge/`. Estas pruebas cubren los IDs, datos empaquetados, montaje de los
 shaders, aislamiento y cambios de tipo. La evaluación visual requiere pares
 de imágenes reales del navegador.
+
+## Pendientes de evolución y límites de activación
+
+- **Refracción física y espesor:** interfaces dobles, IOR y absorción con longitud de recorrido; comprobar P/R en láminas y sólidos cerrados frente a un control físico. La transmisión difusa actual no los representa.
+- **SSS volumétrico:** transporte en volumen con escala y color de dispersión; medir energía/estabilidad y comparación P/R. El camino delgado no se presenta como SSS.
+- **Coordenadas locales animadas:** estabilizar pigmento, relieve y covectores bajo traslación, rotación, escala y deformación, con identidad de shader y caché correcta. Mientras tanto, solo uso automático de autoría con mallas y TRS fijos en todo el plano.
+- **Móvil:** medir arranque, memoria, temperatura y continuidad de P/R en GPU física móvil; no asumir que llvmpipe/SwiftShader representan Android ni que la ruta queda validada en móvil.
+
+La ruta viva rechaza combinaciones con agua, alpha, transporte especial, luces extendidas, gaussianas experimentales y capas físicas opcionales en vez de calcular un shader incorrecto. Un material Shelter debe ser dieléctrico, no emisivo y estar anclado al mundo. Consulta la guía de autoría del catálogo: elegir un perfil existente para una nueva petición fuera del dominio no equivale a sustituir automáticamente un material ya solicitado o authored. La carta visual conserva las mismas mallas y transformaciones en las cuatro tomas, por eso es una probeta válida; no demuestra movimiento de objetos.

@@ -1,4 +1,4 @@
-import {shelterFrame,shelterKind,shelterRaster} from './shelter-materials.js';
+import {shelterFrame,shelterKind,shelterRaster,assertShelterLiveFrame} from './shelter-materials.js';
 /**
  * CineForge — standalone WebGL2 forward rasterizer.
  * No external textures or dependencies. Model geometry is retained on the GPU.
@@ -1783,12 +1783,14 @@ export class Renderer {
   if(this._disposed)throw Error('Renderer WebGL2 liberado');
   const {signal,onStatus,yieldToMain,maxWaitMs,abandonSignal}=options,prep={signal,onStatus,yieldToMain,maxWaitMs,abandonSignal};
   if(signal?.aborted||abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
-  vertexColorPreviewRoute(frame,options); // complete validation before allocation/wait
+  const shelterVertexColor=vertexColorPreviewRoute(frame,options); // complete validation before allocation/wait
+  assertShelterLiveFrame(frame,{vertexColor:!!shelterVertexColor,inspection:options.inspectionReceiver===true||!!options._reflectionPass||!!options._transmissionPass});
   await this._prepareBaseProgramsAsync(prep);
   if(abandonSignal?.aborted)throw Object.assign(Error('Preparación WebGL cancelada'),{name:'AbortError'});
   if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
   assertVertexColorPreviewDataBeforeRect(frame,options);assertOrdinaryRasterRectScope(frame,options);
   const vertexColor=vertexColorPreviewRoute(frame,options); // fresh after await; never use stale zero-ness
+  assertShelterLiveFrame(frame,{vertexColor:!!vertexColor,inspection:options.inspectionReceiver===true||!!options._reflectionPass||!!options._transmissionPass});
   if(vertexColor){
    if(vertexColorNeedsShader(vertexColor)&&!this.vertexColorProgram){const src=vertexColorRasterSources(rasterShaderSources(false),true);await this._prepareProgramGroup('vertex-color',[{key:'color',label:'color continuo por vértice experimental',vs:src.VERTEX,fs:src.FRAGMENT}],x=>{this.vertexColorProgram=x.color;},prep);}
    if(genericOpaqueRenderers.has(this))assertGenericOpaqueFrame(frame,options);
@@ -2348,6 +2350,7 @@ export class Renderer {
  _renderScoped(frame,options={}){
   // Fail closed before entering inspection fallback or touching GL.
   const vertexColor=vertexColorPreviewRoute(frame,options);
+  assertShelterLiveFrame(frame,{vertexColor:!!vertexColor,inspection:options.inspectionReceiver===true||!!options._reflectionPass||!!options._transmissionPass});
   if(vertexColor)return this._renderFrame(frame,options,null,null,vertexColorNeedsShader(vertexColor)?vertexColor:null);
   const finitePreview=finiteDryPreview(frame,{inspection:options.inspectionReceiver===true,reflection:!!options._reflectionPass,transmission:!!options._transmissionPass});
   if(finitePreview)return this._renderFrame(finitePreview.frame,options,null,finitePreview);

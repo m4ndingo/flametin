@@ -7,7 +7,23 @@ export const shelterKinds=Object.freeze({
   'crystal-membrane':54, 'moss-cushion':55
 });
 export const shelterKind=k=>Object.hasOwn(shelterKinds,k)?shelterKinds[k]:0;
-export const shelterFrame=f=>f.objects?.some(o=>o&&o.visible!==false&&shelterKind(o.material?.kind))??false;
+// The new shader family is explicit by kind. The legacy materialName alias is
+// deliberately not admitted: R understands legacy aliases, P does not. Reject
+// a new shelter alias (including conflicts) rather than silently diverge.
+export function assertShelterMaterialAlias(material){
+  if(shelterKind(material?.materialName)&&material.kind!==material.materialName)
+    throw Error('Shelter materials require explicit matching material.kind; unsupported materialName alias');
+  return material;
+}
+export function shelterFrame(f){
+  let active=false;
+  for(const o of f?.objects??[]){
+    if(!o||o.visible===false)continue;
+    assertShelterMaterialAlias(o.material);
+    active=Boolean(shelterKind(o.material?.kind))||active;
+  }
+  return active;
+}
 export function shelterScene(scene){
   const stride=scene.materialFloatStride??8;
   for(let i=7;i<scene.materials.length;i+=stride){
@@ -15,6 +31,37 @@ export function shelterScene(scene){
     if(kind>=51&&kind<=55)return true;
   }
   return false;
+}
+
+// Live P/R are intentionally scoped to the #19/#20 dry baseline. Packing
+// itself still represents legacy opacity/ABI8 for diagnostics; reject the
+// unsupported combinations at each actual shader entry, never downgrade it.
+const waterKinds=new Set(['water','water-surface-parity','water-clear-pool','water-clear-droplet','planetary-surface','orbital-clouds','atmosphere-shell',13,39,40,41,42,43]);
+const active=value=>value!==undefined&&value!==null&&value!==false&&value!==0&&value?.enabled!==false;
+const unsupported=detail=>{throw Error('Shelter materials require ordinary dry opaque P/R: '+detail);};
+export function assertShelterLiveFrame(frame,{inspection=false,vertexColor=false,diagnostics=false,previewOptics=false,guided=false}={}){
+  if(!shelterFrame(frame))return false;
+  const env=frame.environment??{},cam=frame.camera??{},lights=frame.lights??[];
+  if(inspection||vertexColor||diagnostics||previewOptics||guided||cam.guidedEntrancePort||cam.guidedEntrancePortCertificate||(cam.medium&&cam.medium!=='air')||frame.areaLights?.length)unsupported('experimental inspection/transport/area-light routes');
+  if(active(env.atmosphere)||active(env.volumetricFog)||active(env.vacuum)||active(env.volumetricClouds)||(env.caustics?.enabled!==false&&(env.caustics?.intensity??0)>0)||(env.bloom?.kernel==='gaussian'&&(env.bloom?.intensity??1)>0)||lights.length>8||lights.some(l=>l&&((l.kind!==undefined&&l.kind!=='point')||['direction','cone','innerAngle','outerAngle','spot'].some(k=>k in l))))unsupported('extended lighting, volumetrics, caustics or Gaussian routes');
+  for(const o of frame.objects??[]){
+    if(!o?.mesh||o.visible===false)continue;
+    const m=o.material??{},kind=m.kind??m.materialName;
+    if(waterKinds.has(kind)||m.planarReflection||(m.opacity??1)!==1||(m.clearcoat??0)!==0||(m.energySubstrate!==undefined&&m.energySubstrate!=='legacy')||(m.transmission??0)!==0||(m.subsurface??0)!==0)unsupported('water/optics, alpha or experimental material layers');
+    if(shelterKind(kind)&&((m.metallic??0)!==0||(m.emissive??0)!==0||m.shelterCoordinateSpace!==undefined||(m.coordinateSpace!==undefined&&m.coordinateSpace!=='world')))unsupported('new fields are non-emissive, dielectric and world-anchored');
+  }
+  return true;
+}
+export function assertShelterLiveScene(scene){
+  if(!shelterScene(scene))return false;
+  if((scene.materialFloatStride??8)!==8||scene.rectLight||scene.vertexColorMultiplier||scene.materialCoordinateFrames||scene.shelterLocalFrames)unsupported('packed ordinary ABI8 only');
+  const data=scene.materials;
+  for(let i=0;i<data.length;i+=8){
+    const k=Math.floor(data[i+7]);
+    if(data[i+7]!==k||[13,39,40,41,42,43].includes(k))unsupported('packed water/optics or alpha');
+    if(k>=51&&k<=55&&(data[i+3]!==0||data[i+5]!==0))unsupported('packed shelter material must be dielectric and non-emissive');
+  }
+  return true;
 }
 
 // Fail closed on upstream shader changes. Only the opt-in variants are modified.

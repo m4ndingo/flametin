@@ -1,5 +1,6 @@
 /** Isolated, CPU-only receiver contract for the ordinary R prep prototype. */
 import {probePixels,cameraProbeKey} from './gpu-compat.js';
+import {shelterScene} from './shelter-materials.js';
 export const C68_PACK_TRIANGLE_CAP=350000,C68_PACK_OUTPUT_CAP_BYTES=96*1024*1024;
 const supportedTraversals=['stack-near-first','escape-left-first','directional-xz-ropes'];
 const bad=message=>{throw Error('CPU preparation prototype: '+message);};
@@ -39,6 +40,7 @@ export function checkPreparedResult(value,options){
     !exactBuffer(s.nodes)||s.nodes.byteLength!==s.nodeCount*32||
     !exactView(s.materials,Float32Array,s.materialCount*32)||
     (s.materialFloatStride??8)!==8||s.materialModel!==undefined)bad('invalid packed geometry result');
+  if(shelterScene(s))bad('invalid packed geometry result: Shelter materials require live P/R');
   if(!ownData(p,['f32','u32','postF32'])||!exactView(p.f32,Float32Array,448)||!exactView(p.u32,Uint32Array,448)||p.f32.buffer!==p.u32.buffer||
     !exactView(p.postF32,Float32Array,16)||p.atmosphereF32||p.lightingF32||p.u32[36]!==width||p.u32[37]!==height||p.u32[38]!==0||p.u32[39]!==s.nodeCount||p.f32[42]!==0||p.f32[43]!==0)bad('invalid packed parameters');
   const ropeStride=traversalDetail==='directional-xz-ropes'?4:traversalDetail==='escape-left-first'?1:0;

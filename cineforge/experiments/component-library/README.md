@@ -142,3 +142,33 @@ componente empleado (no aprobado); dos experimentales, 12 bancos interactivos.
 La UI se fijó al grafo inmutable de release v0.5.36-84cad1e3374b. El ensayo
 `arcus-light-study/` conserva comparaciones por familias y evaluación
 independiente 33→34, seleccionada solo tras revisión y replay exacto del alias.
+
+## Cinco materiales Shelter, opcionales
+
+El registro incorpora `mineral-translucent`, `aged-ceramic`,
+`porous-limestone`, `crystal-membrane` y `moss-cushion` como **experimentales**:
+sin uso publicado ni aprobación visual. Son campos del motor, no modelos ni
+texturas externas. Consulta [contrato y límites](../../docs/shelter-materials.md)
+y [banco P/R](../../docs/shelter-pr.md).
+
+Para una nueva autoría, la skill llama al selector con hechos comprobados del
+plano; no aplica el nuevo shader a objetos animados ni a rutas no verificadas:
+
+```js
+import {recommendShelterMaterial,createMaterialComponent} from './experiments/component-library/index.mjs';
+const choice = recommendShelterMaterial('aged-ceramic',{
+  fixedGeometry:true, ordinaryDry:true, device:'desktop',
+});
+// Solo esta recomendación permite usar la nueva familia:
+if(choice.shelter){
+  const aged = createMaterialComponent(choice.kind,{grain:.8},actualCeramicMesh);
+  // Incorporar material y malla al objeto fijo del nuevo proyecto.
+}
+```
+
+Para mineral y membrana, exige además `openInterface:true` solo si la lámina
+real tiene una interfaz abierta; el sólido cerrado necesita otro tipo de
+material. `choice.kind` en una negativa es el perfil existente recomendado,
+no un reemplazo automático ni una promesa de paridad física. Mantén intactos
+los proyectos anteriores. El móvil, el anclaje local de objetos móviles, la
+refracción y el SSS físico siguen pendientes.
