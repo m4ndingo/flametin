@@ -893,6 +893,291 @@
       "output": "material+mesh-with-phase",
       "isolation": "material-fixed-mesh",
       "qualityApproval": null
+    },
+    {
+      "id": "mineral-translucent",
+      "titleEs": "Mineral translúcido en lámina",
+      "family": "mineral",
+      "kind": "material",
+      "status": "experimental",
+      "source": "src/shelter-materials.js",
+      "tests": [
+        "tests/shelter-materials.test.js",
+        "tests/shelter-plate.test.js",
+        "tests/shelter-catalog.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.5568627450980392,
+            0.7764705882352941,
+            0.7764705882352941
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.29,
+          "descriptionEs": "Rugosidad nominal.",
+          "type": "number",
+          "min": 0.11,
+          "max": 1
+        },
+        "grain": {
+          "default": 1,
+          "descriptionEs": "Intensidad de los campos procedurales.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Perfil dieléctrico; no admite metal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Interfaz geométrica abierta; bandas y tinte angular RGB, transmisión difusa 31 %. No usar como volumen de calcita.",
+        "Patrón en mundo: geometría y transformaciones fijas durante el plano. P WebGL2 y R WebGPU ordinarios secos y opacos, sin rutas experimentales simultáneas.",
+        "Referencia de regresión: docs/shelter-pr.md; no hay aprobación fotográfica, refracción/SSS, coordenadas locales animadas ni certificación móvil."
+      ],
+      "publishedUsage": [],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "aged-ceramic",
+      "titleEs": "Cerámica envejecida",
+      "family": "ceramic",
+      "kind": "material",
+      "status": "experimental",
+      "source": "src/shelter-materials.js",
+      "tests": [
+        "tests/shelter-materials.test.js",
+        "tests/shelter-plate.test.js",
+        "tests/shelter-catalog.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.7372549019607844,
+            0.42745098039215684,
+            0.25882352941176473
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.32,
+          "descriptionEs": "Rugosidad nominal.",
+          "type": "number",
+          "min": 0.11,
+          "max": 1
+        },
+        "grain": {
+          "default": 1,
+          "descriptionEs": "Intensidad de los campos procedurales.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Perfil dieléctrico; no admite metal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Cuerpo cerámico fijo, manchas, motas y picadura de sombreado. No simula desconchados geométricos.",
+        "Patrón en mundo: geometría y transformaciones fijas durante el plano. P WebGL2 y R WebGPU ordinarios secos y opacos, sin rutas experimentales simultáneas.",
+        "Referencia de regresión: docs/shelter-pr.md; no hay aprobación fotográfica, refracción/SSS, coordenadas locales animadas ni certificación móvil."
+      ],
+      "publishedUsage": [],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "porous-limestone",
+      "titleEs": "Caliza porosa",
+      "family": "stone",
+      "kind": "material",
+      "status": "experimental",
+      "source": "src/shelter-materials.js",
+      "tests": [
+        "tests/shelter-materials.test.js",
+        "tests/shelter-plate.test.js",
+        "tests/shelter-catalog.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.8549019607843137,
+            0.7647058823529411,
+            0.615686274509804
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.72,
+          "descriptionEs": "Rugosidad nominal.",
+          "type": "number",
+          "min": 0.11,
+          "max": 1
+        },
+        "grain": {
+          "default": 1,
+          "descriptionEs": "Intensidad de los campos procedurales.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Perfil dieléctrico; no admite metal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Sólido fijo, estratos, depósitos y poros correlacionados con sombreado. No simula huecos geométricos.",
+        "Patrón en mundo: geometría y transformaciones fijas durante el plano. P WebGL2 y R WebGPU ordinarios secos y opacos, sin rutas experimentales simultáneas.",
+        "Referencia de regresión: docs/shelter-pr.md; no hay aprobación fotográfica, refracción/SSS, coordenadas locales animadas ni certificación móvil."
+      ],
+      "publishedUsage": [],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "crystal-membrane",
+      "titleEs": "Membrana cristalina",
+      "family": "mineral",
+      "kind": "material",
+      "status": "experimental",
+      "source": "src/shelter-materials.js",
+      "tests": [
+        "tests/shelter-materials.test.js",
+        "tests/shelter-plate.test.js",
+        "tests/shelter-catalog.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.9294117647058824,
+            0.7098039215686275,
+            0.3333333333333333
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.24,
+          "descriptionEs": "Rugosidad nominal.",
+          "type": "number",
+          "min": 0.11,
+          "max": 1
+        },
+        "grain": {
+          "default": 1,
+          "descriptionEs": "Intensidad de los campos procedurales.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Perfil dieléctrico; no admite metal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Interfaz geométrica abierta; nervios celulares 3D y transmisión difusa 48,9 %, no cristal volumétrico.",
+        "Patrón en mundo: geometría y transformaciones fijas durante el plano. P WebGL2 y R WebGPU ordinarios secos y opacos, sin rutas experimentales simultáneas.",
+        "Referencia de regresión: docs/shelter-pr.md; no hay aprobación fotográfica, refracción/SSS, coordenadas locales animadas ni certificación móvil."
+      ],
+      "publishedUsage": [],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
+    },
+    {
+      "id": "moss-cushion",
+      "titleEs": "Cojín de musgo",
+      "family": "botanical",
+      "kind": "material",
+      "status": "experimental",
+      "source": "src/shelter-materials.js",
+      "tests": [
+        "tests/shelter-materials.test.js",
+        "tests/shelter-plate.test.js",
+        "tests/shelter-catalog.test.js"
+      ],
+      "evidence": [],
+      "parameters": {
+        "color": {
+          "default": [
+            0.4666666666666667,
+            0.5647058823529412,
+            0.23921568627450981
+          ],
+          "descriptionEs": "Color base sRGB normalizado.",
+          "type": "vector3",
+          "min": 0,
+          "max": 1
+        },
+        "roughness": {
+          "default": 0.83,
+          "descriptionEs": "Rugosidad nominal.",
+          "type": "number",
+          "min": 0.11,
+          "max": 1
+        },
+        "grain": {
+          "default": 1,
+          "descriptionEs": "Intensidad de los campos procedurales.",
+          "type": "number",
+          "min": 0,
+          "max": 1
+        },
+        "metallic": {
+          "default": 0,
+          "descriptionEs": "Perfil dieléctrico; no admite metal.",
+          "type": "number",
+          "min": 0,
+          "max": 0
+        }
+      },
+      "limitationsEs": [
+        "Base de musgo fija; combina con las frondas geométricas existentes para obtener silueta y profundidad.",
+        "Patrón en mundo: geometría y transformaciones fijas durante el plano. P WebGL2 y R WebGPU ordinarios secos y opacos, sin rutas experimentales simultáneas.",
+        "Referencia de regresión: docs/shelter-pr.md; no hay aprobación fotográfica, refracción/SSS, coordenadas locales animadas ni certificación móvil."
+      ],
+      "publishedUsage": [],
+      "output": "material",
+      "isolation": "material-fixed-mesh",
+      "qualityApproval": null
     }
   ]
 }

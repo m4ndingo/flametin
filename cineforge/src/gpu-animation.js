@@ -1,3 +1,4 @@
+import {shelterFrame} from './shelter-materials.js';
 import {denyVertexColorOffline} from './vertex-color-entry.js';
 /** Optional static/dynamic scene packing for deterministic film exports.
  *
@@ -84,6 +85,7 @@ export function prepareGpuAnimation(input){
     const f=i===0?first:frame(i);
     if(resolveRectLightRoute(f)){scanReason='RectLight R requires full per-frame packing';continue;}
     if(scanReason)continue;
+    if(shelterFrame(f)){scanReason='Shelter materials require full per-frame packing';continue;}
     if(extendedLightingRoute(f)){scanReason='Extended lighting requires full per-frame packing';if(frames)continue;break;}
     if(f.objects.some(o=>visible(o)&&o.material?.energySubstrate==='paired-fresnel'))throw Error('Paired-Fresnel experimental ABI requires full per-frame packing; optimized animation unavailable');
     if(f.objects.some(o=>visible(o)&&o.material?.clearcoat>0))throw Error('Clearcoat experimental ABI requires full per-frame packing; optimized animation unavailable');
@@ -124,7 +126,7 @@ export function prepareGpuAnimation(input){
       nodeCount:scene.nodeCount,materialCount:scene.materialCount,buildMs:scene.buildMs};
   }
   function validStatic(f){
-    if(resolveRectLightRoute(f)||extendedLightingRoute(f))return false;
+    if(resolveRectLightRoute(f)||extendedLightingRoute(f)||shelterFrame(f))return false;
     if(f.objects.length!==slots)return false;
     for(const j of staticSlots){const o=f.objects[j],m=visible(o)?o.mesh:null;
       if(m!==immutable[j].mesh||signature(o)!==immutable[j].sig)return false;}

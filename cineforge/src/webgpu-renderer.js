@@ -1,3 +1,5 @@
+import {specializeShelterDry} from './shelter-dry-domain.js';
+import {shelterFrame,shelterTrace,assertShelterLiveFrame,assertShelterLiveScene} from './shelter-materials.js';
 import {resolveRectLightRoute,appendRectLightParams,assertRectLightPair,assertNoAuthoredRectTag} from './rect-light-route.js';
 import {makeRectTraceWGSL} from './rect-light-wgsl.js';
 import { buildGpuScene } from './gpu-scene.js';
@@ -28,6 +30,40 @@ import {buildBvhEscapes,buildBvhDirectionalEscapes,chooseGpuTraversal,probePacke
 import { vec3Normalize, vec3Cross, vec3Sub } from './math.js';
 import {GUIDED_CONTRACT,CAPABILITY,guidedTraceWGSL,makeGuidedPipelines,GuidedField,assertPackedGuided} from './guided-dome-runtime.js';
 
+const DRY_DOMAIN_TOKEN=Symbol('private dry material factory');
+export const DRY_DOMAIN_PROFILE='cineforge-dry-material-domain-v1';
+function dryOwnOptions(value,keys){
+ if(!value||Object.getPrototypeOf(value)!==Object.prototype||Reflect.ownKeys(value).some(k=>!keys.includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(value,k)??{},'value')))throw Error('Dry domain requires plain own-data options');
+}
+// The dedicated route packs all authored input synchronously from a plain,
+// acyclic snapshot before invoking status callbacks or yielding to GPU work.
+function assertDryAuthored(frame){
+ const seen=new WeakSet(),active=new WeakSet(),typed=new Set([Float32Array.prototype,Float64Array.prototype,Uint32Array.prototype,Uint16Array.prototype,Uint8Array.prototype,Int32Array.prototype,Int16Array.prototype,Int8Array.prototype,Uint8ClampedArray.prototype]);
+ let fields=0,bytes=0;const buffers=new Set();
+ const walk=v=>{
+  if(v===null||typeof v==='undefined'||['string','number','boolean'].includes(typeof v))return;
+  if(typeof v!=='object'||active.has(v))throw Error('Dry domain requires plain acyclic authored data');
+  if(seen.has(v))return;seen.add(v);
+  if(ArrayBuffer.isView(v)||v instanceof ArrayBuffer){
+   if(ArrayBuffer.isView(v)&&(!typed.has(Object.getPrototypeOf(v))||['buffer','byteLength','byteOffset','length','subarray','slice','every','some','map','values','entries','keys','set','constructor',Symbol.iterator].some(k=>Object.hasOwn(v,k))))throw Error('Dry domain unsupported typed view');
+   const b=ArrayBuffer.isView(v)?v.buffer:v;
+   if(Object.getPrototypeOf(b)!==ArrayBuffer.prototype||Reflect.ownKeys(b).length||b.resizable||b.detached||!b.byteLength)throw Error('Dry domain unsupported shared or detached buffer');
+   if(!buffers.has(b)){buffers.add(b);bytes+=b.byteLength;if(bytes>96*1024*1024)throw Error('Dry domain authored byte budget');}
+   return;
+  }
+  const array=Array.isArray(v),keys=Reflect.ownKeys(v);
+  if(Object.getPrototypeOf(v)!==(array?Array.prototype:Object.prototype)||array&&keys.length!==v.length+1||(fields+=keys.length)>500000)throw Error('Dry domain authored shape/budget');
+  active.add(v);for(const k of keys){if(array&&k==='length')continue;
+   if(typeof k!=='string'||array&&(!/^(0|[1-9][0-9]*)$/.test(k)||Number(k)>=v.length))throw Error('Dry domain invalid authored key');
+   const d=Object.getOwnPropertyDescriptor(v,k);if(!d?.enumerable||!Object.hasOwn(d,'value'))throw Error('Dry domain own-data fields required');walk(d.value);
+  }active.delete(v);
+ };walk(frame);
+}
+async function dryDigest(value){
+ const bytes=typeof value==='string'?new TextEncoder().encode(value):ArrayBuffer.isView(value)?new Uint8Array(value.buffer,value.byteOffset,value.byteLength):value instanceof ArrayBuffer?new Uint8Array(value):null;
+ if(!bytes||!bytes.byteLength||typeof value!=='string'&&bytes.byteLength!==value.byteLength)throw Error('Dry domain requires nonempty exact bytes');
+ const h=await crypto.subtle.digest('SHA-256',bytes);return Array.from(new Uint8Array(h),x=>x.toString(16).padStart(2,'0')).join('');
+}
 const finite=(v,f)=>Number.isFinite(v)?v:f;
 const vec=(v,f)=>Array.isArray(v)||ArrayBuffer.isView(v)?[0,1,2].map(i=>finite(v[i],f[i])):f;
 const linear=(c)=>c.map(x=>Math.max(0,x));
@@ -163,13 +199,24 @@ export async function requestWebGpuAdapter(gpu=globalThis.navigator?.gpu){
 }
 /** Progressive native-WebGPU renderer. No fallback or implicit emulation. */
 export class WebGpuRenderer {
+  #dryDomain=false;
+  #dryPipelines=new Map();
+  #dryReceipt=null;
+  #dryPending=null;
   #ordinaryReceipt=null;
   #rectActive=false;
   #vertexActive=false;
   #vertexPending=null;
   #rectPending=null;
   static guidedEntrancePortContract=GUIDED_CONTRACT;
-  static async create(canvas,{onStatus=()=>{},traversal='auto',mobileMode='auto',diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
+  static async createDryDomain(canvas,options={}){
+    dryOwnOptions(options,['onStatus']);
+    return WebGpuRenderer.create(canvas,{...options,traversal:'fast'},DRY_DOMAIN_TOKEN);
+  }
+  static async create(canvas,{onStatus=()=>{},traversal='auto',mobileMode='auto',diagnostics=false,previewOptics=null,guidedEntrancePort=false}={},routeToken=null){
+    if(routeToken!==null&&routeToken!==DRY_DOMAIN_TOKEN)throw Error('Unknown WebGPU factory route');
+    const dedicated=routeToken===DRY_DOMAIN_TOKEN;
+    if(dedicated&&(traversal!=='fast'||mobileMode!=='auto'||diagnostics||previewOptics||guidedEntrancePort))throw Error('Incompatible dry domain route');
     if(guidedEntrancePort===true){if(diagnostics||!['auto','compat'].includes(traversal)||!['auto','balanced'].includes(mobileMode))throw Error('Guided exact route requires compatible balanced non-diagnostic renderer');traversal='compat';mobileMode='balanced';}
     else if(guidedEntrancePort!==false)throw Error('Invalid guided entrance port option');
     if(!['auto','balanced','safe'].includes(mobileMode))throw Error('Invalid mobile scheduling mode');
@@ -185,6 +232,7 @@ export class WebGpuRenderer {
     const adapter=await requestWebGpuAdapter(navigator.gpu);
     startup.adapterMs=now()-phase;
     if(!adapter)throw new Error('No WebGPU adapter available on this device.');
+    if(dedicated&&chooseGpuTraversal(adapter,globalThis.navigator?.userAgent??'','auto')!=='stack-bvh')throw Error('Dry domain requires detected stock-fast adapter');
     try{onStatus({state:'requesting-device',message:'Solicitando dispositivo WebGPU…'});}catch{}
     phase=now();
     const device=await adapter.requestDevice();
@@ -193,12 +241,14 @@ export class WebGpuRenderer {
     const context=canvas.getContext('webgpu');
     if(!context){device.destroy();throw new Error('WebGPU canvas unavailable. Use a new canvas without a WebGL context.');}
     const format=navigator.gpu.getPreferredCanvasFormat();
-    const renderer=new WebGpuRenderer(canvas,adapter,device,context,format,onStatus,traversal,mobileMode,{diagnostics,previewOptics,guidedEntrancePort});
+    const renderer=new WebGpuRenderer(canvas,adapter,device,context,format,onStatus,traversal,mobileMode,{diagnostics,previewOptics,guidedEntrancePort},routeToken);
     startup.contextMs=now()-phase;
     try{await renderer.#initialize(startup,started);return renderer;}
     catch(error){renderer.dispose();throw error;}
   }
-  constructor(canvas,adapter,device,context,format,onStatus,traversal='auto',mobileMode='auto',{diagnostics=false,previewOptics=null,guidedEntrancePort=false}={}){
+  constructor(canvas,adapter,device,context,format,onStatus,traversal='auto',mobileMode='auto',{diagnostics=false,previewOptics=null,guidedEntrancePort=false}={},routeToken=null){
+    if(routeToken!==null&&routeToken!==DRY_DOMAIN_TOKEN)throw Error('Unknown WebGPU constructor route');
+    this.#dryDomain=routeToken===DRY_DOMAIN_TOKEN;
     if(guidedEntrancePort===true){if(diagnostics||!['auto','compat'].includes(traversal)||!['auto','balanced'].includes(mobileMode))throw Error('Guided exact route requires compatible balanced non-diagnostic renderer');traversal='compat';mobileMode='balanced';}
     else if(guidedEntrancePort!==false)throw Error('Invalid guided entrance port option');
     if(![null,'split2','straight-water'].includes(previewOptics)||(diagnostics&&previewOptics!==null)||(guidedEntrancePort&&previewOptics==='straight-water'))throw Error('Incompatible preview renderer options');
@@ -223,7 +273,7 @@ export class WebGpuRenderer {
     this._reuseKey=null;
     this._finiteGeneration=0;this._finitePending=null;
     this._workerOrdinaryGeneration=0;this._workerOrdinaryPending=null;
-    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();if(this.info.finiteVolume||this.#rectActive||this.#vertexActive){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
+    this.device.lost.then(info=>{this._lost=info.message||info.reason;this._reuseKey=null;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();if(this.#dryDomain||this.info.finiteVolume||this.#rectActive||this.#vertexActive){this.#release();this.samples=0;}if(!this.disposed)this.#status('device-lost',{message:this._lost});});
     this.device.addEventListener?.('uncapturederror',event=>{this._reuseKey=null;this._gpuError=event.error?.message||'Uncaptured WebGPU error';this.cancelOrdinaryWorkerPreparation();this.#status('error',{message:this._gpuError});});
   }
   get outputSamples(){return this._outputSamples;}
@@ -232,6 +282,12 @@ export class WebGpuRenderer {
   get lost(){return this._lost;}
   /** Immutable internal receipt, independent of status telemetry or public info.
    * Neither stale generations nor an errored/disposed device can certify R. */
+  getDryDomainReceipt(){
+    const r=this.#dryReceipt;return this.#dryDomain&&this.isUsable&&r?.generation===this._finiteGeneration?r:null;
+  }
+  #assertDryReceipt(receipt){
+    if(this.#dryDomain){this.#check();if(!receipt||this.getDryDomainReceipt()!==receipt)throw Error('Dry domain frame superseded');}
+  }
   getOrdinaryWorkerReceipt(){
     const r=this.#ordinaryReceipt;
     return this.isUsable&&r?.generation===this._workerOrdinaryGeneration?r:null;
@@ -239,10 +295,10 @@ export class WebGpuRenderer {
   #status(state,extra={}){try{
     // Do not hand a reentrant status callback mutable route/receipt fields
     // while a finite or Worker snapshot is preparing or active.
-    const info=this._finitePending!==null||this.info.finiteVolume||this._workerOrdinaryPending!==null||this.#ordinaryReceipt||this.#rectActive||this.#rectPending!==null||this.#vertexActive||this.#vertexPending!==null?JSON.parse(JSON.stringify(this.info)):this.info;
+    const info=this.#dryDomain||this._finitePending!==null||this.info.finiteVolume||this._workerOrdinaryPending!==null||this.#ordinaryReceipt||this.#rectActive||this.#rectPending!==null||this.#vertexActive||this.#vertexPending!==null?JSON.parse(JSON.stringify(this.info)):this.info;
     this.onStatus({state,samples:this.samples,width:this.width,height:this.height,info,...extra});
   }catch{}}
-  cancelFinitePreparation(){this._finiteGeneration++;this._finitePending=null;}
+  cancelFinitePreparation(){this._finiteGeneration++;this._finitePending=null;if(this.#dryDomain)this.#dryReceipt=null;}
   cancelOrdinaryWorkerPreparation(){
     this._workerOrdinaryGeneration++;this.#ordinaryReceipt=null;delete this.info.workerOrdinaryPreparation;
     const pending=this._workerOrdinaryPending;this._workerOrdinaryPending=null;pending?.controller.abort();
@@ -255,6 +311,13 @@ export class WebGpuRenderer {
     return promise;
   }
   async #initialize(startup,started){
+    if(this.#dryDomain){
+      this.#check();
+      if(this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided)throw Error('Dry domain requires stock-fast traversal');
+      this.info.dryDomainProfile=DRY_DOMAIN_PROFILE;
+      this.info.startupTimings=Object.freeze({...startup,shaderSourceMs:null,shaderModuleMs:null,traceInfoMs:null,presentInfoMs:null,tracePipelineMs:null,presentPipelineMs:null,totalMs:now()-started});
+      this.#status('awaiting-dry-frame',{message:'Motor WebGPU listo para preparar un dominio admitido.'});return;
+    }
     this.#status('compiling',{message:'Compilando los shaders WebGPU. En móviles esta etapa puede tardar.'});
     let phase=now();
     let trace=this.traversalDetail==='directional-xz-ropes'?traceDirectionalCompatibilityWGSL:this.traversal==='threaded-compat'?traceCompatibilityWGSL:traceWGSL;
@@ -295,6 +358,41 @@ export class WebGpuRenderer {
     startup.totalMs=now()-started;
     this.info.startupTimings=Object.freeze({...startup});
     this.#status('ready',{message:'Motor WebGPU inicializado.'});
+  }
+  async #dryPipeline(captured,ensure){
+    if(!this.#dryDomain||!captured||!ensure||this._legacyTracePipeline||this._baseClearcoatTrace)throw Error('Dry domain pipeline scope mismatch');
+    ensure();const {scene,params,spec}=captured,verified=specializeShelterDry(scene,params);
+    if(verified.identity!==spec.identity||verified.source!==spec.source||verified.domain.join('.')!==spec.domain.join('.'))throw Error('Dry domain changed during preparation');
+    const key=spec.identity+'\n'+spec.source,cached=this.#dryPipelines.get(key);
+    if(cached&&this.presentPipeline){this.info.dryDomainCompileMs=0;this.info.dryDomainPipelineReused=true;return cached;}
+    const start=now();this.#pushGpuScopes();let result,error,post=this.presentPipeline;
+    try{
+      this.#status('compiling-dry-domain',{message:'Compilando únicamente el dominio físico solicitado…'});ensure();
+      const mod=this.device.createShaderModule({label:'CineForge dry material domain '+spec.route,code:spec.source});
+      if(mod.getCompilationInfo){const failures=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');ensure();if(failures.length)throw new ShaderCompilationError(failures.map(m=>m.lineNum+':'+m.linePos+' '+m.message).join('\n'),DRY_DOMAIN_PROFILE);}
+      result=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});ensure();
+      if(!post){
+        const pm=this.device.createShaderModule({label:'CineForge spatial filter and tone mapping WGSL',code:presentWGSL});
+        if(pm.getCompilationInfo){const failures=(await pm.getCompilationInfo()).messages.filter(m=>m.type==='error');ensure();if(failures.length)throw new ShaderCompilationError(failures.map(m=>m.message).join('\n'),DRY_DOMAIN_PROFILE);}
+        post=await this.device.createRenderPipelineAsync({layout:'auto',vertex:{module:pm,entryPoint:'vertex'},fragment:{module:pm,entryPoint:'fragment',targets:[{format:this.format}]},primitive:{topology:'triangle-list'}});ensure();
+      }
+    }catch(e){error=e;}
+    const gpuError=await this.#popGpuScopes();if(error||gpuError)throw error??Error('Dry domain pipeline: '+gpuError.message);
+    ensure();this.presentPipeline=post;this.#dryPipelines.set(key,result);this.info.dryDomainCompileMs=now()-start;this.info.dryDomainPipelineReused=false;
+    return result;
+  }
+  async #shelterPipeline(){
+    if(!this._baseClearcoatTrace)throw Error('Shelter materials require ordinary full-frame WebGPU R');
+    if(!this._shelterPipeline){
+      const code=shelterTrace(this._baseClearcoatTrace);
+      const mod=this.device.createShaderModule({label:'CineForge shelter materials (ABI8)',code});
+      if(mod.getCompilationInfo){
+        const errors=(await mod.getCompilationInfo()).messages.filter(m=>m.type==='error');
+        if(errors.length)throw new ShaderCompilationError(errors.map(e=>e.lineNum+' '+e.message).join('\n'),this.traversalDetail);
+      }
+      this._shelterPipeline=await this.device.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:'main'}});
+    }
+    return this._shelterPipeline;
   }
   async #materialPipeline(scene){
     const active=scene.materialFloatStride===12;
@@ -448,7 +546,7 @@ export class WebGpuRenderer {
     return error;
   }
   #release(){
-    this._reuseKey=null;this.#ordinaryReceipt=null;
+    this._reuseKey=null;this.#ordinaryReceipt=null;this.#dryReceipt=null;
     this._guidedField?.destroy();this._guidedField=null;
     for(const b of this._buffers)b.destroy();
     this._buffers=[];
@@ -605,6 +703,7 @@ export class WebGpuRenderer {
   }
   async #prepareAndUpload(frame,width,height,start,notify=true,preparedScene=null,legacyBuilder=false,onBuilding=null,expectedMode=undefined){
     const route=this.#exclusiveFrameRoute(frame);
+    assertShelterLiveFrame(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});
     if(expectedMode!==undefined&&route.mode!==expectedMode)throw Error(`${expectedMode??'Ordinary frame'} route changed during preparation`);
     const snapshot={mode:route.mode};
     // Preserve the ordinary progress notification before building. Its
@@ -723,8 +822,8 @@ export class WebGpuRenderer {
       if(notify)this.#status('frame-ready');return this;
     }catch(error){restoreCanvas();destroyStage();throw error;}
   }
-  async #uploadScene(frame,scene,width,height,start,notify=true,ownedOrdinary=null,ensureOrdinary=null,preparedRect=null,preparedVertex=null,ensureVertex=null){
-      const ensure=ensureOrdinary??ensureVertex;
+  async #uploadScene(frame,scene,width,height,start,notify=true,ownedOrdinary=null,ensureOrdinary=null,preparedRect=null,preparedVertex=null,ensureVertex=null,preparedDry=null,ensureDry=null){
+      const ensure=ensureOrdinary??ensureVertex??ensureDry;
       ensure?.();
       width=Math.floor(width);height=Math.floor(height);
       const max=this.info.maxDimension;
@@ -734,10 +833,13 @@ export class WebGpuRenderer {
       this.#check();
       if(ownedOrdinary&&(!ensureOrdinary||frame!==null||scene!==ownedOrdinary.pack.scene||ownedOrdinary.pack.width!==width||ownedOrdinary.pack.height!==height||ownedOrdinary.pack.traversalDetail!==this.traversalDetail||this.traversal!=='threaded-compat'||this.diagnostics||this.previewOptics||this._guided))throw Error('Ordinary Worker packed-frame scope mismatch');
       const prepared=ownedOrdinary?.pack??null;
+      if(this.#dryDomain&&(!preparedDry||!ensureDry||ownedOrdinary||preparedRect||preparedVertex||frame!==null||scene!==preparedDry.scene||preparedDry.width!==width||preparedDry.height!==height||this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided))throw Error('Dry domain captured upload scope mismatch');
+      if(!this.#dryDomain&&preparedDry)throw Error('Dry domain descriptor outside dedicated factory');
       if(preparedVertex&&(!ensureVertex||ownedOrdinary||preparedRect||frame!==null||scene!==preparedVertex.scene||preparedVertex.width!==width||preparedVertex.height!==height||this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided))throw Error('Vertex RGB multiplier captured frame scope mismatch');
       if(!preparedVertex&&scene.vertexColorMultiplier!==undefined)throw Error('Vertex RGB multiplier packed scene requires explicit captured R intent');
-      if(!preparedVertex&&!prepared)denyVertexColorOffline(frame,'ordinary upload');
-      const rect=prepared||preparedVertex?null:this.#rectRoute(frame);
+      if(!preparedDry&&!preparedVertex&&!prepared){denyVertexColorOffline(frame,'ordinary upload');assertShelterLiveFrame(frame,{diagnostics:this.diagnostics,previewOptics:this.previewOptics,guided:this._guided});}
+      const shelter=assertShelterLiveScene(scene);
+      const rect=preparedDry||prepared||preparedVertex?null:this.#rectRoute(frame);
       if(rect){
         if(ownedOrdinary||scene.rectLight!==true)throw Error('RectLight exclusive R packed-scene mismatch');
         return this.#uploadRectangleScene(frame,scene,preparedRect,width,height,start,notify);
@@ -752,8 +854,8 @@ export class WebGpuRenderer {
       else if(frame?.camera?.guidedEntrancePort||frame?.camera?.guidedEntrancePortCertificate)throw Error('Guided frame requires explicit renderer route');
       // Selected Worker already applied the exact authored/post-adjustment guards.
       // The public standalone artistic shafts and combined opt-in paths remain on setFrame.
-      const route=prepared||preparedVertex?{ext:null,gaussian:null,mode:null}:this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
-      const params=preparedVertex?.params??prepared?.params??packGpuParams(frame,width,height,scene.nodeCount);
+      const route=preparedDry||prepared||preparedVertex?{ext:null,gaussian:null,mode:null}:this.#exclusiveFrameRoute(frame),ext=route.ext,gaussian=route.gaussian;
+      const params=preparedDry?.params??preparedVertex?.params??prepared?.params??packGpuParams(frame,width,height,scene.nodeCount);
       if(gaussian&&(this.diagnostics||this.previewOptics||this._guided||(!ext&&params.lightingF32)||params.atmosphereF32||scene.materialFloatStride===12))throw Error('Gaussian bloom requires ordinary full-frame R; experimental trace/diagnostic/inspection routes are outside scope');
       const denseParams=gaussian?packDenseBloom(gaussian,width,height,params.f32[41],this.device.limits):null;
       if(ext){
@@ -793,25 +895,32 @@ export class WebGpuRenderer {
         [params.f32.byteLength,params.postF32.byteLength].some(n=>n>this.device.limits.maxBufferSize||n>(this.device.limits.maxUniformBufferBindingSize??Infinity))))
         throw Error('Ordinary Worker escape or uniform storage exceeds WebGPU adapter limits');
       if(width*height*16+compactProbeBytes>limit)throw Error('Image guide storage exceeds WebGPU adapter limit');
-      const expected=preparedVertex?.expected??(prepared?prepared.expected:probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined));
+      const expected=preparedDry?.expected??preparedVertex?.expected??(prepared?prepared.expected:probePackedScene(scene,params,width,height,this._guided?{entranceRadius:CAPABILITY.portRadius+CAPABILITY.radialEpsilon}:undefined));
+      // Decide from the actual packed material table, including Worker frames.
+      if(shelter&&(preparedVertex||params.atmosphereF32||params.lightingF32||scene.materialFloatStride===12||denseParams))
+        throw Error('Shelter materials require ordinary full-frame WebGPU R');
+      const dryPipeline=preparedDry?await this.#dryPipeline(preparedDry,ensureDry):null;
+      const shelterPipeline=!preparedDry&&shelter?await this.#shelterPipeline():null;
       const vertexPipeline=preparedVertex?await this.#vertexColorPipeline(scene):null;
       ensure?.();
       // Preserve a previously verified Rect frame while a different public
       // material/atmosphere pipeline compiles. The public lighting/Gaussian
       // lifecycle above already validates its own lazy routes before release.
       let departurePipeline=null;
-      if(this.#rectActive&&!lightingPipeline&&!denseParams&&!vertexPipeline){
+      if(this.#rectActive&&!lightingPipeline&&!denseParams&&!vertexPipeline&&!shelterPipeline&&!dryPipeline){
         const oldPipeline=this.tracePipeline;
         try{await this.#materialPipeline(scene);ensure?.();await this.#atmospherePipeline(!!params.atmosphereF32);ensure?.();departurePipeline=this.tracePipeline;}
         finally{this.tracePipeline=oldPipeline;}
         this.#check();
       }
-      if(!preparedVertex&&!prepared&&this.#rectRoute(frame))throw Error('RectLight route changed during upload preparation');
+      if(!preparedDry&&!preparedVertex&&!prepared&&this.#rectRoute(frame))throw Error('RectLight route changed during upload preparation');
       ensure?.();
       this.#release();
       this._animationPlan=null;
       this.samples=0;
-      if(vertexPipeline)this.tracePipeline=vertexPipeline;
+      if(dryPipeline)this.tracePipeline=dryPipeline;
+      else if(shelterPipeline)this.tracePipeline=shelterPipeline;
+      else if(vertexPipeline)this.tracePipeline=vertexPipeline;
       else if(lightingPipeline)this.tracePipeline=lightingPipeline;
       else if(denseParams){if(this._legacyTracePipeline)this.tracePipeline=this._legacyTracePipeline;}
       else if(departurePipeline)this.tracePipeline=departurePipeline;
@@ -819,7 +928,7 @@ export class WebGpuRenderer {
       // Existing ordinary routes can await their material pipeline after
       // release; a late authored rectangle is an invalidated request, never
       // permission to present its old packed ordinary geometry.
-      if(!preparedVertex&&!prepared){denyVertexColorOffline(frame,'ordinary material pipeline preparation');if(this.#rectRoute(frame))throw Error('RectLight route changed during material pipeline preparation');}
+      if(!preparedDry&&!preparedVertex&&!prepared){denyVertexColorOffline(frame,'ordinary material pipeline preparation');if(this.#rectRoute(frame))throw Error('RectLight route changed during material pipeline preparation');}
       this.width=width;this.height=height;
       this.canvas.width=width;this.canvas.height=height;
       this._params=params;this._expectedProbe=expected;this._probeFrame=frame;
@@ -883,7 +992,49 @@ export class WebGpuRenderer {
   /** Opt-in reuseKey is the caller's assertion that every visible object's
    * mesh, transform and material are identical to the last uploaded pose.
    * It must change for any geometry/material change. Never inferred from time. */
+  #setDryFrame(frame,options){
+    this.#check();dryOwnOptions(options,['width','height']);
+    assertDryAuthored(frame);
+    denyVertexColorOffline(frame,'dry domain');
+    const route=this.#exclusiveFrameRoute(frame);assertShelterLiveFrame(frame,{});
+    const env=frame.environment??{},cam=frame.camera??{};
+    if(route.mode||finiteDryRequest(frame)||atmosphereFrameEnabled(frame)||clearcoatFrameEnabled(frame)||energySubstrateFrameEnabled(frame)||this.diagnostics||this.previewOptics||this._guided||
+       cam.guidedEntrancePort||cam.guidedEntrancePortCertificate||cam.freeInspection||cam.medium&&cam.medium!=='air'||cam.shutter||(cam.aperture??0)>0||
+       env.volumetricFog||env.volumetricClouds||env.caustics||env.vacuum||env.rasterLightBeams||
+       frame.objects?.some(o=>o?.mesh&&o.visible!==false&&(o.material?.planarReflection||(o.material?.opacity??1)!==1||(o.material?.transmission??0)!==0||(o.material?.subsurface??0)!==0||(o.material?.clearcoat??0)!==0)))
+      throw Error('Dry domain requires ordinary dry opaque ABI8 frame');
+    const {width=this.canvas.width||640,height=this.canvas.height||360}=options;
+    if(![width,height].every(x=>Number.isSafeInteger(x)&&x>0&&x<=this.info.maxDimension&&x<=this.device.limits.maxComputeWorkgroupsPerDimension*8))throw Error('Invalid dry domain dimensions');
+    const start=now(),scene=buildGpuScene(frame),params=packGpuParams(frame,width,height,scene.nodeCount);
+    assertShelterLiveScene(scene);
+    const spec=specializeShelterDry(scene,params);
+    if(!(params.postF32 instanceof Float32Array)||params.postF32.byteLength!==16)throw Error('Dry domain post ABI mismatch');
+    const limit=Math.min(this.device.limits.maxStorageBufferBindingSize,this.device.limits.maxBufferSize);
+    if([scene.triangles.byteLength,scene.nodes.byteLength,scene.materials.byteLength,width*height*16].some(n=>n>limit))throw Error('Dry domain exceeds GPU storage limits');
+    const expected=probePackedScene(scene,params,width,height),captured={scene,params,expected,width,height,spec};
+    this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
+    const generation=this._finiteGeneration,ensure=()=>{this.#check();if(generation!==this._finiteGeneration||this.traversalDetail!=='stack-near-first'||this.diagnostics||this.previewOptics||this._guided)throw Error('Dry domain preparation superseded or cancelled');};
+    this.#dryPending=generation;
+    const work=this.#enqueue(async()=>{
+      let uploading=false;const prior={traceGroup:this.traceGroup,uniform:this.uniform,sceneBuffers:this._sceneBuffers,output:this._output};
+      try{
+        ensure();this.#status('building',{message:'Preparando dominio procedural…'});ensure();
+        const fields={triangles:scene.triangles,nodes:scene.nodes,materials:scene.materials,params:params.f32,post:params.postF32};
+        const hashes=Object.fromEntries(await Promise.all(Object.entries(fields).map(async([name,v])=>[name,await dryDigest(v)])));
+        const sizes=Object.fromEntries(Object.entries(fields).map(([name,v])=>[name,v.byteLength]));
+        const descriptor=Object.freeze({profile:DRY_DOMAIN_PROFILE,identity:spec.identity,domain:Object.freeze([...spec.domain]),admittedSuperset:Object.freeze([...spec.admittedSuperset]),traceHash:await dryDigest(spec.source),originalTraceHash:await dryDigest(spec.original),postHash:await dryDigest(presentWGSL),width,height,format:this.format,hashes:Object.freeze(hashes),sizes:Object.freeze(sizes)});
+        const contentHash=await dryDigest(JSON.stringify(descriptor));ensure();
+        uploading=true;await this.#uploadScene(null,scene,width,height,start,false,null,null,null,null,null,captured,ensure);ensure();
+        this.#dryReceipt=Object.freeze({...descriptor,contentHash,generation});this.#status('frame-ready');ensure();return this;
+      }catch(error){
+        if(uploading&&(this.traceGroup!==prior.traceGroup||this.uniform!==prior.uniform||this._sceneBuffers!==prior.sceneBuffers||this._output!==prior.output)){this.#release();this.samples=0;this._outputSamples=0;}
+        throw error;
+      }
+    });
+    return work.finally(()=>{if(this.#dryPending===generation)this.#dryPending=null;});
+  }
   async setFrame(frame,options={}){
+    if(this.#dryDomain)return this.#setDryFrame(frame,options);
     const enabled=vertexColorOptIn(options),tagged=hasAuthoredVertexColor(frame);
     if(tagged||enabled)assertPlainVertexColorOptions(options);
     const {width:requestedWidth=this.canvas.width||640,height:requestedHeight=this.canvas.height||360,reuseKey=null}=options;
@@ -955,8 +1106,8 @@ export class WebGpuRenderer {
       if(substrate&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Paired-Fresnel substrate unavailable in diagnostic/inspection renderer');
       if(clearcoat&&(this.diagnostics||this.previewOptics||this._guided))throw Error('Clearcoat study unavailable in diagnostic/inspection renderer');
       // Deliberately disable caller reuse keys for opt-in materials until all
-      // parameter/cache contracts have been extended to ABI12.
-      const key=!this.#rectActive&&!this.#vertexActive&&!this._guided&&!clearcoat&&!substrate&&!atmosphere&&!extLighting&&!this.info.extendedLighting&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
+      // parameter/cache contracts cover ABI12 and the shelter shader identity.
+      const key=!this.#rectActive&&!this.#vertexActive&&!this._guided&&!shelterFrame(frame)&&!clearcoat&&!substrate&&!atmosphere&&!extLighting&&!this.info.extendedLighting&&typeof reuseKey==='string'&&reuseKey.length?reuseKey:null;
       if(key!==null&&key===this._reuseKey&&!this._animationPlan&&
          this.width===width&&this.height===height&&this._sceneBuffers&&this.uniform&&this.traceGroup&&this.presentGroup&&this._output&&!!gaussian===!!this._denseBloom){
         const params=packGpuParams(frame,width,height,this.info.nodeCount);
@@ -980,6 +1131,7 @@ export class WebGpuRenderer {
    * exact parameter snapshot and preparation. No arbitrary external packet
    * import, protected routes, free camera, animation, or reuseKey. */
   setOrdinaryWorkerFrame(client,options={}){
+    if(this.#dryDomain)return Promise.reject(Error('Dry domain does not admit Workers'));
     const abort=()=>new DOMException('Ordinary Worker preparation cancelled','AbortError');
     let ownedParameters,time,parameters,width,height,signal;
     try{
@@ -1024,6 +1176,7 @@ export class WebGpuRenderer {
   /** Set a pose from a reusable, partitioned animation scene. Static uploads
    * are retained; changed dynamic buffers use validated byte ranges. */
   async setAnimationFrame(plan,index,{width=this.canvas.width||640,height=this.canvas.height||360}={}){
+    if(this.#dryDomain)throw Error('Dry domain does not admit animation plans');
     if(typeof plan?.frame!=='function'||typeof plan.update!=='function')throw new Error('Invalid GPU animation plan');
     this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();
     const generation=this._finiteGeneration;
@@ -1210,10 +1363,12 @@ export class WebGpuRenderer {
     if(this.previewOptics==='straight-water'&&present!==false)throw Error('Diagnostic sample must remain hidden until geometry verification and explicit presentation');
     if(shouldCancel!==null&&(typeof shouldCancel!=='function'||present!==false||!this.supportsPreviewCancellation))throw new Error('Preview cancellation requires compatible non-present non-diagnostic sampling');
     return this.#enqueue(async()=>{
+      const dryReceipt=this.#dryDomain?this.getDryDomainReceipt():null;this.#assertDryReceipt(dryReceipt);
       if(!this.traceGroup||!this.uniform)throw new Error('Call setFrame before sample');
       if(this.diagnostics&&(count!==1||this.samples!==0))throw Error('Diagnostic rendering requires exactly one sample per pose');
       const start=now(),baseSamples=this.samples;present=!!present&&!!filter;
       this.#status('sampling',this.traversal==='threaded-compat'?{message:'Calculando por bloques WebGPU de '+this._mobileSchedule.tileSize+'×'+this._mobileSchedule.tileSize+' · modo '+this.mobileMode+'…'}:{});
+      this.#assertDryReceipt(dryReceipt);
       // Each sample has ordered uniform data; present only after the final
       // pass. Bound outstanding submissions to eight for device safety.
       this.#pushGpuScopes();
@@ -1224,7 +1379,7 @@ export class WebGpuRenderer {
         if(this.lightingUniform&&this._params.lightingF32)this.device.queue.writeBuffer(this.lightingUniform,0,this._params.lightingF32);
         if(this.traversal==='threaded-compat'){cancelled=await this.#sampleCompatibility(count,baseSamples,this._guided?false:present,this._guided?false:filter,shouldCancel);}
         else for(let i=0;i<count;i++){
-          this.#check();
+          this.#check();this.#assertDryReceipt(dryReceipt);
           this._params.u32[38]=baseSamples+i;
           this.device.queue.writeBuffer(this.uniform,0,this._params.f32);
           const encoder=this.device.createCommandEncoder();
@@ -1239,7 +1394,7 @@ export class WebGpuRenderer {
           }
           this.device.queue.submit([encoder.finish()]);
           if(i%8===7||i===count-1){
-            await this.device.queue.onSubmittedWorkDone();this.#check();
+            await this.device.queue.onSubmittedWorkDone();this.#check();this.#assertDryReceipt(dryReceipt);
           }
         }
       }catch(error){sampleError=error;}
@@ -1252,6 +1407,7 @@ export class WebGpuRenderer {
         this.#pushGpuScopes();try{cancelled=await this.#filterCompatibility(false,()=>{},baseSamples+count,shouldCancel);}catch(e){sampleError=e;}
         validation=await this.#popGpuScopes();
       }
+      if(this.#dryDomain&&this.getDryDomainReceipt()!==dryReceipt)sampleError=sampleError??Error('Dry domain sample superseded');
       if(sampleError||validation){
         // A failed pass can leave accumulation inconsistent. Never report
         // stale samples; a retry starts at zero and rewrites guides.
@@ -1270,7 +1426,7 @@ export class WebGpuRenderer {
       this.samples=baseSamples+count;if(filter)this._outputSamples=this.samples;
       this.info.lastSampleMs=(now()-start)/count;
       this.info.totalSampleMs+=now()-start;
-      this.#status('sample-ready',{presented:!!present,filtered:!!filter,outputSamples:this._outputSamples});
+      this.#status('sample-ready',{presented:!!present,filtered:!!filter,outputSamples:this._outputSamples});this.#assertDryReceipt(dryReceipt);
       return this;
     });
   }
@@ -1280,6 +1436,7 @@ export class WebGpuRenderer {
     if(this._guided&&present!==false)throw Error('Guided filter must remain hidden until verification and explicit presentation');
     if(this.previewOptics==='straight-water'&&present!==false)throw Error('Diagnostic filter must remain hidden until verification and explicit presentation');
     return this.#enqueue(async()=>{
+      const dryReceipt=this.#dryDomain?this.getDryDomainReceipt():null;this.#assertDryReceipt(dryReceipt);
       if(!this.samples||!this.uniform||!this._output)throw Error('No completed physical samples to filter');
       if(this._guided&&this.info.guidedEntrancePortVerifiedSample!==this.samples)throw Error('Current guided sample is not sealed');
       if(this._outputSamples===this.samples&&!present)return this;
@@ -1297,7 +1454,7 @@ export class WebGpuRenderer {
           this.device.queue.submit([enc.finish()]);await this.device.queue.onSubmittedWorkDone();this.#check();
         }
       }catch(e){error=e;}
-      const gpuError=await this.#popGpuScopes();
+      const gpuError=await this.#popGpuScopes();this.#assertDryReceipt(dryReceipt);
       if(error||gpuError){this._outputSamples=0;throw error??new Error(gpuError.message);}
       this._outputSamples=this.samples;this.#status('sample-ready',{presented:!!present,filtered:true,outputSamples:this._outputSamples});
       return this;
@@ -1309,6 +1466,7 @@ export class WebGpuRenderer {
   async verifyFrame(){
     try{
       return await this.#enqueue(async()=>{
+        const dryReceipt=this.#dryDomain?this.getDryDomainReceipt():null;this.#assertDryReceipt(dryReceipt);
         if(this._probeResult)return this._probeResult;
         let expected=this._expectedProbe;const indices=expected?.indices??probePixels(this.width,this.height);
         const common={pixelCount:indices.length,expectedHitPixels:expected?.expectedHitPixels??null,
@@ -1332,10 +1490,10 @@ export class WebGpuRenderer {
           buffer.unmap();
         }catch(e){readError=e;}
         finally{buffer?.destroy();}
-        const gpuError=await this.#popGpuScopes();
+        const gpuError=await this.#popGpuScopes();this.#assertDryReceipt(dryReceipt);
         if(readError||gpuError){const detail=(readError??gpuError).message;if(/device.*lost|lost.*device/i.test(detail))this._lost=detail;return unavailable('GPU depth readback failed: '+detail);}
         let comparison=compareFirstHitProbe(depths,expected);
-        const strict=!!(this.#vertexActive||this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32||this.info.finiteVolume||this.#rectActive);
+        const strict=!!(this.#dryDomain||this.#vertexActive||this._guided||this.previewOptics==='straight-water'||this.diagnostics||this._params?.atmosphereF32||this.info.finiteVolume||this.#rectActive);
         // Ordinary camera-only/reused animation poses deliberately drop the
         // CPU mask to avoid rebuilding a BVH. Preserve their legacy presence
         // check. Exact diagnostic routes re-establish their CPU mask after a
@@ -1369,6 +1527,7 @@ export class WebGpuRenderer {
    */
   async present(){
     return this.#enqueue(async()=>{
+      const dryReceipt=this.#dryDomain?this.getDryDomainReceipt():null;this.#assertDryReceipt(dryReceipt);
       if(!this.samples||!this._output)throw new Error('No rendered sample to present');
       if(this._guided&&(this.info.guidedEntrancePortVerifiedSample!==this.samples||this._probeResult?.status!=='ok'))throw Error('Guided presentation requires a sealed sample and verified geometry');
       if(this.previewOptics==='straight-water'&&!['ok','sky-only'].includes(this._probeResult?.status))throw Error('Diagnostic presentation requires verified geometry');
@@ -1382,7 +1541,7 @@ export class WebGpuRenderer {
         await this.device.queue.onSubmittedWorkDone();
         this.#check();
       }catch(e){error=e;}
-      const gpuError=await this.#popGpuScopes();
+      const gpuError=await this.#popGpuScopes();this.#assertDryReceipt(dryReceipt);
       if(error||gpuError)throw error??new Error('WebGPU presentation: '+gpuError.message);
       this.#status('presented');
       return this;
@@ -1391,6 +1550,7 @@ export class WebGpuRenderer {
   /** Read back a durable rendered frame, independent of canvas swapchain lifetime. */
   async captureCanvas(){
     return this.#enqueue(async()=>{
+      const dryReceipt=this.#dryDomain?this.getDryDomainReceipt():null;this.#assertDryReceipt(dryReceipt);
       if(this.previewOptics==='straight-water')throw Error('El diagnóstico de transmisión no es una captura de cine; usa el render físico del mismo ángulo');
       if(!this.samples||!this._output)throw new Error('No rendered sample to capture');
       if(this._guided&&(this.info.guidedEntrancePortVerifiedSample!==this.samples||this._probeResult?.status!=='ok'))throw Error('Guided capture requires a sealed sample and verified geometry');
@@ -1416,7 +1576,7 @@ export class WebGpuRenderer {
         buffer.unmap();
       }catch(error){captureError=error;}
       finally{buffer?.destroy();}
-      const gpuError=await this.#popGpuScopes();
+      const gpuError=await this.#popGpuScopes();this.#assertDryReceipt(dryReceipt);
       if(captureError||gpuError)throw captureError??new Error('WebGPU readback: '+gpuError.message);
       const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
       const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Unable to allocate capture canvas');
@@ -1465,6 +1625,7 @@ export class WebGpuRenderer {
   dispose(){
     if(this.disposed)return;
     this.disposed=true;this.cancelFinitePreparation();this.cancelOrdinaryWorkerPreparation();this.#release();
+    this.#dryPipelines.clear();if(this.#dryDomain){this.tracePipeline=null;this.presentPipeline=null;}
     try{this.context.unconfigure();}catch{}
     try{this.device.destroy();}catch{}
   }

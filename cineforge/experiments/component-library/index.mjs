@@ -38,6 +38,22 @@ function entryOf(id){const e=byId.get(id);if(!e)throw new RangeError('Unknown co
 export const getComponent=id=>clone(entryOf(id));
 export function listComponents({kind=null,family=null,status=null}={}){return clone(registry.entries.filter(e=>(kind===null||e.kind===kind)&&(family===null||e.family===family)&&(status===null||e.status===status)));}
 export const componentLibrarySnapshot=()=>clone(registry.snapshot);
+
+// Authorship-only guidance. Unknown device or moving/unverified geometry
+// retains an ordinary recommendation; never changes an authored Frame or
+// silently downgrades an explicit renderer request.
+const shelterFallbacks=Object.freeze({'mineral-translucent':'mineral-microfacet-varied','aged-ceramic':'tactile-glaze','porous-limestone':'weathered-limestone','crystal-membrane':'leaf-thin-parity','moss-cushion':'moss'});
+export function recommendShelterMaterial(id,{fixedGeometry=false,ordinaryDry=false,openInterface=false,device='unknown'}={}){
+ if(!Object.hasOwn(shelterFallbacks,id))throw new RangeError('Expected shelter material ID');
+ const fallback=shelterFallbacks[id];
+ const refuse=reason=>({kind:fallback,shelter:false,reason});
+ if(fixedGeometry!==true)return refuse('World-space field: moving/deforming or unverified geometry needs an existing material profile');
+ if(ordinaryDry!==true)return refuse('Unsupported combined transport or unverified dry ordinary route');
+ if(device!=='desktop'&&device!=='software')return refuse('Mobile or unknown device: shelter validation pending');
+ if((id==='mineral-translucent'||id==='crystal-membrane')&&openInterface!==true)return refuse('Thin diffuse transmission needs one open interface, not a closed solid');
+ return {kind:id,shelter:true,reason:'Fixed dry geometry, compatible authored interface; inspect actual P/R before approval'};
+}
+
 export function resolveParameters(id,overrides={}){
  const e=entryOf(id);if(!plainObject(overrides))throw new TypeError('Parameter overrides must be a plain object');
  const result={};for(const k of Object.keys(overrides))if(!Object.hasOwn(e.parameters,k))throw new TypeError(`Unknown ${id} parameter: ${k}`);

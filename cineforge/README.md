@@ -113,6 +113,8 @@ El operador `extrudeSimpleProfile` está disponible para extrudir perfiles cónc
 
 ## Rutas experimentales acotadas
 
+**Materiales Shelter (opt-in):** cinco campos procedurales registrados en la [biblioteca de componentes](./experiments/component-library/README.md), con selección automática de autoría solo para geometría fija y seca apropiada, sin alterar los proyectos existentes. Consulta [materiales](./docs/shelter-materials.md) y [banco P/R](./docs/shelter-pr.md); refracción, SSS volumétrico, coordenadas locales animadas y GPU móvil permanecen pendientes.
+
 Estas capacidades están presentes como rutas de código y ejemplos de prueba explícitos, no como materiales, iluminación o simulación universales ni como escenas oficiales recién aprobadas. No se mezclan implícitamente. Cada ruta conserva sus propias exclusiones; si la escena no encaja en ellas, informa del límite en lugar de omitir efectos o rebajarla a otro backend.
 
 - **Luces puntuales ampliadas y Gaussian HDR:** [contrato y probetas](./docs/extended-lighting.md), incluida la combinación limitada. P es una aproximación sin sombras locales; R aplica el Gaussian explícito. Para la prueba conjunta usa `gpu.html?module=c64-light-bloom-combined.js&film=c64-lb-spot-center-gaussian&t=2`.

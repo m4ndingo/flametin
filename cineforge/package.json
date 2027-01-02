@@ -13,6 +13,7 @@
   "types": "./src/types.d.ts",
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "test:shelters": "node scripts/shelter-pr.mjs",
     "test:quick": "node --test tests/arcus-light-study-poc.test.js tests/ab-wipe.test.js tests/arcus-scene.test.js",
     "bench:gpu": "node scripts/benchmark.mjs",
     "bench:gpu:sync": "node scripts/benchmark.mjs --sync-gh",
